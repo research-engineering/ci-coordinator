@@ -320,6 +320,36 @@ test("partial first-page organizations without options retain continuation", asy
   expect(screen.queryByRole("navigation", { name: "Repository pages" })).not.toBeInTheDocument();
 });
 
+test("the loaded count does not depend on the search", async () => {
+  renderCatalog(async (request) =>
+    Response.json(
+      new URL(request.url).pathname.endsWith("/installations")
+        ? installationCatalogFixture()
+        : repositoryPageFixture({
+            hasNextPage: true,
+            repositories: ["alpha-api", "alpha-web", "beta"].map((name, index) =>
+              repositoryFixture({
+                fullName: `example-org/${name}`,
+                name,
+                scope: { installationId: 1, repositoryId: index + 1 },
+              }),
+            ),
+            totalCount: 260,
+          }),
+    ),
+  );
+  const count = (await screen.findByText(/loaded of/)).closest(".catalog-count");
+  expect(count).toHaveTextContent(/^3 loaded of 260$/);
+  const search = screen.getByRole("searchbox");
+  await userEvent.type(search, "alpha");
+  expect(count).toHaveTextContent(/^3 loaded of 260; 2 matching the search$/);
+  await userEvent.type(search, "-none");
+  expect(screen.getByText("No matching repositories on this page.")).toBeVisible();
+  expect(count).toHaveTextContent(/^3 loaded of 260; 0 matching the search$/);
+  await userEvent.clear(search);
+  expect(count).toHaveTextContent(/^3 loaded of 260$/);
+});
+
 test("refresh retains an active selection, repository page and search; selection replacement resets them", async () => {
   const other = installationFixture({ installationId: 2, accountLogin: "other-org" });
   let includeOther = true;

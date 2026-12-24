@@ -294,7 +294,8 @@ export function RepositoryCatalog({ itemLimit, onSelect }: RepositoryCatalogProp
               <div className="catalog-count" aria-live="polite">
                 <FolderGit2 aria-hidden="true" />
                 <span>
-                  {filteredRepositories.length} loaded of {repositoryPage.totalCount}
+                  {repositoryPage.repositories.length} loaded of {repositoryPage.totalCount}
+                  {search.trim() ? `; ${filteredRepositories.length} matching the search` : null}
                 </span>
               </div>
               <DataTable
