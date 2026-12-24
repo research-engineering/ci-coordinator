@@ -487,6 +487,85 @@ def test_callback_rejects_duplicate_query_or_missing_transaction_before_effect()
     assert service.calls == []
 
 
+_CALLBACK_FIELDS = (("code", "provider-code"), ("state", "s" * 43))
+_GITHUB_ISSUER = "https://github.com/login/oauth"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        _CALLBACK_FIELDS,
+        (*_CALLBACK_FIELDS, ("iss", _GITHUB_ISSUER)),
+        (("iss", _GITHUB_ISSUER), *_CALLBACK_FIELDS),
+    ],
+    ids=("without-issuer", "issuer-last", "issuer-first"),
+)
+def test_callback_admits_an_absent_or_exact_github_issuer(
+    fields: tuple[tuple[str, str], ...],
+) -> None:
+    service = _AttestationService()
+    client = _client(service)
+    client.cookies.set(_TRANSACTION_COOKIE, "sealed-review")
+
+    response = client.get(
+        REPOSITORY_ATTESTATION_CALLBACK_PATH, params=fields, follow_redirects=False
+    )
+
+    assert response.status_code == 303
+    assert service.calls == [("complete", _PRINCIPAL, "sealed-review", "s" * 43, "provider-code")]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        (("iss", ""),),
+        (("iss", "https://github.com"),),
+        (("iss", _GITHUB_ISSUER + "/"),),
+        (("iss", "https://github.example/login/oauth"),),
+        (("iss", _GITHUB_ISSUER), ("iss", _GITHUB_ISSUER)),
+        (("iss", _GITHUB_ISSUER), ("session_state", "opaque")),
+        (("session_state", "opaque"),),
+    ],
+    ids=("empty", "origin", "trailing-slash", "foreign", "repeated", "with-unknown", "unknown"),
+)
+def test_callback_rejects_another_issuer_or_unknown_field_before_effect(
+    extra: tuple[tuple[str, str], ...],
+) -> None:
+    service = _AttestationService()
+    client = _client(service)
+    client.cookies.set(_TRANSACTION_COOKIE, "sealed-review")
+
+    response = client.get(
+        REPOSITORY_ATTESTATION_CALLBACK_PATH,
+        params=(*_CALLBACK_FIELDS, *extra),
+        follow_redirects=False,
+    )
+
+    assert (response.status_code, response.json()) == (
+        400,
+        {"ok": False, "error": "invalid_callback"},
+    )
+    assert "Max-Age=0" in response.headers["set-cookie"]
+    assert service.calls == []
+
+
+@pytest.mark.parametrize("missing", ["code", "state"])
+def test_callback_issuer_never_replaces_a_required_field(missing: str) -> None:
+    service = _AttestationService()
+    client = _client(service)
+    client.cookies.set(_TRANSACTION_COOKIE, "sealed-review")
+    fields = [field for field in _CALLBACK_FIELDS if field[0] != missing]
+
+    response = client.get(
+        REPOSITORY_ATTESTATION_CALLBACK_PATH,
+        params=(*fields, ("iss", _GITHUB_ISSUER)),
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 400
+    assert service.calls == []
+
+
 def _client(
     service: _AttestationService,
     *,

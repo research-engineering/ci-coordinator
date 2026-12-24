@@ -5640,6 +5640,7 @@ export interface operations {
         readonly parameters: {
             readonly query: {
                 readonly code: string;
+                readonly iss?: "https://github.com/login/oauth";
                 readonly state: string;
             };
             readonly header?: never;

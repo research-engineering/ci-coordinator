@@ -243,6 +243,17 @@ The coordinated [renewal cutover](../../features/explicit-review-renewal.md)
 invalidates only unconsumed pending challenges, which must be restarted by the
 user. Completed receipts, sessions and audit are retained.
 
+The callback query admits exactly one bounded code, one canonical state and at
+most one `iss`, which must equal `https://github.com/login/oauth`. Repeated,
+unknown or invalid fields reject before the transaction is opened. Two choices
+deliberately differ from the standards: rejecting unknown fields is stricter
+than [RFC 6749 section 4.1.2](https://www.rfc-editor.org/rfc/rfc6749.html#section-4.1.2),
+and admitting an absent issuer is weaker than
+[RFC 9207 section 2.4](https://www.rfc-editor.org/rfc/rfc9207.html#section-2.4)
+for a server that advertises the parameter. State, PKCE and the sealed
+session-bound transaction are required in both cases. Make the issuer mandatory
+once a retained callback receipt shows that the deployed GitHub App sends it.
+
 The callback terminates exactly one transaction. It exchanges the GitHub code
 with PKCE, resolves the immutable reviewer, proves current `maintain` or
 `admin` permission for the same repository and installation, reproduces the
@@ -312,12 +323,13 @@ semantics.
 
 The development browser proxy projects two distinct callback query contracts:
 Keycloak requires bounded code, state and issuer with optional bounded
-session_state; GitHub requires only its bounded ASCII code and state. Both
-reject duplicate, unknown and structurally invalid fields before forwarding.
-This is structural capability admission under `REQ-CI-UI-002`, not identity
-verification: configured issuer equality, transaction, token and session checks
-remain backend-owned. The proxy neither injects credentials nor becomes part
-of the production bundle's authentication boundary.
+session_state; GitHub requires its bounded ASCII code and state and admits at
+most one issuer equal to its fixed public value. Both reject duplicate, unknown
+and structurally invalid fields before forwarding. This is structural capability
+admission under `REQ-CI-UI-002`, not identity verification: configured Keycloak
+issuer equality, transaction, token and session checks remain backend-owned. The
+proxy neither injects credentials nor becomes part of the production bundle's
+authentication boundary.
 
 ## 9. Failure Algebra
 

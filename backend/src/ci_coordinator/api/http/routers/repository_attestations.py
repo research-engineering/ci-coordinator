@@ -55,6 +55,7 @@ REPOSITORY_ATTESTATION_PUBLIC_REQUEST_LIMITS = (
 )
 
 _WORKBENCH_PATH = "/workbench"
+_GITHUB_ISSUER = "https://github.com/login/oauth"
 _NO_STORE = {"Cache-Control": "no-store"}
 _CALLBACK_QUERY_CONTRACT = {
     "parameters": [
@@ -69,6 +70,12 @@ _CALLBACK_QUERY_CONTRACT = {
             "in": "query",
             "required": True,
             "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"},
+        },
+        {
+            "name": "iss",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string", "const": _GITHUB_ISSUER},
         },
     ]
 }
@@ -367,9 +374,11 @@ def _admission_error(admission: object) -> JSONResponse | None:
 
 def _exact_callback_query(request: Request) -> tuple[str, str] | None:
     pairs = request.query_params.multi_items()
-    if len(pairs) != 2 or {name for name, _ in pairs} != {"code", "state"}:
-        return None
     values = dict(pairs)
+    if len(values) != len(pairs) or values.keys() - {"iss"} != {"code", "state"}:
+        return None
+    if values.get("iss", _GITHUB_ISSUER) != _GITHUB_ISSUER:
+        return None
     code = values["code"]
     state = values["state"]
     if (
