@@ -154,7 +154,9 @@ Replay integrity failure        -> 200 with replay.status = invalid
 
 The last state does not expose a success claim. It preserves read access to
 already integrity-checked scoped rows while explicitly blocking any UI inference
-that the complete ledger is valid.
+that the complete ledger is valid. It stays `invalid`, not `in_progress`, while
+the ledger is verified again, and changes only after that verification reaches
+the current head.
 
 ## 8. Implementation Map
 

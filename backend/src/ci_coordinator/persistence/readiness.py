@@ -83,6 +83,7 @@ class DatabaseReadinessProbe:
         self._active_waiters = 0
         self._verified = False
         self._last_record: AuditEventRecord | None = None
+        self._integrity_failure: DatabaseReadiness | None = None
         self._managed: Final[bool] = managed
         self._active = not managed
         self._stopped = False
@@ -214,9 +215,14 @@ class DatabaseReadinessProbe:
         if result.ready or result.reason == "audit_verification_in_progress":
             self._verified = True
             self._last_record = last_record
-            if self._managed and not result.ready:
+            if result.ready:
+                self._integrity_failure = None
+            elif self._managed:
                 # stop() and drain() own a managed probe, so its catch-up needs no further demand.
                 self._start_wave()
+            if self._integrity_failure is not None:
+                # A new pass is not ordinary catch-up until it verifies the ledger that failed.
+                return self._integrity_failure, last_record
             result = DatabaseReadiness(
                 result.ready,
                 result.reason,
@@ -229,6 +235,8 @@ class DatabaseReadinessProbe:
         }:
             self._verified = False
             self._last_record = None
+            if result.reason in {"audit_chain_invalid", "audit_head_invalid"}:
+                self._integrity_failure = result
         return result, last_record
 
 

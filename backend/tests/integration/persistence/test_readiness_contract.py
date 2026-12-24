@@ -584,6 +584,81 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("repair", ["row", "shorter_ledger"])
+def test_integrity_failure_stays_reported_until_a_complete_pass_succeeds(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    repair: str,
+) -> None:
+    monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 0.0)
+
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        migration = create_postgres_engine(postgres_database_url)
+        probe = DatabaseReadinessProbe(engine, ALEMBIC_CONFIG_PATH, audit_batch_size=1)
+        records: list[AuditEventRecord] = []
+
+        async def append(key: str) -> None:
+            async with PostgresUnitOfWork(engine) as unit:
+                appended = await unit.audit_events.append(prepare_audit_event(_event_input(key)))
+                assert isinstance(appended, AuditAppendAppended)
+                records.append(appended.record)
+                await unit.commit()
+
+        async def set_payload_hash(value: bytes) -> None:
+            async with migration.begin() as connection:
+                await connection.execute(
+                    text(
+                        "UPDATE ci_coordinator.audit_events SET payload_hash = :value "
+                        "WHERE sequence = 3"
+                    ),
+                    {"value": value},
+                )
+
+        try:
+            for index in range(4):
+                await append(f"retained-failure-{index}")
+            await set_payload_hash(bytes(32))
+            assert [(await probe.check()).verified_revision for _ in range(2)] == [1, 2]
+            failure = DatabaseReadiness(False, "audit_chain_invalid")
+            assert [await probe.check() for _ in range(8)] == [failure] * 8
+            if repair == "row":
+                await set_payload_hash(bytes.fromhex(records[2].payload_hash))
+            else:
+                async with migration.begin() as connection:
+                    await connection.execute(
+                        text(
+                            "UPDATE ci_coordinator.audit_ledger_head SET revision = 2, "
+                            "last_sequence = 2, last_event_hash = :event_hash"
+                        ),
+                        {"event_hash": bytes.fromhex(records[1].event_hash)},
+                    )
+                    await connection.execute(
+                        text("DELETE FROM ci_coordinator.audit_events WHERE sequence > 2")
+                    )
+            observed = [await probe.check()]
+            while not observed[-1].ready and len(observed) < 8:
+                observed.append(await probe.check())
+            revision = 4 if repair == "row" else 2
+            assert observed == [
+                *[failure] * (len(observed) - 1),
+                DatabaseReadiness(True, "ready", revision),
+            ]
+            for index in range(2):
+                await append(f"after-repair-{index}")
+            assert await probe.check() == DatabaseReadiness(
+                False, "audit_verification_in_progress", revision + 1
+            )
+            assert await probe.check() == DatabaseReadiness(True, "ready", revision + 2)
+        finally:
+            await probe.drain()
+            await engine.dispose()
+            await migration.dispose()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("boundary", ["transaction", "connection"])
 @pytest.mark.parametrize("cut", ["none", "waiter_cancel", "deadline", "stop"])
 def test_real_connection_exit_cuts_preserve_prefix_and_return_checkout(

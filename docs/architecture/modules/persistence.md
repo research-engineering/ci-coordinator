@@ -340,8 +340,11 @@ checkpoint and proves contiguous sequence, previous-hash linkage, canonical
 record validity, and equality with the observed head. Database uniqueness owns
 idempotency across the already verified prefix. Corruption discards the
 checkpoint; ordinary progress and transient unavailability retain the verified
-prefix according to the probe's failure algebra. The stateless
-`check_database_readiness` entry point always starts with complete verification.
+prefix according to the probe's failure algebra. An observed integrity failure
+stays the reported result until a later pass verifies the ledger up to its
+current head; progress inside that pass is not reported as ordinary catch-up.
+The stateless `check_database_readiness` entry point always starts with complete
+verification.
 
 Each wave captures one monotonic deadline before migration metadata or profile
 loading. Checkpoint advancement and corruption invalidation require the current
