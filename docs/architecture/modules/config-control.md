@@ -258,6 +258,8 @@ parameters and the existing whitespace-diagnostic precedence. Historical bytes
 and hashes are never rewritten. Durable loads repeat source admission, so an
 old invalid pattern now requires explicit replacement instead of silent
 reinterpretation; the application takes its missing-active-candidate path.
+Repeated loads of an unchanged epoch reuse the process-local proof defined in
+section 8.
 Direct callers bypassing re-admission are not thereby given a total recovery
 guarantee, and live signed fallback remains a separate qualification.
 
@@ -342,6 +344,28 @@ canonical normalized and compiled bytes, contract identities, and content
 identities. Every collection is transitively immutable. Its output bytes
 satisfy the profile limits before success returns.
 
+`epoch_integrity.py` owns the durable-boundary proof that one draft is exactly
+what admission returns for its source. Admission is a pure function, so one
+backend process proves an equal draft once:
+
+```text
+Proved(D) iff this process completed admit_policy_document(source(D)) = D
+Accept(D) iff Proved(D) or admit_policy_document(source(D)) = D
+```
+
+`Proved` compares a SHA-256 digest over every draft field, because the contract
+identities are stored columns that `epochId` does not bind. Changing any stored
+field therefore repeats admission and is rejected. The process keeps at most
+1,024 digests, evicts the least recently used one, and retains no policy bytes.
+The isolated admission worker records its result, so registration does not
+repeat the same work on the event loop.
+
+The first load of an epoch that this process has neither admitted nor loaded
+still runs admission on the event loop: after a restart, or after eviction. That
+cost is accepted once per epoch and process. The single no-queue admission worker
+cannot serve reads, because concurrent plan requests would be refused and fall
+back to FullCI.
+
 ## 9. Producer Feasibility
 
 For the current dynamic-CI producer:
@@ -398,6 +422,7 @@ ci_coordinator/config_control/_semantics.py
 ci_coordinator/config_control/_feasibility.py
 ci_coordinator/config_control/_compiler.py
 ci_coordinator/config_control/_admission.py
+ci_coordinator/config_control/epoch_integrity.py
 ci_coordinator/config_control/planning_projection.py
 ci_coordinator/config_control/_resources.py
 ci_coordinator/config_control/resources/*.json

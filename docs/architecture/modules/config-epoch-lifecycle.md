@@ -151,7 +151,9 @@ atomicity then makes partial visibility impossible to admitted readers.
 ## 4. Trust And Boundary Rules
 
 - `config_control` owns pure admission and recomputation of every epoch hash;
-  persistence re-admits supplied drafts before durable registration.
+  persistence re-admits supplied drafts before durable registration and stored
+  drafts on every load. An equal draft already proved by the same process is not
+  parsed again; see [Config Policy Admission](config-control.md#8-identities).
 - `config_epochs` owns rollback command shape, the coverage-comparison port,
   result algebra, fail-closed admission, audit-input construction, and pointer
   transition semantics. It does not parse policy source or interpret planning
@@ -189,6 +191,8 @@ as `ExactDuplicate` or no effect; it never creates a second transition.
 - an empty, non-scalar, or over-4096-byte contract resource identity cannot
   construct an admitted epoch draft;
 - same epoch identity with changed bytes is an identity conflict;
+- a stored epoch with any changed field is rejected even after its exact draft
+  was proved in the same process;
 - same scoped registration operation with any changed client fact conflicts;
 - two operation identifiers for equal source reuse one content epoch;
 - registration failure cannot retain only an epoch, receipt, or audit event;

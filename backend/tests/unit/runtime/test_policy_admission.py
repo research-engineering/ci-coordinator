@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,7 +13,12 @@ from config_control._document_admission_support import valid_policy_source
 from config_epoch_support import CONFIG_SOURCE
 
 from ci_coordinator.app.config_admission import PolicyAdmissionUnavailable
-from ci_coordinator.config_control import ValidatedEpochDraft, admit_policy_document
+from ci_coordinator.config_control import (
+    ValidatedEpochDraft,
+    admit_policy_document,
+    epoch_integrity,
+)
+from ci_coordinator.config_control.epoch_integrity import assert_admitted_epoch_draft
 from ci_coordinator.runtime.policy_admission import ProcessPolicyAdmission
 
 
@@ -42,6 +48,23 @@ def test_process_admission_preserves_the_pure_result_across_the_worker_boundary(
 
     assert result == expected
     assert isinstance(result, ValidatedEpochDraft) is (source != b"{}")
+
+
+def test_worker_admission_is_not_repeated_in_the_serving_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def repeated(source: bytes, source_format: str) -> object:
+        raise AssertionError("admission was repeated outside its worker process")
+
+    monkeypatch.setattr(epoch_integrity, "_proved_drafts", OrderedDict())
+    monkeypatch.setattr(epoch_integrity, "admit_policy_document", repeated)
+
+    result = asyncio.run(ProcessPolicyAdmission()(valid_policy_source(), "json"))
+
+    assert isinstance(result, ValidatedEpochDraft)
+    assert assert_admitted_epoch_draft(result) is result
+    with pytest.raises(AssertionError, match="repeated"):
+        assert_admitted_epoch_draft(replace(result, epoch_id="0" * 64))
 
 
 @pytest.mark.parametrize("token", (b"8.0", b"8e0"))
