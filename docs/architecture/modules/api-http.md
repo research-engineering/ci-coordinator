@@ -295,6 +295,18 @@ generic error response. This ASGI admission bound does not prove socket delivery
 Uvicorn fallback I/O, scheduler latency or the completion of independently owned
 cleanup; those require their declared cooperative/cleanup and deployment bounds.
 
+Every operation has a finite class or body-lane bound before its work starts.
+The exceptions are named in the composed-application test: liveness and metrics
+do no database or provider work, the browser identity service bounds session
+lookups itself, and public browser navigation is rate-limited. Operator console
+reads form two classes of four concurrent requests: the repository snapshot and
+active baseline share the retained-state class; the installation and repository
+catalogs, governance observation and governance comparison share the GitHub-backed
+class. Their overload answer is `503` with `overloaded`, distinct from
+`unavailable` for an expired deadline or an unobservable provider. Both bodies
+satisfy the route's published error schema, including its nullable
+`retryAfterSeconds` where the schema has one.
+
 Native JSON and model validation run synchronously on the event loop, where the
 request deadline cannot interrupt them, and allocate one error per unknown
 member. The configuration and production-cutover routes therefore count lexical
@@ -496,8 +508,11 @@ ci_coordinator/api/http/errors.py
 - lexical-element bound tests at the largest admitted body size.
 - path-lane and process-wide weighted retained-body saturation tests.
 - non-liveness deadline, overload, cancellation, and timeout-ownership tests.
-- composed-application tests for the login rate, retained-body budget, readiness
-  and configuration-mutation bulkheads, and body reception under the deadline.
+- composed-application tests for the login rate, retained-body budget, readiness,
+  configuration-mutation and operator-read bulkheads, and body reception under
+  the deadline.
+- composed-application tests that every operation is bounded or a named exception
+  and that every edge-owned `503` body satisfies its published schema.
 - redacted error response tests.
 - bootstrap fallback response contract tests.
 - browser cookie, callback, dual-credential, Origin/CSRF, role, replay,

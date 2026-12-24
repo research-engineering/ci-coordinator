@@ -4,23 +4,37 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import Any
 from unittest.mock import AsyncMock
 
-from control_plane_http_support import StaticMutationAdmission, StaticRoleAdmission
+import pytest
+from control_plane_http_support import (
+    StaticControlPlaneAuthenticator,
+    StaticMutationAdmission,
+    StaticRoleAdmission,
+    human_principal,
+)
 from fastapi import FastAPI, Request
 from starlette.types import Message, Scope
 
 from ci_coordinator.api.http.app import (
     CONFIG_MUTATION_REQUEST_CONCURRENCY_LIMIT,
+    PROVIDER_QUERY_REQUEST_CONCURRENCY_LIMIT,
     READINESS_REQUEST_CONCURRENCY_LIMIT,
+    WORKBENCH_QUERY_REQUEST_CONCURRENCY_LIMIT,
     create_app,
 )
 from ci_coordinator.api.http.dependencies import (
     ConfigManagementRouteDependencies,
+    GovernanceBaselineRouteDependencies,
+    GovernanceComparisonRouteDependencies,
+    GovernanceObservationRouteDependencies,
     HttpRouteDependencies,
     InvalidCredential,
     ObservabilityRouteDependencies,
     OperatorControlsRouteDependencies,
+    ProviderInventoryRouteDependencies,
+    WorkbenchRouteDependencies,
 )
 from ci_coordinator.api.http.routers.config_management import (
     CONFIG_EPOCHS_PATH,
@@ -32,6 +46,7 @@ from ci_coordinator.api.http.routers.operator_controls import (
     OPERATOR_OVERRIDE_PATH,
 )
 from ci_coordinator.observability import ReadinessStatus, RuntimeMetrics
+from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 
 type _Response = tuple[int, object]
 type _HttpRequest = tuple[str, str, bytes | None]
@@ -52,6 +67,17 @@ _OVERRIDE = (
     OPERATOR_OVERRIDE_PATH,
     b'{"schemaVersion":"operator-override/v1","kind":"disable_omission","installationId":1,'
     b'"repositoryId":2,"operationId":"override","reason":"reason"}',
+)
+_REPOSITORY = "/api/v1/workbench/repositories/1/2"
+_WORKBENCH_QUERIES = (
+    ("GET", _REPOSITORY, b""),
+    ("GET", f"{_REPOSITORY}/governance-baselines", b""),
+)
+_PROVIDER_QUERIES = (
+    ("GET", "/api/v1/workbench/installations", b""),
+    ("GET", "/api/v1/workbench/installations/1/repositories", b""),
+    ("GET", f"{_REPOSITORY}/governance-observation", b""),
+    ("GET", f"{_REPOSITORY}/governance-comparison", b""),
 )
 
 
@@ -123,6 +149,69 @@ def test_composed_application_bounds_concurrent_config_mutations() -> None:
     assert [status for status, _ in completed] == [401, 401]
 
 
+@pytest.mark.parametrize("extra", _WORKBENCH_QUERIES, ids=lambda request: request[1])
+def test_composed_application_bounds_concurrent_workbench_queries(extra: _HttpRequest) -> None:
+    work = _HeldWork()
+
+    rejected, completed = asyncio.run(
+        _request_during_held_work(
+            _operator_query_app(work), work, held=_WORKBENCH_QUERIES * 2, extra=extra
+        )
+    )
+
+    assert len(_WORKBENCH_QUERIES) * 2 == WORKBENCH_QUERY_REQUEST_CONCURRENCY_LIMIT
+    assert rejected == (503, {"ok": False, "error": "overloaded"})
+    assert completed == [(401, {"ok": False, "error": "unauthenticated"})] * 4
+
+
+@pytest.mark.parametrize("extra", _PROVIDER_QUERIES, ids=lambda request: request[1])
+def test_composed_application_bounds_concurrent_provider_queries(extra: _HttpRequest) -> None:
+    work = _HeldWork()
+
+    rejected, completed = asyncio.run(
+        _request_during_held_work(
+            _operator_query_app(work), work, held=_PROVIDER_QUERIES, extra=extra
+        )
+    )
+
+    assert len(_PROVIDER_QUERIES) == PROVIDER_QUERY_REQUEST_CONCURRENCY_LIMIT
+    assert rejected == (503, {"ok": False, "error": "overloaded", "retryAfterSeconds": None})
+    assert (
+        completed
+        == [(401, {"ok": False, "error": "unauthenticated", "retryAfterSeconds": None})] * 4
+    )
+
+
+def test_composed_application_keeps_operator_query_classes_independent() -> None:
+    work = _HeldWork()
+
+    admitted, _ = asyncio.run(
+        _request_during_held_work(
+            _operator_query_app(work), work, held=_PROVIDER_QUERIES, extra=_WORKBENCH_QUERIES[0]
+        )
+    )
+
+    assert admitted == (401, {"ok": False, "error": "unauthenticated"})
+
+
+@pytest.mark.parametrize("query", _PROVIDER_QUERIES, ids=lambda request: request[1])
+def test_composed_application_reports_provider_failures_in_the_route_contract(
+    query: _HttpRequest,
+) -> None:
+    unavailable = (503, {"ok": False, "error": "unavailable", "retryAfterSeconds": None})
+    provider = _FailedProvider()
+    failed = _operator_query_app(
+        StaticControlPlaneAuthenticator(human_principal()), use_case=provider
+    )
+    expired = _operator_query_app(_HeldWork(), request_timeout_seconds=1)
+
+    async def scenario() -> tuple[_Response, _Response]:
+        return await _send(failed, query), await asyncio.wait_for(_send(expired, query), 1.5)
+
+    assert asyncio.run(scenario()) == (unavailable, unavailable)
+    assert provider.calls == 1
+
+
 def test_composed_application_applies_its_retained_body_budget() -> None:
     work = _HeldWork()
     app = _override_app(work, maximum_retained_body_bytes=MAX_OPERATOR_OVERRIDE_BODY_BYTES)
@@ -147,6 +236,46 @@ def test_composed_application_deadline_covers_body_reception() -> None:
 
     assert asyncio.run(scenario()) == (503, {"ok": False, "error": "unavailable"})
     assert work.entered.empty()
+
+
+class _FailedProvider:
+    """An operator query whose provider-backed repository access cannot be observed."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def __call__(self, **_: object) -> None:
+        self.calls += 1
+        raise RepositoryAccessUnavailable()
+
+    list_installations = __call__
+    list_repositories = __call__
+
+
+def _operator_query_app(
+    authenticator: Any,
+    *,
+    use_case: Any = None,
+    request_timeout_seconds: int = 30,
+) -> FastAPI:
+    roles = StaticRoleAdmission()
+    return create_app(
+        HttpRouteDependencies(
+            workbench=WorkbenchRouteDependencies(authenticator, roles, use_case),
+            provider_inventory=ProviderInventoryRouteDependencies(authenticator, roles, use_case),
+            governance_observation=GovernanceObservationRouteDependencies(
+                authenticator, roles, use_case
+            ),
+            governance_baseline=GovernanceBaselineRouteDependencies(
+                authenticator, roles, StaticMutationAdmission(), use_case
+            ),
+            governance_comparison=GovernanceComparisonRouteDependencies(
+                authenticator, roles, use_case
+            ),
+        ),
+        request_timeout_seconds=request_timeout_seconds,
+        include_operator_ui=False,
+    )
 
 
 def _override_app(

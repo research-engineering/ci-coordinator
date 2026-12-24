@@ -434,6 +434,20 @@ describe("workbench client", () => {
     await expect(fetchWorkbenchSnapshot(scope)).resolves.toEqual({ kind });
   });
 
+  test.each([
+    [JSON.stringify({ error: "overloaded", ok: false }), "overloaded"],
+    [JSON.stringify({ error: "unavailable", ok: false }), "unavailable"],
+    [JSON.stringify({ error: "overloaded" }), "unavailable"],
+    ["<h1>Service Unavailable</h1>", "unavailable"],
+    ["", "unavailable"],
+  ] as const)("classifies the HTTP 503 body %s as %s", async (body, kind) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body, { status: 503 })),
+    );
+    await expect(fetchWorkbenchSnapshot(scope)).resolves.toEqual({ kind });
+  });
+
   test("admits an exact scoped response", async () => {
     vi.stubGlobal(
       "fetch",
@@ -683,6 +697,7 @@ describe("provider inventory client", () => {
     [404, "not_found", "not-found"],
     [409, "suspended", "suspended"],
     [429, "rate_limited", "rate-limited"],
+    [503, "overloaded", "overloaded"],
     [503, "unavailable", "unavailable"],
   ] as const)("maps provider HTTP %s %s to %s", async (status, error, kind) => {
     vi.stubGlobal(
@@ -845,6 +860,7 @@ describe("governance observation client", () => {
     [403, "forbidden", "forbidden"],
     [404, "not_found", "not-found"],
     [429, "rate_limited", "rate-limited"],
+    [503, "overloaded", "overloaded"],
     [503, "unavailable", "unavailable"],
     [503, "malformed_provider_response", "unavailable"],
     [503, "provider_binding_mismatch", "unavailable"],

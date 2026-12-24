@@ -2381,7 +2381,7 @@ export interface components {
         /** @enum {string} */
         readonly GovernanceChangedCoordinate: "api_version" | "repository.owner_id" | "repository.owner" | "repository.name" | "repository.full_name" | "repository.default_branch" | "rules";
         /** @enum {string} */
-        readonly GovernanceComparisonErrorCode: "unauthenticated" | "forbidden" | "stale" | "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch" | "observation_limit_exceeded";
+        readonly GovernanceComparisonErrorCode: "unauthenticated" | "forbidden" | "stale" | "overloaded" | "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch" | "observation_limit_exceeded";
         /** GovernanceComparisonErrorResponse */
         readonly GovernanceComparisonErrorResponse: {
             readonly error: components["schemas"]["GovernanceComparisonErrorCode"];
@@ -2411,7 +2411,7 @@ export interface components {
             readonly state: "unbaselined" | "compared";
         };
         /** @enum {string} */
-        readonly GovernanceObservationErrorCode: "unauthenticated" | "forbidden" | "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch" | "observation_limit_exceeded";
+        readonly GovernanceObservationErrorCode: "unauthenticated" | "forbidden" | "overloaded" | "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch" | "observation_limit_exceeded";
         /** GovernanceObservationErrorResponse */
         readonly GovernanceObservationErrorResponse: {
             readonly error: components["schemas"]["GovernanceObservationErrorCode"];
@@ -3002,7 +3002,7 @@ export interface components {
             readonly code: "invalid_request";
         };
         /** @enum {string} */
-        readonly InventoryErrorCode: "unauthenticated" | "forbidden" | "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch" | "suspended" | "unsupported_account_type";
+        readonly InventoryErrorCode: "unauthenticated" | "forbidden" | "overloaded" | "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch" | "suspended" | "unsupported_account_type";
         /** @enum {string} */
         readonly InventoryFailureReason: "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch";
         /** JobAggregate */
@@ -4127,7 +4127,7 @@ export interface components {
              * Error
              * @enum {string}
              */
-            readonly error: "unauthenticated" | "forbidden" | "unavailable";
+            readonly error: "unauthenticated" | "forbidden" | "overloaded" | "unavailable";
             /**
              * Ok
              * @constant

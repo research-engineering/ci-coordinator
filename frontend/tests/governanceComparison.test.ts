@@ -109,6 +109,7 @@ describe("governance comparison client", () => {
     [404, "not_found", "not-found"],
     [409, "stale", "stale"],
     [429, "rate_limited", "rate-limited"],
+    [503, "overloaded", "overloaded"],
     [503, "provider_binding_mismatch", "unavailable"],
   ] as const)("maps HTTP %s %s to %s", async (status, error, kind) => {
     vi.stubGlobal(
@@ -151,7 +152,9 @@ describe("governance comparison client", () => {
     [200, "{"],
     [503, "{}"],
     [503, JSON.stringify({ error: "unavailable", ok: false, retryAfterSeconds: 1 })],
+    [503, JSON.stringify({ error: "overloaded", ok: false })],
     [403, JSON.stringify({ error: "unauthenticated", ok: false, retryAfterSeconds: null })],
+    [429, JSON.stringify({ error: "overloaded", ok: false, retryAfterSeconds: null })],
   ])("rejects malformed or inconsistent HTTP %s evidence: %s", async (status, body) => {
     vi.stubGlobal(
       "fetch",

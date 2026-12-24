@@ -260,6 +260,12 @@ function failureState(result: Exclude<GovernanceComparisonResult, { readonly kin
         icon: ServerOff,
         title: "Provider rate limit reached",
       };
+    case "overloaded":
+      return {
+        description: "Other GitHub reads are running. Retry shortly.",
+        icon: ServerOff,
+        title: "Governance service is busy",
+      };
     case "unavailable":
       return {
         description: unavailableDescription(result.reason),

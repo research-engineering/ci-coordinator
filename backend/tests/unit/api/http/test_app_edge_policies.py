@@ -3,12 +3,18 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Mapping
 from http.cookies import SimpleCookie
 
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
-from http_edge_support import every_http_route_dependency
+from http_edge_support import (
+    every_http_route_dependency,
+    middleware_settings,
+    mounted_operations,
+)
+from jsonschema import Draft202012Validator
 from starlette.routing import Match
 from starlette.types import Receive, Scope, Send
 
@@ -22,8 +28,15 @@ from ci_coordinator.api.http.errors import repository_access_error_handler
 from ci_coordinator.api.http.public_request_limits import PublicRequestLimitPolicy
 from ci_coordinator.api.http.request_admission import RequestAdmissionMiddleware
 from ci_coordinator.api.http.routers.control_plane_identity import (
+    CONTROL_PLANE_SESSION_PATH,
     KEYCLOAK_LOGIN_CALLBACK_PATH,
+    KEYCLOAK_LOGIN_START_PATH,
     KEYCLOAK_PUBLIC_REQUEST_LIMITS,
+)
+from ci_coordinator.api.http.routers.observability import (
+    HEALTH_PATH,
+    METRICS_PATH,
+    VERSIONED_HEALTH_PATH,
 )
 from ci_coordinator.api.http.routers.repository_attestations import (
     REPOSITORY_ATTESTATION_CALLBACK_PATH,
@@ -34,7 +47,21 @@ from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 _ROUTES = every_http_route_dependency()
 _APP = create_app(_ROUTES, request_timeout_seconds=30, include_operator_ui=False)
 _PATH_ENDINGS = ("", "\n", "\r", "\n\n", "\x00", " ")
+_OPERATIONS = mounted_operations(_APP)
+_OPENAPI = _APP.openapi()
 _PUBLIC_LIMITS = KEYCLOAK_PUBLIC_REQUEST_LIMITS + REPOSITORY_ATTESTATION_PUBLIC_REQUEST_LIMITS
+# Operations whose finite bound belongs to another owner, or which do no database or provider work.
+_OPERATIONS_WITHOUT_AN_EDGE_CONCURRENCY_BOUND = {
+    ("GET", HEALTH_PATH),
+    ("GET", VERSIONED_HEALTH_PATH),
+    ("GET", METRICS_PATH),
+    # The browser identity service bounds session lookups and provider exchanges itself.
+    ("GET", CONTROL_PLANE_SESSION_PATH),
+    # Rate-limited public browser navigation.
+    ("GET", KEYCLOAK_LOGIN_START_PATH),
+    ("GET", KEYCLOAK_LOGIN_CALLBACK_PATH),
+    ("GET", REPOSITORY_ATTESTATION_CALLBACK_PATH),
+}
 
 
 @pytest.mark.parametrize("policy", _body_limit_policies(_ROUTES), ids=lambda policy: policy.path)
@@ -143,6 +170,62 @@ def test_repository_access_failure_keeps_the_route_contract_on_every_dispatched_
                 assert json.loads(bytes(response.body)) == policy.timeout_response
 
     asyncio.run(scenario())
+
+
+def test_every_operation_has_a_concurrency_bound_or_a_named_exception() -> None:
+    bounded = {
+        (method, policy.path)
+        for policy in _request_admission_policies(_ROUTES)
+        if policy.concurrency_limit is not None
+        for method in policy.methods
+    } | {
+        (method, policy.path)
+        for policy in _body_limit_policies(_ROUTES)
+        for method in policy.methods
+    }
+
+    assert set(_OPERATIONS) - bounded == _OPERATIONS_WITHOUT_AN_EDGE_CONCURRENCY_BOUND
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        (method, path)
+        for method, path in _OPERATIONS
+        if "503" in _OPENAPI["paths"][path][method.lower()]["responses"]
+    ],
+    ids=" ".join,
+)
+def test_edge_owned_unavailability_matches_the_published_contract(
+    operation: tuple[str, str],
+) -> None:
+    method, path = operation
+    admission = middleware_settings(_APP, RequestAdmissionMiddleware)
+    policy = next(
+        (item for item in admission["policies"] if item.path == path and method in item.methods),
+        None,
+    )
+    request = Request(
+        {"type": "http", "method": method, "path": _concrete_path(path), "headers": []}
+    )
+    respond = repository_access_error_handler(admission["policies"])
+
+    async def access_failure() -> Mapping[str, object]:
+        response = await respond(request, RepositoryAccessUnavailable())
+        body: Mapping[str, object] = json.loads(bytes(response.body))
+        return body
+
+    bodies = [asyncio.run(access_failure())]
+    if policy is None:
+        bodies.append(admission["default_timeout_response"])
+    else:
+        bodies += [policy.timeout_response, policy.overload_response]
+    content = _OPENAPI["paths"][path][method.lower()]["responses"]["503"]["content"]
+    contract = Draft202012Validator(
+        {**content["application/json"]["schema"], "components": _OPENAPI["components"]}
+    )
+
+    assert [error.message for body in bodies for error in contract.iter_errors(body)] == []
 
 
 def _concrete_path(template: str) -> str:

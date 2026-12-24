@@ -6,9 +6,11 @@ from dataclasses import fields
 from typing import Any, get_args, get_type_hints
 
 from control_plane_http_support import StaticControlPlaneAuthenticator, StaticRoleAdmission
+from fastapi import FastAPI
+from fastapi.routing import APIRoute
 
 from ci_coordinator.api.http.dependencies import HttpRouteDependencies, InvalidCredential
-from ci_coordinator.observability import RuntimeMetrics
+from ci_coordinator.observability import HttpRequestObservationMiddleware, RuntimeMetrics
 
 _SETTINGS: dict[str, object] = {
     "authenticator": StaticControlPlaneAuthenticator(InvalidCredential()),
@@ -40,3 +42,23 @@ def every_http_route_dependency() -> HttpRouteDependencies:
             }
         )
     return HttpRouteDependencies(**families)
+
+
+def middleware_settings(app: FastAPI, middleware: object) -> dict[str, Any]:
+    """Return the arguments with which the application composed one middleware."""
+    (settings,) = (item.kwargs for item in app.user_middleware if item.cls is middleware)
+    return settings
+
+
+def mounted_operations(app: FastAPI) -> dict[tuple[str, str], APIRoute]:
+    """Index every mounted method and path; `app.routes` holds only opaque router entries."""
+    routes = middleware_settings(app, HttpRequestObservationMiddleware)["admitted_routes"]
+    operations = {
+        (method, route.path): route
+        for route in routes
+        if isinstance(route, APIRoute)
+        for method in route.methods or ()
+    }
+    if len(operations) != len(routes):
+        raise RuntimeError("every mounted route must be one distinct API operation")
+    return operations

@@ -101,6 +101,7 @@ type GovernanceComparisonErrorCode = Literal[
     "unauthenticated",
     "forbidden",
     "stale",
+    "overloaded",
     "unavailable",
     "rate_limited",
     "not_found",
