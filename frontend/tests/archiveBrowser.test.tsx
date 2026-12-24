@@ -163,7 +163,7 @@ test.each([
   [
     "expired",
     "Numbered steps expired; retained statistics remain available.",
-    "Retention: expired",
+    "Retention: expired on 12 Oct 2026, 10:00:00 UTC",
   ],
 ] as const)("selected attempt shows honest nullable %s detail", async (state, message, label) => {
   const page = archiveDetailPage();
@@ -174,6 +174,12 @@ test.each([
       : { ...page.detail, state, content: state === "expired" ? "expired" : "unavailable_format" };
   page.record.detail = page.detail;
   if (state === "expired") page.observedAt = "2026-10-12T10:00:00Z";
+  await openDetail(page);
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(screen.getByText(label)).toBeVisible();
+});
+
+async function openDetail(page: ReturnType<typeof archiveDetailPage>) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (request: Request) => {
@@ -186,9 +192,30 @@ test.each([
   );
   render(<ArchiveBrowser {...props()} />);
   await userEvent.click(await screen.findByRole("button", { name: /#101/ }));
-  expect(await screen.findByText(message)).toBeVisible();
-  expect(screen.getByText(label)).toBeVisible();
-});
+}
+
+test.each([
+  ["days", " before the planned expiry on 12 Oct 2026, 10:00:00 UTC"],
+  ["forever", ""],
+  ["disabled", ""],
+] as const)(
+  "details deleted early under %s retention are not called expired",
+  async (mode, plan) => {
+    const page = archiveDetailPage();
+    page.detailPayload = null;
+    page.detail = { ...page.detail, state: "expired", content: "expired" };
+    if (mode !== "days") Object.assign(page.detail, { appliedPolicy: { mode }, expiresAt: null });
+    page.record.detail = page.detail;
+    page.observedAt = "2026-10-12T09:59:59.999999Z";
+    await openDetail(page);
+    expect(
+      await screen.findByText("Numbered steps were deleted; retained statistics remain available."),
+    ).toBeVisible();
+    expect(screen.getByText(/^Retention:/)).toHaveTextContent(
+      new RegExp(`^Retention: deleted by a retention change${plan}$`),
+    );
+  },
+);
 
 test("late detail response is fenced after a scope replacement", async () => {
   const pending = Promise.withResolvers<Response>();

@@ -14,6 +14,7 @@ import type {
 } from "../../api/ciEconomics/archiveRecordSchema";
 import type { RetentionResult } from "../../api/ciEconomics/archiveRetentionSchema";
 import type { HistoryStatus } from "../../api/ciEconomics/historyStatusSchema";
+import { observationInstant } from "../../api/ciEconomics/observationSchema";
 import { type CiEconomicsAttemptIdentity, sameAttemptIdentity } from "../../api/ciEconomics/schema";
 import { sameScope } from "../../api/ciEconomics/sourceSchema";
 import type { ControlPlaneSession } from "../../api/controlPlaneIdentity/schema";
@@ -645,7 +646,13 @@ function ArchiveDetail({
     <section className="archive-detail" aria-label="Numbered step details">
       <h4>Numbered step details</h4>
       <EconomicsRead state={state} onRetry={onRefresh}>
-        {(page) => <ArchiveDetailContent page={page.detailPayload} retention={page.detail} />}
+        {(page) => (
+          <ArchiveDetailContent
+            page={page.detailPayload}
+            retention={page.detail}
+            observedAt={page.observedAt}
+          />
+        )}
       </EconomicsRead>
     </section>
   );
@@ -654,24 +661,24 @@ function ArchiveDetail({
 function ArchiveDetailContent({
   page,
   retention,
+  observedAt,
 }: {
   readonly page: ArchiveAttemptDetail | null;
   readonly retention: ArchiveRecord["detail"];
+  readonly observedAt: string;
 }) {
+  const due =
+    retention.expiresAt !== null &&
+    (observationInstant(retention.expiresAt) ?? "") <= (observationInstant(observedAt) ?? "");
   return (
     <>
-      <p>
-        Retention: {retentionLabel(retention)}
-        {retention.state === "retained" && retention.expiresAt !== null
-          ? ` through ${formatDateTime(retention.expiresAt)}`
-          : ""}
-      </p>
+      <p>Retention: {retentionLabel(retention, due)}</p>
       {page === null ? (
         <p>
           {retention.state === "not_imported"
             ? "Numbered steps were not imported for this attempt."
             : retention.state === "expired"
-              ? "Numbered steps expired; retained statistics remain available."
+              ? `Numbered steps ${due ? "expired" : "were deleted"}; retained statistics remain available.`
               : "Numbered steps are retained but unavailable in a recognized format."}
         </p>
       ) : (
@@ -697,8 +704,12 @@ function ArchiveDetailContent({
   );
 }
 
-function retentionLabel(detail: ArchiveRecord["detail"]): string {
+/** An expiry date is only planned: details deleted before it never reached it. */
+function retentionLabel(detail: ArchiveRecord["detail"], due: boolean): string {
   if (detail.state === "not_imported") return "not imported";
-  if (detail.state === "expired") return "expired";
-  return "retained";
+  const expiry = detail.expiresAt === null ? null : formatDateTime(detail.expiresAt);
+  if (detail.state === "retained")
+    return expiry === null ? "retained" : `retained through ${expiry}`;
+  if (due) return `expired on ${expiry}`;
+  return `deleted by a retention change${expiry === null ? "" : ` before the planned expiry on ${expiry}`}`;
 }
