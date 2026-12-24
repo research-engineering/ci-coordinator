@@ -164,7 +164,7 @@ export const ciEconomicsAttemptJobsSchema: z.ZodType<CiEconomicsAttemptJobs> = z
     attempt: ciEconomicsAttemptIdentitySchema,
     attemptWall: durationSchema,
     contractHash: sha256,
-    definitionVersion: z.literal("ci-economics-measurement/v1"),
+    definitionVersion: z.literal("ci-economics-measurement/v2"),
     jobs: z.array(jobSchema).max(MAX_CI_ECONOMICS_PAGE_SIZE),
     nextJobId: positiveInteger.nullable(),
     observationSetHash: sha256,

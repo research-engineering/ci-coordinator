@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import cast
@@ -12,9 +13,11 @@ from ci_economics.factories import CONTRACT
 
 from ci_coordinator.ci_economics import ProviderAttemptDeferred, ProviderAttemptSnapshot
 from ci_coordinator.ci_economics.collection import ProviderCollectionFailureReason
+from ci_coordinator.ci_economics.measurement import derive_attempt_measurements
 from ci_coordinator.ci_economics.model import (
     MAX_JOB_CANONICAL_BYTES,
     AttemptIdentity,
+    AttemptMeasurements,
     RunnerIdentity,
     WorkflowConclusion,
 )
@@ -29,7 +32,10 @@ from ci_coordinator.integrations.github.reconciliation_observer import (
     GitHubReconciliationObservationError,
     ObservationFailureReason,
 )
-from ci_coordinator.integrations.github.reconciliation_observer_decoding import ProviderJob
+from ci_coordinator.integrations.github.reconciliation_observer_decoding import (
+    ProviderJob,
+    decode_job_page,
+)
 from ci_coordinator.kernel import canonical_json
 from ci_coordinator.reconciliation import ReconciliationSubject
 from ci_coordinator.reconciliation.observation import SignalStatus
@@ -178,6 +184,91 @@ def test_only_a_decoded_null_character_is_unstorable(
     assert isinstance(outcome, ProviderAttemptSnapshot) is storable
     if not storable:
         assert outcome == ProviderAttemptDeferred("provider_malformed")
+
+
+type _WireJob = dict[str, object]
+
+
+def _wire_job(
+    job_id: int,
+    created: str,
+    started: str,
+    completed: str,
+    *,
+    conclusion: str = "success",
+    group: tuple[int | None, str | None] = (12, "linux"),
+) -> _WireJob:
+    assigned = conclusion != "skipped"
+    return {
+        "id": job_id,
+        "run_id": 303,
+        "head_sha": SUBJECT.head_sha,
+        "name": f"job-{job_id}",
+        "status": "completed",
+        "conclusion": conclusion,
+        "created_at": f"2026-09-04T{created}Z",
+        "started_at": f"2026-09-04T{started}Z",
+        "completed_at": f"2026-09-04T{completed}Z",
+        "labels": ["linux"],
+        "runner_id": 11 if assigned else None,
+        "runner_name": "runner-a" if assigned else None,
+        "runner_group_id": group[0] if assigned else None,
+        "runner_group_name": group[1] if assigned else None,
+    }
+
+
+def _measure(jobs: list[_WireJob], *, run_attempt: int) -> AttemptMeasurements:
+    page = decode_job_page(
+        json.dumps({"total_count": len(jobs), "jobs": jobs}).encode(),
+        expected_run_id=303,
+        expected_head_sha=SUBJECT.head_sha,
+    )
+    assert page is not None
+    source = replace(PROVIDER_SOURCE, attempt=replace(SOURCE.attempt, run_attempt=run_attempt))
+    snapshot = asyncio.run(_provider(_Observer([page.jobs, page.jobs])).load_stable(source))
+    assert isinstance(snapshot, ProviderAttemptSnapshot)
+    return derive_attempt_measurements(snapshot, ())
+
+
+# GitHub lists every job again in a partial rerun: repeated jobs keep their old interval and get
+# a new creation time. A skipped job may end one second before it starts.
+_SKIPPED = _wire_job(4, "10:05:01", "10:05:01", "10:05:00", conclusion="skipped")
+_FIRST_ATTEMPT = [
+    _wire_job(1, "10:00:00", "10:00:05", "10:02:05", conclusion="failure"),
+    _wire_job(2, "10:00:00", "10:00:10", "10:05:00"),
+    _wire_job(3, "10:00:00", "10:00:20", "10:04:20"),
+]
+_PARTIAL_RERUN = [
+    _wire_job(1, "11:00:00", "11:00:07", "11:01:07"),
+    _wire_job(2, "11:00:00", "10:00:10", "10:05:00"),
+    _wire_job(3, "11:00:00", "10:00:20", "10:04:20"),
+]
+
+
+@pytest.mark.parametrize("unstarted", [[], [_SKIPPED]], ids=["all-ran", "one-skipped"])
+def test_first_attempt_is_measured_exactly_from_the_jobs_endpoint(
+    unstarted: list[_WireJob],
+) -> None:
+    measured = _measure([*_FIRST_ATTEMPT, *unstarted], run_attempt=1)
+
+    aggregates = (measured.queue, measured.runner_occupancy, measured.attempt_wall)
+    assert [item.quality for item in aggregates] == ["exact"] * 3
+    assert [item.known_value_ms for item in aggregates] == [
+        35_000,
+        650_000,
+        301_000 if unstarted else 300_000,
+    ]
+
+
+def test_partial_rerun_counts_only_the_jobs_it_executed() -> None:
+    rerun_skipped = _wire_job(4, "11:01:08", "11:01:08", "11:01:07", conclusion="skipped")
+    measured = _measure([*_PARTIAL_RERUN, rerun_skipped], run_attempt=2)
+
+    occupancy = measured.runner_occupancy
+    assert (occupancy.quality, occupancy.known_value_ms) == ("partial", 60_000)
+    assert (occupancy.known_job_count, occupancy.total_job_count) == (2, 4)
+    assert (measured.queue.quality, measured.queue.known_value_ms) == ("partial", 7_000)
+    assert measured.attempt_wall.quality == "unknown"
 
 
 @pytest.mark.parametrize(

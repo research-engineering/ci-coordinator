@@ -32,7 +32,7 @@ export const attemptMeasurementsSchema: z.ZodType<AttemptMeasurements> = z
     recordedAt: utcInstant,
     retainUntil: utcInstant,
     snapshotDigest: digest,
-    definitionVersion: z.literal("ci-economics-measurement/v1"),
+    definitionVersion: z.literal("ci-economics-measurement/v2"),
     observationSetHash: digest,
     queue: durationSchema,
     runnerOccupancy: durationSchema,

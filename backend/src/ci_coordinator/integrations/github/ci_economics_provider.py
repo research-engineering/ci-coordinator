@@ -101,7 +101,7 @@ def _provider_snapshot(
 def _provider_job_fact(attempt: AttemptIdentity, job: ProviderJob) -> WorkflowJobFact:
     if job.status != "completed" or job.conclusion is None:
         raise ValueError("provider snapshot requires terminal jobs")
-    timing = JobTiming(None, job.started_at, job.completed_at)
+    timing = JobTiming(job.created_at, job.started_at, job.completed_at)
     mapping = {
         "attempt": attempt.canonical_mapping(),
         "providerJobId": job.job_id,

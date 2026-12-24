@@ -136,12 +136,14 @@ def test_real_rerun_time_shape_is_not_a_malformed_attempt(started: str) -> None:
     assert jobs[0].timing is None and jobs[0].timing_quality == "inconsistent"
     assert jobs[0].created_at == datetime(2026, 9, 10, 12, 46, tzinfo=UTC)
     assert jobs[0].completed_at == datetime(2026, 9, 10, 12, 44, 33, tzinfo=UTC)
-    strict = decode_job_page(
+    active = decode_job_page(
         response({"total_count": 1, "jobs": [raw]}).body,
         expected_run_id=CURSOR.workflow_run_id,
         expected_head_sha="b" * 40,
     )
-    assert (strict is None) == (started == "2026-09-10T12:46:01Z")
+    assert active is not None
+    assert active.jobs[0].created_at == jobs[0].created_at
+    assert active.jobs[0].started_at is active.jobs[0].completed_at is None
 
 
 @pytest.mark.parametrize("body", [b"{}", b"[]", b'{"id":1,"id":1}', b"\xff"])

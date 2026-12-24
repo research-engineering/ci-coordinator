@@ -117,7 +117,7 @@ class CiEconomicsAttemptJobsResponse(ResponseModel):
     recorded_at: datetime
     retain_until: datetime
     snapshot_digest: str = Field(min_length=64, max_length=64, pattern=_SHA256_PATTERN)
-    definition_version: Literal["ci-economics-measurement/v1"]
+    definition_version: Literal["ci-economics-measurement/v2"]
     observation_set_hash: str = Field(min_length=64, max_length=64, pattern=_SHA256_PATTERN)
     queue: CiEconomicsDurationResponse
     runner_occupancy: CiEconomicsDurationResponse

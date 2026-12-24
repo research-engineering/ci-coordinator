@@ -98,13 +98,13 @@ _MEASUREMENTS_URL = (
 @pytest.mark.parametrize("independent", (False, True))
 def test_measurement_projection_keeps_source_semantics_and_units(independent: bool) -> None:
     use_case = _use_case()
-    use_case.measurements = recorded_measurements(independent=independent)
+    use_case.measurements = recorded_measurements(independent=independent, started_at=None)
     response = _client(use_case).get(_MEASUREMENTS_URL)
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
     assert body["schemaVersion"] == "ci-economics-measurements/v2"
-    assert body["definitionVersion"] == "ci-economics-measurement/v1"
+    assert body["definitionVersion"] == "ci-economics-measurement/v2"
     assert body["queue"] == {
         "quality": "unknown",
         "knownValueMs": None,
@@ -112,13 +112,19 @@ def test_measurement_projection_keeps_source_semantics_and_units(independent: bo
         "totalJobCount": 1,
         "reasonCode": "workflow_job_queue_evidence_incomplete",
     }
-    assert body["runnerOccupancy"]["knownValueMs"] == 120_000
-    assert body["attemptWall"] == {
+    assert body["runnerOccupancy"] == {
         "quality": "unknown",
         "knownValueMs": None,
         "knownJobCount": 0,
         "totalJobCount": 1,
-        "reasonCode": "attempt_wall_evidence_incomplete",
+        "reasonCode": "provider_job_occupancy_evidence_incomplete",
+    }
+    assert body["attemptWall"] == {
+        "quality": "exact",
+        "knownValueMs": 180_000,
+        "knownJobCount": 1,
+        "totalJobCount": 1,
+        "reasonCode": None,
     }
     assert body["recordedAt"] == "2026-09-04T10:04:00Z"
     assert body["retainUntil"] == "2026-09-05T10:00:00Z"
@@ -249,7 +255,7 @@ def test_ci_economics_job_page_projects_measurements_without_rederiving_them() -
     assert response.status_code == 200
     body = response.json()
     assert body["schemaVersion"] == "ci-economics-attempt-jobs/v1"
-    assert body["definitionVersion"] == "ci-economics-measurement/v1"
+    assert body["definitionVersion"] == "ci-economics-measurement/v2"
     assert body["queue"] == {
         "quality": "exact",
         "knownValueMs": 60_000,

@@ -53,7 +53,7 @@ export function ciEconomicsAttemptJobsFixture(
     attempt,
     attemptWall: exactDuration(15_000),
     contractHash: "b".repeat(64),
-    definitionVersion: "ci-economics-measurement/v1",
+    definitionVersion: "ci-economics-measurement/v2",
     jobs: [
       {
         conclusion: "success",

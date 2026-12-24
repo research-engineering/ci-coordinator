@@ -153,7 +153,7 @@ export function economicsMeasurements(source = economicsSource()): AttemptMeasur
     recordedAt: RECEIVED,
     retainUntil: RETAINED,
     snapshotDigest: "3".repeat(64),
-    definitionVersion: "ci-economics-measurement/v1",
+    definitionVersion: "ci-economics-measurement/v2",
     observationSetHash: "4".repeat(64),
     queue: duration,
     runnerOccupancy: duration,

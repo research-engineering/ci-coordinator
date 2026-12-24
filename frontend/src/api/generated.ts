@@ -1342,7 +1342,7 @@ export interface components {
              * Definitionversion
              * @constant
              */
-            readonly definitionVersion: "ci-economics-measurement/v1";
+            readonly definitionVersion: "ci-economics-measurement/v2";
             /** Jobs */
             readonly jobs: readonly components["schemas"]["CiEconomicsJobResponse"][];
             /** Nextjobid */
@@ -1904,7 +1904,7 @@ export interface components {
              * Definitionversion
              * @constant
              */
-            readonly definitionVersion: "ci-economics-measurement/v1";
+            readonly definitionVersion: "ci-economics-measurement/v2";
             readonly observationSetHash: components["schemas"]["Digest"];
             /**
              * Ok
