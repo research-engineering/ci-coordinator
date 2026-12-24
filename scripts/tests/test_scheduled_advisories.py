@@ -13,6 +13,7 @@ from scripts.ci_utility_checks import UtilityCommand
 from scripts.dependency_audit import audit_inventory
 from scripts.dependency_audit import commands as dependency_commands
 from scripts.release_repair_admission import REPAIR_PREDICATE, SOURCE_PATHS
+from scripts.release_vulnerability_admission import VulnerabilityAdmissionError
 from scripts.scheduled_release_subject import (
     WORKFLOW_PATH,
     admit_attestation,
@@ -549,7 +550,6 @@ def _scan_command(directory: Path, exit_code: int) -> dict[str, object]:
 def test_repaired_scan_and_scheduled_summary_compose_without_a_status_waiver(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
 ) -> None:
-    from scripts.release_vulnerability_admission import VulnerabilityAdmissionError
     from scripts.tests.test_release_vulnerability_admission import OBSERVED_AT
 
     # A synthetic source root binds the scheduled receipt to the High fixture policy.
@@ -739,6 +739,30 @@ def test_unconfigured_release_scan_fails_before_provider_access(
     assert retained["state"] == "failed"
     assert retained["commands"] == []
     assert retained["reason"] == "native-or-subject-admission-failed"
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (VulnerabilityAdmissionError("repair-expired"), "repair-expired"),
+        (ValueError("provider text"), "native-or-subject-admission-failed"),
+    ],
+)
+def test_failed_image_scan_names_only_fixed_admission_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: ValueError, reason: str
+) -> None:
+    initial = receipt()
+    initial.update({"scope": "released-image", "state": "failed", "inputs": {}, "commands": []})
+    monkeypatch.setattr(audit, "new_receipt", lambda _root, _scope, _sha: initial)
+
+    def fail(*args: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(image_scan, "scan_release", fail)
+    output = tmp_path / "released-image.json"
+    assert audit.main(["released-image", "--source-commit", SHA, "--output", str(output)]) == 1
+    retained = json.loads(output.read_bytes())
+    assert (retained["state"], retained["reason"]) == ("failed", reason)
 
 
 @pytest.mark.parametrize("timestamp", ["2026-09-18T23:59:59Z", "2026-09-20T12:00:01Z"])

@@ -66,6 +66,10 @@ VENDOR_REPAIRED_CVES = frozenset(
 )
 
 
+class RepairAdmissionError(ValueError):
+    """Carries only a fixed ``repair-*`` code, which receipts may publish."""
+
+
 class Closed(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
@@ -124,7 +128,7 @@ def evidence_bytes(evidence: RepairEvidence) -> bytes:
 
 def _require(condition: bool, reason: str) -> None:
     if not condition:
-        raise ValueError("repair-" + reason)
+        raise RepairAdmissionError("repair-" + reason)
 
 
 def file_hash(path: Path) -> str:

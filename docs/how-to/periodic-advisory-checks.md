@@ -144,6 +144,9 @@ returns status 204 when they are and 404 when they are not.
 The job log names only the scope and its state. The advisory identifiers are in
 the `advisoryIds` of the receipt, in the artifact `advisory-<scope>-<run>-<attempt>`
 that is kept for seven days. The image artifact also lists the rejected matches.
+When the vulnerability gate refuses the image, the `reason` of the receipt is
+the fixed code of that gate, for example `high-or-critical` for a match or
+`repair-expired` for a repair window that has ended.
 
 | Failed job                                   | Repair                                                                                                                                                                            |
 |----------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
