@@ -32,6 +32,7 @@ from scripts.proofkit_pending_review import (
     capture_review_snapshot,
     pending_review,
 )
+from scripts.proofkit_retirements import applied_requirement_replacements
 from scripts.proofkit_route_sources import load_route_authority
 from scripts.proofkit_selective_contract import (
     assert_admitted_plan,
@@ -259,6 +260,11 @@ def plan_check_report(
             "changedPathCount": len(_array_or_empty(actual_report.get("changedPaths"))),
             "ignoredRemovedProofPathCount": len(
                 _array_or_empty(actual_input.get("ignoredProofLikePaths"))
+            ),
+            "appliedRequirementReplacements": applied_requirement_replacements(
+                base_bindings=base_bindings,
+                head_bindings=bindings,
+                manifest=read_json_object(repo_root / "proofkit/proof-owner-retirements.json"),
             ),
             "documentationGraphProbeCount": len(DOCUMENTATION_GRAPH_PROBE_PATHS),
             "documentationDiagramProbeCount": len(DOCUMENTATION_DIAGRAM_PROBE_PATHS)

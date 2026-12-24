@@ -4,6 +4,7 @@ import pytest
 from scripts.proofkit_common import JsonObject
 from scripts.proofkit_retirements import (
     admitted_proof_owner_retirements,
+    applied_requirement_replacements,
     normalized_owner_rows,
     owner_binding_digest,
     retired_proof_owner_paths,
@@ -169,3 +170,55 @@ def test_retirement_does_not_demand_a_test_that_the_baseline_never_had() -> None
     head = _bindings(("REQ-OWNER", "technical", _SOURCE))
 
     assert _admit_retirement(base, head, path=retired) == {retired}
+
+
+def test_replacement_does_not_excuse_a_requirement_that_remains_at_head() -> None:
+    base = _bindings(
+        ("REQ-OWNER", "contract", "compose.yaml"),
+        ("REQ-OWNER", "falsification", _RETIRED_TEST),
+        ("REQ-OTHER", "falsification", "scripts/tests/test_other.py"),
+        requirement_ids=("REQ-OTHER", "REQ-OWNER"),
+    )
+    head = _bindings(
+        ("REQ-OWNER", "contract", "compose.yaml"),
+        ("REQ-OTHER", "falsification", "scripts/tests/test_other.py"),
+        requirement_ids=("REQ-OTHER", "REQ-OWNER"),
+    )
+
+    with pytest.raises(ValueError, match=r"without a live head witness: REQ-OWNER$"):
+        _admit_retirement(base, head, replacements=(("REQ-OWNER", "REQ-OTHER"),))
+
+
+def test_replacement_applies_after_the_previous_requirement_left_the_head() -> None:
+    base = _bindings(
+        ("REQ-OWNER", "contract", "compose.yaml"),
+        ("REQ-OWNER", "falsification", _RETIRED_TEST),
+    )
+    head = _bindings(
+        ("REQ-NEXT", "falsification", "scripts/tests/test_next.py"),
+        requirement_ids=("REQ-NEXT",),
+    )
+
+    assert _admit_retirement(base, head, replacements=(("REQ-OWNER", "REQ-NEXT"),)) == {
+        _RETIRED_TEST
+    }
+    with pytest.raises(ValueError, match=r"without a live head witness: REQ-OWNER$"):
+        _admit_retirement(base, head)
+
+
+def test_applied_replacements_report_only_pairs_used_by_the_range() -> None:
+    base = _bindings(requirement_ids=("REQ-KEPT", "REQ-OWNER"))
+    head = _bindings(requirement_ids=("REQ-KEPT", "REQ-NEXT"))
+    manifest = {
+        "schemaVersion": 2,
+        "requirementReplacements": [
+            {"nextRequirementId": "REQ-A", "previousRequirementId": "REQ-HISTORICAL"},
+            {"nextRequirementId": "REQ-B", "previousRequirementId": "REQ-KEPT"},
+            {"nextRequirementId": "REQ-NEXT", "previousRequirementId": "REQ-OWNER"},
+        ],
+        "transitions": [],
+    }
+
+    assert applied_requirement_replacements(
+        base_bindings=base, head_bindings=head, manifest=manifest
+    ) == [{"nextRequirementId": "REQ-NEXT", "previousRequirementId": "REQ-OWNER"}]
