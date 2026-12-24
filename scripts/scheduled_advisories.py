@@ -25,6 +25,7 @@ from scripts.release_publisher_identity import REPOSITORY as REPOSITORY
 from scripts.release_publisher_identity import repository_id
 from scripts.release_repair_admission import SOURCE_PATHS
 from scripts.release_vulnerability_admission import VulnerabilityAdmissionError
+from scripts.scheduled_release_subject import ReleaseDiscoveryError
 
 SCOPES = ("python", "npm", "go", "released-image")
 MAX_RECEIPT_AGE_SECONDS = 36 * 60 * 60
@@ -332,7 +333,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if input_digests(root, options.scope) != receipt["inputs"]:
             receipt["state"] = "failed"
             receipt["reason"] = "advisory-inputs-changed"
-    except VulnerabilityAdmissionError as error:
+    except (ReleaseDiscoveryError, VulnerabilityAdmissionError) as error:
         receipt["state"] = "failed"
         receipt["reason"] = str(error)
     except (OSError, ValueError):

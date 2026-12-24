@@ -37,10 +37,15 @@ nonempty project graph. Invalid intake still retains a failed receipt.
 
 ## Immutable release discovery
 
-The first bounded page of successful `Release Artifact` runs on `master` is
-required to be nonempty, complete for its 100-run page and newest first. The
-newest created release run is selected; ambiguous timestamps fail. Its
-`run-<id>-<attempt>` tag is only a discovery address. All later operations use
+The first bounded page of `Release Artifact` runs on `master` is required to be
+nonempty, complete for its 100-run page and newest first. The newest created
+successful run is selected; ambiguous timestamps fail. A newer first attempt
+that did not succeed has published no release and is passed over. A newer run that
+was rerun without success fails discovery with
+`release-discovery-newer-rerun-unsuccessful`: GitHub shows only its last
+attempt, so an earlier attempt may have published the latest image. A new
+successful release resolves this. The `run-<id>-<attempt>` tag of the selected
+run is only a discovery address. All later operations use
 the resolved immutable digest. Missing tags, attestations, history or platform
 evidence fail the image job; they never remove it from required coverage.
 
@@ -145,15 +150,15 @@ returns status 204 when they are and 404 when they are not.
 The job log names only the scope and its state. The advisory identifiers are in
 the `advisoryIds` of the receipt, in the artifact `advisory-<scope>-<run>-<attempt>`
 that is kept for seven days. The image artifact also lists the rejected matches.
-When the vulnerability gate refuses the image, the `reason` of the receipt is
-the fixed code of that gate, for example `high-or-critical` for a match or
-`repair-expired` for a repair window that has ended.
+When the release discovery or the vulnerability gate refuses the image, the
+`reason` of the receipt is its fixed code, for example `high-or-critical` for a
+match or `repair-expired` for a repair window that has ended.
 
-| Failed job                                   | Repair                                                                                                                                                                            |
-|----------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `Advisory feeds (python)`, `(npm)` or `(go)` | Move the affected locks to a fixed version with the [atomic update procedure](toolchain-updates.md#prepare-one-coherent-update) and merge through the normal gate.                |
-| `Latest released image advisory feed`        | A new match, or a repair window that ends soon, needs new image inputs or [a renewed policy](../features/runtime-base-qualification.md#renew-the-policy), and then a new release. |
-| `Advisory coverage and freshness`            | It reports the other jobs. Repair those first.                                                                                                                                    |
+| Failed job                                   | Repair                                                                                                                                                                                                                                           |
+|----------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `Advisory feeds (python)`, `(npm)` or `(go)` | Move the affected locks to a fixed version with the [atomic update procedure](toolchain-updates.md#prepare-one-coherent-update) and merge through the normal gate.                                                                               |
+| `Latest released image advisory feed`        | A rerun of a release that did not succeed needs a new release. A new match, or a repair window that ends soon, needs new image inputs or [a renewed policy](../features/runtime-base-qualification.md#renew-the-policy), and then a new release. |
+| `Advisory coverage and freshness`            | It reports the other jobs. Repair those first.                                                                                                                                                                                                   |
 
 For a provider or runner failure without a finding, dispatch a new run.
 

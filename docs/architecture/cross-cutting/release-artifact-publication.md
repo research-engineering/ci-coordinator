@@ -177,10 +177,11 @@ could carry the same `I`. After a failed release use **Re-run all jobs** while
 `master` still names `S`; otherwise qualify the new commit and dispatch a new
 release.
 
-Never rerun a successful release. A rerun replaces the conclusion of the run,
-and the [periodic advisory check](../../how-to/periodic-advisory-checks.md)
-discovers only successful runs. If the rerun is refused or fails, that check no
-longer scans the published image.
+Never rerun a successful release. A rerun replaces the conclusion of the run. If
+the rerun is refused or fails, the
+[periodic advisory check](../../how-to/periodic-advisory-checks.md) can no longer
+tell whether that run published the latest image, and it fails until a new
+release succeeds.
 
 ## 5. Authority Separation
 

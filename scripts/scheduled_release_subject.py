@@ -18,6 +18,10 @@ Positive = Annotated[int, Field(gt=0)]
 SBOM_PREDICATE = "https://spdx.dev/Document/v2.3"
 
 
+class ReleaseDiscoveryError(ValueError):
+    """Carries only a fixed ``release-discovery-*`` code, which receipts may publish."""
+
+
 class _Provider(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
 
@@ -41,11 +45,15 @@ class ReleaseRun(_Provider):
     name: Literal["Release Artifact"]
     path: Literal[".github/workflows/release-artifact.yml"]
     event: Literal["workflow_dispatch"]
-    status: Literal["completed"]
-    conclusion: Literal["success"]
+    status: str
+    conclusion: str | None
     created_at: str
     repository: Repository
     head_repository: Repository
+
+    @property
+    def successful(self) -> bool:
+        return (self.status, self.conclusion) == ("completed", "success")
 
     @property
     def invocation(self) -> str:
@@ -64,7 +72,7 @@ class RunPage(_Provider):
 def latest_release(value: object, *, observed_at: str) -> ReleaseRun:
     page = RunPage.model_validate(value)
     if len(page.workflow_runs) != min(page.total_count, 100):
-        raise ValueError("release-discovery-page-incomplete")
+        raise ReleaseDiscoveryError("release-discovery-page-incomplete")
     observed = _timestamp(observed_at, "observation")
     dates: list[datetime] = [
         _timestamp(run.created_at, "release created") for run in page.workflow_runs
@@ -72,12 +80,18 @@ def latest_release(value: object, *, observed_at: str) -> ReleaseRun:
     if any(value > observed for value in dates) or len(
         {run.id for run in page.workflow_runs}
     ) != len(dates):
-        raise ValueError("release-discovery-invalid-order")
+        raise ReleaseDiscoveryError("release-discovery-invalid-order")
     if dates != sorted(dates, reverse=True):
-        raise ValueError("release-discovery-not-newest-first")
-    if len(dates) > 1 and dates[0] == dates[1]:
-        raise ValueError("release-discovery-ambiguous-newest")
-    return page.workflow_runs[0]
+        raise ReleaseDiscoveryError("release-discovery-not-newest-first")
+    for run, created in zip(page.workflow_runs, dates, strict=True):
+        if run.successful:
+            if dates.count(created) > 1:
+                raise ReleaseDiscoveryError("release-discovery-ambiguous-newest")
+            return run
+        if run.run_attempt > 1:
+            # The provider keeps only the last attempt, so an earlier one may have published.
+            raise ReleaseDiscoveryError("release-discovery-newer-rerun-unsuccessful")
+    raise ReleaseDiscoveryError("release-discovery-no-successful-run")
 
 
 def registry_subject(value: object) -> str:

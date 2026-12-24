@@ -17,6 +17,7 @@ from scripts.release_vulnerability_admission import VulnerabilityAdmissionError
 from scripts.scheduled_release_subject import (
     SBOM_PREDICATE,
     WORKFLOW_PATH,
+    ReleaseDiscoveryError,
     admit_attestation,
     admit_build_identity,
     admit_repair_attestation,
@@ -458,6 +459,84 @@ def test_release_discovery_rejects_missing_partial_and_ambiguous_pages() -> None
         latest_release(page, observed_at=OBSERVED)
 
 
+def _release_runs(*runs: dict[str, object]) -> dict[str, object]:
+    """Build one page: every run is a day older than the one before it."""
+    page = release_page()
+    template = cast(list[dict[str, object]], page["workflow_runs"])[0]
+    page["workflow_runs"] = [
+        {
+            **deepcopy(template),
+            "id": 42 - position,
+            "run_attempt": 1,
+            "created_at": f"2026-09-{19 - position}T12:00:00Z",
+            **run,
+        }
+        for position, run in enumerate(runs)
+    ]
+    page["total_count"] = len(runs)
+    return page
+
+
+def test_release_discovery_selects_the_newest_run_of_a_newest_first_page() -> None:
+    page = _release_runs({}, {"head_sha": "e" * 40})
+    run = latest_release(page, observed_at=OBSERVED)
+    assert (run.id, run.head_sha) == (42, SHA)
+    cast(list[object], page["workflow_runs"]).reverse()
+    with pytest.raises(ValueError, match=r"^release-discovery-not-newest-first$"):
+        latest_release(page, observed_at=OBSERVED)
+
+
+@pytest.mark.parametrize(
+    "newest",
+    [
+        {"conclusion": "failure"},
+        {"conclusion": "cancelled"},
+        {"status": "in_progress", "conclusion": None},
+    ],
+)
+def test_first_attempt_that_never_published_keeps_the_previous_release(
+    newest: dict[str, object],
+) -> None:
+    assert latest_release(_release_runs(newest, {}), observed_at=OBSERVED).id == 41
+    with pytest.raises(ValueError, match=r"^release-discovery-no-successful-run$"):
+        latest_release(_release_runs(newest), observed_at=OBSERVED)
+
+
+@pytest.mark.parametrize(
+    "newest",
+    [{"conclusion": "failure"}, {"status": "queued", "conclusion": None}],
+)
+def test_unsuccessful_rerun_cannot_move_the_check_to_an_older_release(
+    newest: dict[str, object],
+) -> None:
+    rerun = {**newest, "run_attempt": 2}
+    with pytest.raises(ValueError, match=r"^release-discovery-newer-rerun-unsuccessful$"):
+        latest_release(_release_runs(rerun, {}), observed_at=OBSERVED)
+    assert latest_release(_release_runs({}, rerun), observed_at=OBSERVED).id == 42
+    assert latest_release(_release_runs({"run_attempt": 2}, {}), observed_at=OBSERVED).id == 42
+
+
+def test_scan_discovers_releases_without_hiding_unsuccessful_reruns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def execute(argv: tuple[str, ...], *args: object, **kwargs: object) -> CommandResult:
+        calls.append(argv)
+        if argv == ("gh", "--version"):
+            return CommandResult(0, "gh version 2.101.0 (2026-09-15)", "")
+        page = _release_runs({"run_attempt": 2, "conclusion": "failure"}, {})
+        return CommandResult(0, json.dumps(page), "")
+
+    monkeypatch.setattr(image_scan, "execute", execute)
+    monkeypatch.setattr(image_scan, "now", lambda: OBSERVED)
+    with pytest.raises(ValueError, match="newer-rerun-unsuccessful"):
+        image_scan.scan_release(REPO_ROOT, {}, tmp_path)
+    assert len(calls) == 2
+    query = calls[1][2].partition("?")[2]
+    assert query == "branch=master&event=workflow_dispatch&per_page=100"
+
+
 def test_receipt_acceptance_binds_age_source_and_all_native_results() -> None:
     audit.admit_fresh_receipt(
         receipt(), root=REPO_ROOT, scope="python", source_commit=SHA, observed_at=OBSERVED
@@ -824,6 +903,10 @@ def test_unconfigured_release_scan_fails_before_provider_access(
     ("failure", "reason"),
     [
         (VulnerabilityAdmissionError("repair-expired"), "repair-expired"),
+        (
+            ReleaseDiscoveryError("release-discovery-newer-rerun-unsuccessful"),
+            "release-discovery-newer-rerun-unsuccessful",
+        ),
         (ValueError("provider text"), "native-or-subject-admission-failed"),
     ],
 )

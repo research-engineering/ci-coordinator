@@ -172,7 +172,7 @@ def scan_release(root: Path, receipt: dict[str, object], output_directory: Path)
         "gh",
         "api",
         f"repos/{REPOSITORY}/actions/workflows/release-artifact.yml/runs"
-        "?branch=master&event=workflow_dispatch&status=success&per_page=100",
+        "?branch=master&event=workflow_dispatch&per_page=100",
     )
     run = latest_release(strict_json(page), observed_at=now())
     discovery = checked(
