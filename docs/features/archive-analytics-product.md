@@ -102,9 +102,13 @@ not code regression or causal runner degradation.
 
 Compare the first seven complete daily buckets' job-weighted mean with each
 subsequent supported day's mean. Default entry requires both 20 percent and
-1000 ms increase for three consecutive days. Recovery requires three consecutive
-days below half the entry thresholds; the middle band holds state. Thresholds,
-minimum daily samples and persistence days are bounded request parameters.
+1000 ms increase for three consecutive days, so the larger of the two is the
+effective entry threshold. Recovery requires three consecutive days below half
+of that effective threshold; the band from half to full holds state. A
+600-second job therefore enters at +120 seconds and recovers below +60 seconds:
+half of the smaller threshold would demand a return to within 0.5 seconds,
+which ordinary daily variation defeats. Thresholds, minimum daily samples and
+persistence days are bounded request parameters.
 Unknown days reset streaks; they cannot prove recovery. Recompute from the fixed
 baseline on every read; stable event keys deduplicate repeated identical reads.
 No durable notification, alert registry or CI authority is introduced.
