@@ -118,7 +118,10 @@ function ArchiveSelection({
     [],
   );
   // Inactivity removes read subtrees, but must not retire the captured command.
-  if (evidence.active !== active) setEvidence({ active, revision: evidence.revision + 1 });
+  if (evidence.active !== active) {
+    setEvidence({ active, revision: evidence.revision + 1 });
+    setInvalid(false);
+  }
   const evidenceRevision = evidence.revision;
   const retentionAttempt = retentionPage?.page.records[0]?.header.attempt;
   function retentionResolved(result: RetentionResult) {
@@ -183,15 +186,30 @@ function ArchiveSelection({
             >
               <label>
                 From (UTC)
-                <input type="date" name="from" />
+                <input
+                  type="date"
+                  name="from"
+                  defaultValue={query.createdFrom?.slice(0, 10) ?? ""}
+                />
               </label>
               <label>
                 Through (UTC)
-                <input type="date" name="through" />
+                <input
+                  type="date"
+                  name="through"
+                  defaultValue={query.createdThrough?.slice(0, 10) ?? ""}
+                />
               </label>
               <label>
                 Workflow ID
-                <input type="number" name="workflow" min="1" step="1" placeholder="All workflows" />
+                <input
+                  type="number"
+                  name="workflow"
+                  min="1"
+                  step="1"
+                  placeholder="All workflows"
+                  defaultValue={query.workflowId ?? ""}
+                />
               </label>
               <button type="submit" className="button button--primary">
                 <Search aria-hidden="true" className="button-icon" />
@@ -254,7 +272,10 @@ function ArchiveSelection({
                             <button
                               type="button"
                               className="button button--secondary"
-                              onClick={() => setSelected(record)}
+                              onClick={() => {
+                                setInvalid(false);
+                                setSelected(record);
+                              }}
                             >
                               <List aria-hidden="true" className="button-icon" />#
                               {record.header.attempt.workflowRunId} /{" "}

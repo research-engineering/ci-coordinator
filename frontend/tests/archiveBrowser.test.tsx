@@ -71,6 +71,8 @@ function serveFilteredRecords() {
     "fetch",
     vi.fn(async (request: Request) => {
       const url = new URL(request.url);
+      if (url.pathname.includes("/history/attempts/")) return Response.json(archiveDetailPage());
+      if (url.pathname.endsWith("/jobs")) return Response.json(archivePage(archiveQuery("jobs")));
       requests.push(url);
       const workflow = url.searchParams.get("workflow_id");
       return Response.json(
@@ -108,6 +110,48 @@ test("the archive filter requests one workflow through the end of the last selec
   });
   expect(await screen.findByRole("button", { name: /#101/ })).toBeVisible();
 });
+
+test.each(["run", "section"])(
+  "the archive filter form shows the applied filter after returning from another %s",
+  async (destination) => {
+    const requests = serveFilteredRecords();
+    const input = props();
+    const view = render(<ArchiveBrowser {...input} />);
+    await screen.findByRole("button", { name: /#101/ });
+    async function leaveAndReturn() {
+      if (destination === "run") {
+        await userEvent.click(await screen.findByRole("button", { name: /#101/ }));
+        await userEvent.click(screen.getByRole("button", { name: "All retained runs" }));
+      } else {
+        view.rerender(<ArchiveBrowser {...input} active={false} />);
+        view.rerender(<ArchiveBrowser {...input} active />);
+      }
+      await screen.findByRole("button", { name: /#101/ });
+    }
+    function expectFilter(from: string, through: string, workflow: number | null) {
+      expect(screen.getByLabelText("From (UTC)")).toHaveValue(from);
+      expect(screen.getByLabelText("Through (UTC)")).toHaveValue(through);
+      expect(screen.getByLabelText("Workflow ID")).toHaveValue(workflow);
+      expect(requests.at(-1)?.searchParams.get("workflow_id")).toBe(workflow?.toString() ?? null);
+    }
+    await leaveAndReturn();
+    expectFilter("", "", null);
+
+    fireEvent.change(screen.getByLabelText("From (UTC)"), { target: { value: "2026-09-09" } });
+    fireEvent.change(screen.getByLabelText("Through (UTC)"), { target: { value: "2026-09-10" } });
+    await userEvent.type(screen.getByLabelText("Workflow ID"), "17");
+    await userEvent.click(screen.getByRole("button", { name: "Filter" }));
+    await leaveAndReturn();
+    expectFilter("2026-09-09", "2026-09-10", 17);
+
+    fireEvent.change(screen.getByLabelText("From (UTC)"), { target: { value: "2026-09-11" } });
+    await userEvent.click(screen.getByRole("button", { name: "Filter" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Choose a valid date interval");
+    await leaveAndReturn();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expectFilter("2026-09-09", "2026-09-10", 17);
+  },
+);
 
 test.each([
   ["retained", "Numbered steps are retained but unavailable in a recognized format."],

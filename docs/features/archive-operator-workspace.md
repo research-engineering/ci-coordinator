@@ -81,9 +81,11 @@ witness remains necessary; a bundler-only pass is insufficient.
   history. Missing duration, inconsistent timing and excluded conflicts remain
   separate. A complete retained attempt population does not establish complete
   timing samples. Forecast periods have no fabricated observation support.
-- Historical records use keyset pagination. Jobs and available details are
-  loaded for an explicit selected attempt. Settings and destructive previews
-  are separate from the result table; preview never performs the mutation.
+- Historical records use keyset pagination. After returning from a run or
+  another view, the filter form shows the filter still applied to the listed
+  records. Jobs and available details are loaded for an explicit selected
+  attempt. Settings and destructive previews are separate from the result
+  table; preview never performs the mutation.
   A retention panel names its run attempt and takes focus on opening. Under
   another selected attempt an unsubmitted review is disabled, while a submitted
   or uncertain command keeps its explicit identical retry.
