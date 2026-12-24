@@ -75,6 +75,36 @@ test.each([
   expect(screen.getByLabelText("Import runs created since (UTC)")).toHaveValue("");
 });
 
+test.each([
+  [null, "Import runs created since (UTC)"],
+  [undefined, "Extend import back to (UTC)"],
+] as const)("a mistyped import year cannot be saved (dataset %s)", async (dataset, label) => {
+  vi.stubGlobal("fetch", vi.fn());
+  const status = dataset === null ? historyStatus(null) : historyStatus();
+  render(<HistoryEditor {...props()} status={status} repositoryCreatedAt="2012-05-01T00:00:00Z" />);
+  const date = screen.getByLabelText(label);
+  const save = screen.getByRole("button", { name: "Save history" });
+  expect(date).toHaveAttribute("min", "2018-01-01");
+  for (const [value, admitted] of [
+    ["0202-06-01", false],
+    ["2017-12-31", false],
+    ["2018-01-01", true],
+  ] as const) {
+    fireEvent.change(date, { target: { value } });
+    if (admitted) expect(save).toBeEnabled();
+    else expect(save).toBeDisabled();
+    expect(screen.queryAllByText("Choose an import date of 2018-01-01 or later.")).toHaveLength(
+      admitted ? 0 : 1,
+    );
+  }
+  fireEvent.change(date, { target: { value: "" } });
+  await userEvent.click(
+    screen.getByRole("button", { name: "Use earliest import date (2018-01-01)" }),
+  );
+  expect(date).toHaveValue("2018-01-01");
+  expect(save).toBeEnabled();
+});
+
 test("creation date equal to the existing lower bound cannot request an empty expansion", () => {
   vi.stubGlobal("fetch", vi.fn());
   render(<HistoryEditor {...props()} repositoryCreatedAt="2020-01-01T00:00:00Z" />);

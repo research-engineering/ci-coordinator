@@ -21,6 +21,8 @@ const INITIAL: HistoryConfiguration = {
   detailRetention: null,
   quota: { attempts: 10_000, jobs: 100_000, gaps: 1000, canonicalBytes: 268_435_456 },
 };
+/** GitHub Actions has no runs from before this date; the server refuses an earlier bound. */
+const EARLIEST_IMPORT_DATE = "2018-01-01";
 type WriteState =
   | { readonly kind: "idle" }
   | { readonly kind: "pending" | "uncertain"; readonly command: HistoryCommand }
@@ -76,17 +78,24 @@ export function HistoryEditor({
     Number.isFinite(createdTime) && createdTime <= Date.parse(status.observedAt)
       ? new Date(createdTime).toISOString().slice(0, 10)
       : undefined;
-  const canUseCreationDate =
-    creationDate !== undefined &&
+  const suggestedDate =
+    creationDate !== undefined && creationDate < EARLIEST_IMPORT_DATE
+      ? EARLIEST_IMPORT_DATE
+      : creationDate;
+  const canUseSuggestedDate =
+    suggestedDate !== undefined &&
     (base === null ||
       (currentBound !== undefined &&
-        new Date(`${creationDate}T00:00:00Z`).getTime() < Date.parse(currentBound)));
+        new Date(`${suggestedDate}T00:00:00Z`).getTime() < Date.parse(currentBound)));
+  const requestedDate = base === null ? initialDate : expandedDate;
+  const tooEarly = requestedDate !== "" && requestedDate < EARLIEST_IMPORT_DATE;
   const currentBoundRevision =
     status.snapshot?.configurationRevision === base?.configurationRevision;
   const expandedInstant = expandedBound ? observationMicroseconds(expandedBound) : undefined;
   const currentInstant = currentBound ? observationMicroseconds(currentBound) : undefined;
   const valid =
     candidate.success &&
+    !tooEarly &&
     (base !== null || initialDate <= status.observedAt.slice(0, 10)) &&
     (expandedBound === null ||
       expandedBound === undefined ||
@@ -171,6 +180,7 @@ export function HistoryEditor({
                 type="date"
                 required
                 value={initialDate}
+                min={EARLIEST_IMPORT_DATE}
                 max={status.observedAt.slice(0, 10)}
                 onChange={(event) => setInitialDate(event.target.value)}
               />
@@ -182,6 +192,7 @@ export function HistoryEditor({
                 <input
                   type="date"
                   value={expandedDate}
+                  min={EARLIEST_IMPORT_DATE}
                   max={status.scan?.createdFrom.slice(0, 10)}
                   onChange={(event) => {
                     setExpandedDate(event.target.value);
@@ -202,20 +213,23 @@ export function HistoryEditor({
               </label>
             </>
           )}
-          {canUseCreationDate ? (
+          {canUseSuggestedDate ? (
             <button
               type="button"
               className="button button--compact"
               onClick={() => {
-                if (!creationDate) return;
-                if (base === null) setInitialDate(creationDate);
+                if (!suggestedDate) return;
+                if (base === null) setInitialDate(suggestedDate);
                 else {
-                  setExpandedDate(creationDate);
+                  setExpandedDate(suggestedDate);
                   setRescan(false);
                 }
               }}
             >
-              Use repository creation date ({creationDate})
+              {suggestedDate === creationDate
+                ? "Use repository creation date"
+                : "Use earliest import date"}{" "}
+              ({suggestedDate})
             </button>
           ) : null}
           <label>
@@ -253,6 +267,9 @@ export function HistoryEditor({
         Saved revision {base?.configurationRevision ?? 0}. Pausing preserves recorded statistics.
         Rescanning reconciles existing identities without duplicating them.
       </p>
+      {tooEarly ? (
+        <p role="status">Choose an import date of {EARLIEST_IMPORT_DATE} or later.</p>
+      ) : null}
       {expandedDate ? (
         <p className="economics-provenance" role="status">
           Extending the range rereads existing history and preserves recorded statistics. Save other

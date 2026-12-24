@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from ci_coordinator.audit_replay import AuditAppendAppended, AuditEventInput, prepare_audit_event
 from ci_coordinator.audit_replay.event import JsonValue
 from ci_coordinator.ci_economics.history_commands import (
+    EARLIEST_HISTORY_BOUND,
     HISTORY_CONFIGURED_EVENT_TYPE,
     ConfigureHistory,
     HistoryConfigurationConflict,
@@ -116,6 +117,11 @@ async def configure_history(
         else datetime.fromisoformat(command.expand_created_from)
     )
     if lower_bound is not None and lower_bound > now.replace(microsecond=0):
+        return HistoryConfigurationInvalid()
+    if any(
+        bound is not None and bound < EARLIEST_HISTORY_BOUND
+        for bound in (lower_bound, expanded_bound)
+    ):
         return HistoryConfigurationInvalid()
     if expanded_bound is not None and (
         prior is None

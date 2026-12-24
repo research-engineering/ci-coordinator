@@ -25,7 +25,11 @@ One scan never enumerates an unbounded Python list. One provider request uses
 the existing seven-day maximum and 100-row page. Bisect an overflowing window
 to handle the provider's 1,000-result search cap. Overall history has no age-based cutoff;
 its lower bound comes from repository creation metadata or an explicit bounded
-administrator request, not from the active-evidence registration window.
+administrator request, not from the active-evidence registration window. The
+earliest admitted bound is 2018-01-01T00:00:00Z. GitHub Actions has no runs from
+before that date, so the floor excludes no real history and stops a mistyped year
+from scheduling many thousands of empty weeks that could not be cancelled later.
+An existing dataset with an earlier bound keeps working.
 
 The [installation repository catalog](https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-app-installation)
 may expose an admitted repository creation timestamp as a
@@ -91,7 +95,8 @@ provider-discovered creation date or an implicit effect of ordinary rescan.
 It requires the exact current configuration revision, a new operation ID, the
 same authorization and audit transaction, and a bound strictly earlier than
 the current backfill cursor's `created_from`. Moving the bound forward or
-reusing the operation ID for different bytes is rejected. Expansion and the
+reusing the operation ID for different bytes is rejected. The floor of the initial
+bound also applies here. Expansion and the
 ordinary rescan flag are mutually exclusive; expansion itself starts a new
 backfill cycle from the earlier bound through the current database time. The
 submitted selection, enablement, retention and quotas must equal the current

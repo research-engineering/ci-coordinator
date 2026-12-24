@@ -323,8 +323,9 @@ The closed configuration command requires an initial lower bound exactly when
 the expected revision is zero. A rescan applies only to an existing dataset.
 This relation is a data-boundary invariant; Pydantic rejects inconsistent
 requests before persistence. An otherwise valid initial lower bound later
-than trusted database time returns `invalid_population`, without an audit or
-configuration write. Neither invalid case is a storage-availability failure.
+than trusted database time, or an initial or extended bound earlier than
+2018-01-01, returns `invalid_population`, without an audit or configuration
+write. Neither invalid case is a storage-availability failure.
 
 ### Historical Repair Handoff
 
