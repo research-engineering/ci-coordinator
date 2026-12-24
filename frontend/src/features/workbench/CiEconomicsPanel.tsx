@@ -94,7 +94,9 @@ function AttemptDetail({
     <div className="economics-subsection economics-detail">
       <div className="economics-subheading">
         <div>
-          <h3>Attempt evidence</h3>
+          <h3>
+            Run {selected.attempt.workflowRunId}, attempt {selected.attempt.runAttempt}
+          </h3>
           <IdentityDisclosure value={selected.subjectId} />
         </div>
         <RefreshButton label="Refresh attempt evidence" onClick={jobs.refresh} />

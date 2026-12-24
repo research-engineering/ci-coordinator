@@ -29,6 +29,20 @@
   overflow-wrap: anywhere;
 }
 
+.ci-economics .button[aria-pressed="true"] {
+  color: var(--surface);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+@media (forced-colors: active) {
+  .ci-economics .button[aria-pressed="true"] {
+    color: HighlightText;
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+}
+
 .economics-subsection + .economics-subsection,
 .economics-prompt {
   border-top: 1px solid var(--border);

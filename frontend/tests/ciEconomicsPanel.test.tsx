@@ -10,8 +10,10 @@ import {
   ciEconomicsAttemptPageFixture,
   ciEconomicsAttemptSummaryFixture,
 } from "./ciEconomicsFixture";
+import { applyStylesheets } from "./fixture";
 
 afterEach(() => {
+  document.head.replaceChildren();
   vi.unstubAllGlobals();
 });
 
@@ -135,8 +137,11 @@ test("discards late job evidence after selecting another retained attempt", asyn
   );
 
   await userEvent.click(await screen.findByRole("button", { name: /View jobs for run 4201/ }));
+  expect(screen.getByRole("heading", { name: "Run 4201, attempt 2" })).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: /View jobs for run 4200/ }));
   expect(await screen.findByText("Selected jobs")).toBeVisible();
+  expect(screen.getByRole("heading", { name: "Run 4200, attempt 2" })).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Run 4201, attempt 2" })).not.toBeInTheDocument();
 
   await act(async () => {
     firstJobs.resolve(
@@ -150,6 +155,41 @@ test("discards late job evidence after selecting another retained attempt", asyn
   );
   expect(screen.getByText(secondSummary.subjectId)).toBeVisible();
   expect(screen.queryByText(firstSummary.subjectId)).not.toBeInTheDocument();
+});
+
+test("the selected attempt is visually distinct from the other rows", async () => {
+  applyStylesheets("workbench", "ciEconomics");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) =>
+      Response.json(
+        new URL(request.url).pathname.endsWith("/jobs")
+          ? ciEconomicsAttemptJobsFixture()
+          : ciEconomicsAttemptPageFixture({
+              items: [
+                ciEconomicsAttemptSummaryFixture(),
+                ciEconomicsAttemptSummaryFixture({
+                  attempt: ciEconomicsAttemptIdentityFixture({ workflowRunId: 4_200 }),
+                  recordedAt: "2026-09-04T11:00:00.000000Z",
+                  subjectId: "7".repeat(64),
+                }),
+              ],
+            }),
+      ),
+    ),
+  );
+  render(
+    <CiEconomicsPanel
+      authorityRevision={1}
+      scope={{ installationId: 1, limit: 10, repositoryId: 1 }}
+    />,
+  );
+  const other = await screen.findByRole("button", { name: /View jobs for run 4200/ });
+  const chosen = screen.getByRole("button", { name: /View jobs for run 4201/ });
+  const background = (button: HTMLElement) => getComputedStyle(button).background;
+  expect(background(chosen)).toBe(background(other));
+  await userEvent.click(chosen);
+  expect(background(chosen)).not.toBe(background(other));
 });
 
 test("does not request attempt jobs when authentication is rejected", async () => {
