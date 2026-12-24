@@ -70,7 +70,7 @@ unrestricted logs.
 |-------:|------------------------------------------|---------------------------------------------------------|
 |      0 | Chain and selected projection are valid. | Retain the JSON receipt.                                |
 |      2 | Configuration or storage failed.         | Restore dependency availability; do not infer validity. |
-|      3 | No record matched.                       | Verify the subject or event identity.                   |
+|      3 | No record matched.                       | Verify the subject or event identity; see also below.   |
 |      4 | Ledger or replay result is invalid.      | Block admission and investigate.                        |
 
 Filtering cannot hide an earlier corrupt record because full-chain validation
@@ -89,3 +89,35 @@ Treat output as a receipt only when the process exits `0`, the complete stdout
 parses as one JSON value, and its terminal fields are `ok=true` and
 `status=valid`. Discard every stdout prefix from a non-zero run; an output-sink
 failure can occur after publication begins and cannot be rolled back.
+
+## Compare with a Retained Receipt
+
+A ledger whose newest records are missing is still a valid shorter chain, so
+exit `0` alone does not show that nothing was removed. Compare the ledger with
+an earlier receipt to find this. Keep receipts outside the database, where its
+administrators cannot change them.
+
+The `ledger` object of every receipt names the newest record at that time:
+`totalEvents` is its sequence and `lastEventHash` is its hash. Its event id is
+`audit_` and the first 32 characters of that hash. Replay this record:
+
+```sh
+retained_hash='<ledger.lastEventHash of the retained receipt>'
+uv run --project backend --frozen ci-coordinator-audit-replay \
+  --audit-event-id "audit_$(printf '%.32s' "$retained_hash")"
+```
+
+- Exit `0`, and the event has `eventHash` equal to the retained `lastEventHash`
+  and `sequence` equal to the retained `totalEvents`: the ledger still contains
+  every record of the receipt unchanged, because each hash covers the previous
+  one. This output is the next receipt.
+- Exit `3`, or a different `eventHash` or `sequence`: the retained record is no
+  longer in this ledger. Either the DSN selects another database, or records
+  were removed or rewritten. Block admission and investigate.
+- Exit `4`: the ledger is invalid, as described above.
+
+This comparison covers only records up to the receipt, so retain a new receipt
+regularly. A receipt is not signed and does not identify its database. A receipt
+of an empty ledger has no `lastEventHash` and cannot be compared. The signed
+checkpoint in [Audit Replay](../architecture/modules/audit-replay.md) is a
+library contract; no installed command creates or verifies one.

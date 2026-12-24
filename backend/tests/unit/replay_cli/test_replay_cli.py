@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 from io import StringIO
 from types import TracebackType
@@ -305,6 +306,32 @@ def test_second_pass_failure_publishes_no_partial_replay_document(
     assert len(unit_of_work_factory.units) == 2
     assert all(unit.exited for unit in unit_of_work_factory.units)
     assert engine.disposed
+
+
+def test_retained_receipt_reveals_a_removed_or_rewritten_newest_record() -> None:
+    original = _valid_events(5)
+    receipt = json.loads(_run(("--all",), original[:3])[1])["ledger"]
+    assert receipt == {
+        "valid": True,
+        "totalEvents": 3,
+        "lastEventHash": original[2].event_hash,
+    }
+    newest_retained = ("--audit-event-id", f"audit_{receipt['lastEventHash'][:32]}")
+
+    exit_code, stdout, *_ = _run(newest_retained, original)
+    compared = json.loads(stdout)
+    assert exit_code == 0
+    assert [(event["eventHash"], event["sequence"]) for event in compared["events"]] == [
+        (receipt["lastEventHash"], receipt["totalEvents"])
+    ]
+    assert compared["ledger"]["totalEvents"] == 5
+
+    for changed in (original[:2], _valid_events(5, accepted=False)):
+        # The shorter or rewritten chain is valid by itself; only the receipt shows the change.
+        assert _run(("--all",), changed)[0] == 0
+        exit_code, stdout, *_ = _run(newest_retained, changed)
+        assert exit_code == 3
+        assert json.loads(stdout)["status"] == "not-found"
 
 
 def test_replay_entrypoint_rejects_an_unsupported_interpreter_before_parsing(
