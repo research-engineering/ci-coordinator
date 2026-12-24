@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { RetainedReport } from "../src/api/ciEconomics/measurementSchema";
+import { ReportComparisonPanel } from "../src/features/ciEconomics/ReportComparisonPanel";
 import { SourceDiscoveryPanel } from "../src/features/ciEconomics/SourceDiscoveryPanel";
 import { useSourceRegistration } from "../src/features/ciEconomics/useSourceRegistration";
 import { ciEconomicsAttemptPageFixture } from "./ciEconomicsFixture";
@@ -570,6 +571,42 @@ test("comparison subtracts the selected treatment from the selected baseline", a
     { baselineReportId: baseline.reportId, treatmentReportId: treatment.reportId },
   ]);
 });
+
+test.each([
+  [0, 0, false],
+  [2, 2, true],
+  [0, 2, false],
+] as const)(
+  "a comparison of exit codes %i and %i warns about two failures: %s",
+  async (before, after, warned) => {
+    const report = (run: number, commandExitCode: number) => {
+      const value = economicsReport(economicsSource(run));
+      return { ...value, payload: { ...value.payload, commandExitCode } };
+    };
+    const [baseline, treatment] = [report(4201, before), report(4202, after)];
+    const result = comparison(baseline, treatment);
+    vi.stubGlobal("fetch", async () =>
+      Response.json(
+        before === after ? result : { ...result, mismatches: ["command_outcome"], differences: [] },
+      ),
+    );
+    render(<ReportComparisonPanel baseline={baseline} treatment={treatment} />);
+    expect(
+      await screen.findAllByText(before === after ? "0 us reduction" : "command outcome"),
+    ).toHaveLength(before === after ? 3 : 1);
+    for (const [role, code] of [
+      ["Baseline", before],
+      ["Treatment", after],
+    ] as const)
+      expect(screen.getByText(role, { selector: "dt" }).nextElementSibling).toHaveTextContent(
+        `Exit code ${code}`,
+      );
+    const alerts = screen.queryAllByRole("alert").map((alert) => alert.textContent);
+    expect(alerts).toEqual(
+      warned ? ["Both commands failed. Differences between failed runs do not show a saving."] : [],
+    );
+  },
+);
 
 function comparison(baseline: RetainedReport, treatment: RetainedReport) {
   return {

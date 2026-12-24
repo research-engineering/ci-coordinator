@@ -36,8 +36,10 @@ Open a repository, then **CI economics**. **Registered runs** lists retained
 independent sources. Open one to see provider durations and the report list;
 open a report to inspect its command counters. Choose **Use as baseline**,
 return to the run list, select another report and choose **Use as treatment**.
-**Compare 2/2** shows both identities, incompatibilities and server-calculated
-descriptive differences. Changing repository or session clears this selection.
+**Compare 2/2** shows both identities and exit codes, incompatibilities and
+server-calculated descriptive differences. It warns when both commands failed:
+a shorter failed run is not a saving. Changing repository or session clears this
+selection.
 
 For a run not yet registered, use **Discover runs**, enter a UTC creation
 window of at most seven days and press **Search**. Discovery needs `audit`;
