@@ -135,7 +135,8 @@ class CiHistoryReadService:
                 and (
                     result.preview.selection != command.selection
                     or result.preview.review_digest != command.reviewed_digest
-                    or result.data_revision != command.selection.data_revision + 1
+                    or result.data_revision is None
+                    or result.data_revision <= command.selection.data_revision
                 )
             ):
                 raise CiEconomicsStoreUnavailable("retention receipt crosses command scope")

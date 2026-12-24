@@ -305,8 +305,10 @@ separate volatile clock calls would lose the single-instant predicate.
 Configuration revision changes on policy/state commands; data revision changes
 on statistical, detail or gap mutations. Scan revision changes on progress and
 lease transitions. Previewing existing-data policy application or erasure binds
-generation and both dataset revisions. Do not use unchanged configuration
-revision as evidence that the affected record population is unchanged.
+generation, the exact configuration revision and a digest of every selected
+record; the data revision is only a lower bound. Do not use unchanged
+configuration revision as evidence that the affected record population is
+unchanged.
 
 Changing quotas, detail policy or pause state preserves the current historical
 checkpoint, while clearing its old lease and rebinding the new configuration

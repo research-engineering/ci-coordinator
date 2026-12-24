@@ -46,6 +46,7 @@ from ci_coordinator.persistence.ci_history_statistics_store import store_history
 from ci_coordinator.persistence.ci_history_unit_of_work import PostgresHistoryUnitOfWork
 from ci_coordinator.persistence.connection import create_postgres_engine
 
+from ._history_support import archive_another_run
 from .test_history_detail_cleanup import _seed_details
 
 pytestmark = pytest.mark.persistence
@@ -182,6 +183,38 @@ def test_job_name_filter_selects_only_its_parent_without_join_multiplication(
     asyncio.run(scenario())
 
 
+def test_import_between_pages_keeps_the_ordered_continuation(
+    postgres_database_url: str, runtime_postgres_database_url: str
+) -> None:
+    async def scenario() -> None:
+        admin = create_postgres_engine(postgres_database_url)
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            original = await _seed_details(admin, runtime)
+            cursor, observed, revisions = None, [], []
+            for arriving in (302, 306, None):
+                async with runtime.begin() as connection:
+                    page = await read_history(connection, _query(), cursor)
+                assert isinstance(page, HistoryReadPage)
+                observed.append(page.records[0].header.attempt.workflow_run_id)
+                revisions.append(page.data_revision)
+                cursor = _cursor(page)
+                if arriving is not None:
+                    await archive_another_run(runtime, original.scope, arriving)
+            assert observed == [303, 304, 305]
+            first = original.data_revision
+            assert revisions == [first, first + 1, first + 2]
+            async with runtime.begin() as connection:
+                last = await read_history(connection, _query(), cursor)
+            assert isinstance(last, HistoryReadPage) and last.next_key is None
+            assert last.records[0].header.attempt.workflow_run_id == 306
+        finally:
+            await runtime.dispose()
+            await admin.dispose()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("change", ["generation", "configuration", "data", "expiry", "future"])
 def test_stale_cursor_never_continues_a_different_epoch(
     postgres_database_url: str,
@@ -197,7 +230,9 @@ def test_stale_cursor_never_continues_a_different_epoch(
                 first = await read_history(connection, _query(), None)
             assert isinstance(first, HistoryReadPage)
             cursor = _cursor(first)
-            if change in {"expiry", "future"}:
+            if change == "data":
+                cursor = cursor.model_copy(update={"data_revision": first.data_revision + 1})
+            elif change in {"expiry", "future"}:
                 cursor = cursor.model_copy(
                     update={
                         "observed_at": first.observed_at
@@ -210,8 +245,6 @@ def test_stale_cursor_never_continues_a_different_epoch(
                         replace(original, generation=2)
                         if change == "generation"
                         else replace(original, configuration_revision=2)
-                        if change == "configuration"
-                        else replace(original, data_revision=original.data_revision + 1)
                     )
                     await lock_history_scope(connection, original.scope)
                     await write_history_dataset(

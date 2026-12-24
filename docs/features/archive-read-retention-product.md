@@ -40,7 +40,12 @@ Gaps use their indexed observation-identity order and expose observations, not r
 or current deletion claims. Current status remains the coverage owner.
 
 Cursors authenticate the exact query, actor, generation, configuration/data
-revision, observation instant and last key. A changed revision requires restart.
+revision, observation instant and last key. A changed generation or configuration
+revision requires restart. A later data revision does not: keys are unique and
+ordered, so rows archived in between never repeat or reorder the remaining ones,
+and an import does not stop the reader at the first page. A row archived before
+the last key appears only after a restart. Every page reports its own data
+revision. A cursor that names a later data revision than the dataset is refused.
 Each page has a fresh single SQL statement snapshot, no dataset write lock and
 no provider fetch. Delayed physical cleanup cannot expose logically expired
 detail. Upstream availability remains `not_checked`; provider-not-found gaps
@@ -66,8 +71,11 @@ through the existing configure endpoint, separately from existing-data apply.
 
 Apply repeats current authorization, locks global admission then scope then
 dataset/parents, checks revisions/cutoff, recomputes the reviewed digest at DB
-time, and requires explicit operation ID. Time crossing a deletion boundary
-invalidates a preview. Child deletion, retention update, actual-byte quota
+time, and requires explicit operation ID. Generation, configuration and default
+revisions must be unchanged. The data revision may only have grown: the digest
+covers the old and new retention and the payload bytes of every selected attempt,
+so a change of a selected detail refuses the operation, while an unrelated import
+does not. Time crossing a deletion boundary invalidates a preview. Child deletion, retention update, actual-byte quota
 release, data revision and token-free audit receipt commit in one transaction.
 Exact replay returns the original receipt; different command/actor conflicts.
 Savepoint failure cannot leave partial effects. Each batch is a complete finite
@@ -95,9 +103,10 @@ rejection; offset pagination also drifts. Revisit if an existing admitted token
 capability preserves the same bindings with lower end-to-end maintenance cost.
 
 Explicit finite selections avoid durable job state and migration/worker wiring.
-Their cost is operator re-preview after competing writes. Revisit if measured
-contention prevents useful progress or whole-dataset policy application is
-separately admitted. A generic retention engine is not justified by this batch.
+Their cost is operator re-preview after a competing change of the same selection.
+Binding a review to the whole dataset revision was rejected: during an import
+almost every review and every second page was refused. Revisit if whole-dataset
+policy application is separately admitted. A generic retention engine is not justified by this batch.
 
 ## Unresolved Decisions And Non-Claims
 
