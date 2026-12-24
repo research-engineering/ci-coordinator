@@ -144,15 +144,21 @@ def test_requirement_source_inventory_covers_every_specification_depth(tmp_path:
         source.unlink()
 
 
-def _append(monkeypatch: pytest.MonkeyPatch, path: Path, addition: str) -> None:
-    def appended(root: Path, relative: PurePosixPath, *, maximum_bytes: int) -> str:
+def _edit(monkeypatch: pytest.MonkeyPatch, path: Path, old: str, new: str) -> None:
+    def edited(root: Path, relative: PurePosixPath, *, maximum_bytes: int) -> str:
         text = read_bounded_repository_text(root, relative, maximum_bytes=maximum_bytes)
-        return f"{text}\n{addition}\n" if relative == PurePosixPath(path) else text
+        if relative != PurePosixPath(path):
+            return text
+        assert text.count(old) == 1
+        return text.replace(old, new)
 
-    monkeypatch.setattr(architecture_traceability, "read_bounded_repository_text", appended)
+    monkeypatch.setattr(architecture_traceability, "read_bounded_repository_text", edited)
 
 
 _LAW = "| {id} | New law. | PA-4 | REQ-CI-CORE-001 | A falsifier. |"
+_PREMISE = "| {id} | New premise. | A trigger. |"
+_FIRST_ROW = {LAW_AUTHORITY_PATH: "| MS-1  |", PREMISE_AUTHORITY_PATH: "| CA-1 |"}
+_SECTION = {LAW_AUTHORITY_PATH: "## 3. ", PREMISE_AUTHORITY_PATH: "## 2. "}
 
 
 @pytest.mark.parametrize(
@@ -161,7 +167,14 @@ _LAW = "| {id} | New law. | PA-4 | REQ-CI-CORE-001 | A falsifier. |"
         (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13"), "lack requirement traces: MS-13"),
         (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13a"), "invalid id: MS-13a"),
         (LAW_AUTHORITY_PATH, _LAW.format(id="**MS-13**"), r"invalid id: \*\*MS-13\*\*"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="**MS**-13"), r"invalid id: \*\*MS\*\*-13"),
         (LAW_AUTHORITY_PATH, _LAW.format(id="ms-13"), "invalid id: ms-13"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS13"), "invalid id: MS13"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS-x13"), "invalid id: MS-x13"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS\u201313"), "invalid id: MS\u201313"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id=""), "invalid id: $"),
+        (LAW_AUTHORITY_PATH, "MS13", "invalid id: MS13"),
+        (LAW_AUTHORITY_PATH, "|---|---|---|---|---|", "invalid id: ---"),
         (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13").replace("New", "a \\| b"), "five cells"),
         (
             LAW_AUTHORITY_PATH,
@@ -174,24 +187,56 @@ _LAW = "| {id} | New law. | PA-4 | REQ-CI-CORE-001 | A falsifier. |"
             "MS-13 cites invalid ids: 'PA-x'",
         ),
         (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13").replace("PA-4", ""), "must cite premises"),
-        (PREMISE_AUTHORITY_PATH, "| CA-5 | New premise. |", "context route: CA-5"),
-        (PREMISE_AUTHORITY_PATH, "| CA-5  | New premise. |", "context route: CA-5"),
-        (PREMISE_AUTHORITY_PATH, "|CA-5|New premise.|", "context route: CA-5"),
-        (PREMISE_AUTHORITY_PATH, "| `CA-5` | New premise. |", "invalid id: `CA-5`"),
+        (PREMISE_AUTHORITY_PATH, _PREMISE.format(id="CA-5"), "context route: CA-5"),
+        (PREMISE_AUTHORITY_PATH, _PREMISE.format(id="CA-5 "), "context route: CA-5"),
+        (PREMISE_AUTHORITY_PATH, "|CA-5|New premise.|A trigger.|", "context route: CA-5"),
+        (PREMISE_AUTHORITY_PATH, _PREMISE.format(id="`CA-5`"), "invalid id: `CA-5`"),
+        (PREMISE_AUTHORITY_PATH, _PREMISE.format(id="CA5"), "invalid id: CA5"),
+        (PREMISE_AUTHORITY_PATH, _PREMISE.format(id="CA\u20135"), "invalid id: CA\u20135"),
     ],
 )
 def test_added_authority_row_is_parsed_completely_or_rejected(
     monkeypatch: pytest.MonkeyPatch, path: Path, row: str, message: str
 ) -> None:
-    _append(monkeypatch, path, row)
+    first = _FIRST_ROW[path]
+    _edit(monkeypatch, path, first, f"{row}\n{first}")
     with pytest.raises(ValueError, match=message):
+        validate_architecture_traceability()
+
+
+@pytest.mark.parametrize(
+    ("path", "addition", "message"),
+    [
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13"), "outside an Id table: MS-13"),
+        (PREMISE_AUTHORITY_PATH, _PREMISE.format(id="CA-5"), "outside an Id table: CA-5"),
+        (
+            LAW_AUTHORITY_PATH,
+            f"| ID | Law | Premises | Floor | Falsifier |\n|:-|-|-|-|-:|\n{_LAW.format(id='MS13')}",
+            "invalid id: MS13",
+        ),
+    ],
+)
+def test_authority_row_cannot_leave_the_known_tables(
+    monkeypatch: pytest.MonkeyPatch, path: Path, addition: str, message: str
+) -> None:
+    section = _SECTION[path]
+    _edit(monkeypatch, path, section, f"{addition}\n\n{section}")
+    with pytest.raises(ValueError, match=message):
+        validate_architecture_traceability()
+
+
+def test_renamed_identity_column_does_not_hide_its_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    _edit(monkeypatch, LAW_AUTHORITY_PATH, "| Id    |", "| Law   |")
+    with pytest.raises(ValueError, match="outside an Id table: MS-1"):
         validate_architecture_traceability()
 
 
 def test_authority_prose_and_unrelated_tables_do_not_define_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _append(monkeypatch, LAW_AUTHORITY_PATH, "MS-13 is not adopted.\n| Term | MS-13 |")
+    section = _SECTION[LAW_AUTHORITY_PATH]
+    prose = "MS-13 is not adopted.\n\n| Term | Law |\n|------|-------|\n| Term | MS-13 |"
+    _edit(monkeypatch, LAW_AUTHORITY_PATH, section, f"{prose}\n\n{section}")
     summary = validate_architecture_traceability()["summary"]
     assert (summary["lawCount"], summary["premiseCount"]) == (12, 21)
 

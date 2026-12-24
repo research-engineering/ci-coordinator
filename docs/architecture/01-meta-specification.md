@@ -39,8 +39,10 @@ The versioned
 [architecture traceability profile](../specs/ci-coordinator-core/architecture-traceability-profile.v1.json)
 owns the complete owner-declared reference mapping, and
 `requirements.admission` rejects missing, duplicate, unknown, dangling, or
-out-of-repository routes, and every law or premise row that it cannot parse
-completely. The local gate evaluates bounded current-worktree
+out-of-repository routes. A table whose first column is `Id` defines the laws
+or premises of its document: `requirements.admission` also rejects every row of
+such a table that it cannot parse completely, and a law or premise row outside
+such a table. The local gate evaluates bounded current-worktree
 inputs observed during one admission run; it does not claim an atomic
 filesystem snapshot. Exact base/head identity and witness freshness belong to
 the branch-head provider receipt. This mapping does not infer semantic

@@ -23,6 +23,7 @@ PREMISE_AUTHORITY_PATH: Final = Path("docs/architecture/00-system-axioms.md")
 LAW_AUTHORITY_PATH: Final = Path("docs/architecture/01-meta-specification.md")
 _PREMISE_ID = re.compile(r"(?:PA|GA|TF|CA)-[1-9][0-9]*")
 _LAW_ID = re.compile(r"MS-[1-9][0-9]*")
+_TABLE_DELIMITER = re.compile(r":?-+:?")
 _REQUIREMENT_ID = re.compile(r"REQ-CI-[A-Z]+-[0-9]{3}")
 _TRACE_ID = re.compile(r"[a-z][a-z0-9.-]*")
 _MAX_AUTHORITY_BYTES: Final = 512 * 1024
@@ -273,15 +274,27 @@ def _law_rows(
 def _defining_rows(
     source: str, prefixes: str, identifier: re.Pattern[str]
 ) -> Iterator[tuple[str, ...]]:
-    """Yield the table rows that define an id; a row that only resembles one is an error."""
+    """Yield every body row of the Id tables; a row elsewhere that resembles one is an error."""
     resembles = re.compile(rf"\b(?:{prefixes})-[0-9]", re.IGNORECASE)
+    in_id_table = False
+    heading = ""
     for number, line in enumerate(source.splitlines(), start=1):
         cells = tuple(cell.strip() for cell in line.strip().strip("|").split("|"))
-        if "|" not in line or resembles.search(cells[0]) is None:
-            continue
-        if identifier.fullmatch(cells[0]) is None:
-            raise ValueError(f"architecture authority line {number} has an invalid id: {cells[0]}")
-        yield cells
+        if not line.strip():
+            in_id_table = False
+        elif in_id_table:
+            if identifier.fullmatch(cells[0]) is None:
+                raise ValueError(
+                    f"architecture authority line {number} has an invalid id: {cells[0]}"
+                )
+            yield cells
+        elif "|" in line and all(_TABLE_DELIMITER.fullmatch(cell) for cell in cells):
+            in_id_table = heading.casefold() == "id"
+        elif "|" in line and resembles.search(cells[0]) is not None:
+            raise ValueError(
+                f"architecture authority line {number} is outside an Id table: {cells[0]}"
+            )
+        heading = cells[0]
 
 
 def _cited_ids(cell: str, identifier: re.Pattern[str], law_id: str) -> tuple[str, ...]:
