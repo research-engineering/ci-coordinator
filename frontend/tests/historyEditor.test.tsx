@@ -46,6 +46,21 @@ test("repository creation date is an explicit UTC shortcut, not an automatic wri
   expect(fetch).not.toHaveBeenCalled();
 });
 
+test("reloading an unconfigured archive clears the whole draft, including the import date", async () => {
+  vi.stubGlobal("fetch", vi.fn());
+  render(<HistoryEditor {...props()} status={historyStatus(null)} />);
+  const date = screen.getByLabelText("Import runs created since (UTC)");
+  const enabled = screen.getByRole("checkbox", { name: "Collection enabled" });
+  fireEvent.change(date, { target: { value: "2020-01-01" } });
+  await userEvent.click(enabled);
+  expect(screen.getByRole("button", { name: "Save history" })).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "Reload saved configuration" }));
+  expect(date).toHaveValue("");
+  expect(enabled).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Save history" })).toBeDisabled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 test("creation shortcut only offers a genuinely earlier bound and leaves manual dates available", async () => {
   vi.stubGlobal("fetch", vi.fn());
   const view = render(<HistoryEditor {...props()} repositoryCreatedAt="2019-12-01T12:00:00Z" />);

@@ -116,6 +116,7 @@ export function HistoryEditor({
       return;
     setBase(snapshot);
     setDraft(snapshot?.configuration ?? INITIAL);
+    setInitialDate("");
     setRescan(false);
     setExpandedDate("");
     setOperationId(crypto.randomUUID());
