@@ -316,7 +316,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 },
             )
             return 0
-        except (OSError, ValueError):
+        except (OSError, RuntimeError, TypeError, ValueError):
             print("advisory coverage is failed, missing, invalid or stale", file=sys.stderr)
             return 1
     receipt = new_receipt(root, options.scope, options.source_commit)
@@ -332,7 +332,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if input_digests(root, options.scope) != receipt["inputs"]:
             receipt["state"] = "failed"
             receipt["reason"] = "advisory-inputs-changed"
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, TypeError, ValueError):
         receipt["state"] = "failed"
         receipt["reason"] = "native-or-subject-admission-failed"
     receipt["observedAt"] = now()

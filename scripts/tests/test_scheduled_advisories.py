@@ -8,6 +8,7 @@ from typing import cast
 import pytest
 from scripts import scheduled_advisories as audit
 from scripts import scheduled_release_scan as image_scan
+from scripts.bounded_git import run_git
 from scripts.bounded_process import CommandResult, spawn
 from scripts.ci_utility_checks import UtilityCommand
 from scripts.dependency_audit import audit_inventory
@@ -693,6 +694,68 @@ def test_input_parse_failure_retains_failed_receipt(
     assert audit.main(["npm", "--source-commit", SHA, "--output", str(output)]) == 1
     retained = json.loads(output.read_bytes())
     assert retained["state"] == "failed"
+    assert retained["commands"] == []
+    assert retained["observedAt"]
+
+
+def _advisory_repository(root: Path) -> str:
+    for path in (
+        "backend/pyproject.toml",
+        "backend/uv.lock",
+        "tooling/quality/pyproject.toml",
+        "tooling/quality/uv.lock",
+        "package.json",
+        "frontend/package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        ".npmrc",
+    ):
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((REPO_ROOT / path).read_bytes())
+    run_git(root, ("init", "--quiet", "--initial-branch=master"))
+    run_git(root, ("add", "--all"))
+    identity = ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid")
+    run_git(root, (*identity, "commit", "--quiet", "--message", "fixture"))
+    return run_git(root, ("rev-parse", "HEAD")).stdout.strip()
+
+
+@pytest.mark.parametrize(
+    "scope,path,content",
+    [
+        pytest.param(
+            "python",
+            "backend/uv.lock",
+            'version = 1\nrevision = 3\npackage = ["not-a-table"]\n',
+            id="python-package-shape",
+        ),
+        pytest.param(
+            "npm",
+            "pnpm-lock.yaml",
+            "lockfileVersion: '9.0'\n"
+            "importers: {.: {dependencies: {fixture: {version: 1.0.0}}}}\n"
+            "packages: {fixture@1.0.0: not-a-mapping}\n"
+            "snapshots: {fixture@1.0.0: {}}\n",
+            id="npm-package-shape",
+        ),
+        pytest.param("npm", "pnpm-workspace.yaml", "packages: [\n", id="npm-workspace-syntax"),
+        pytest.param("npm", ".git/index", "not an index", id="git-inventory"),
+    ],
+)
+def test_malformed_dependency_intake_retains_a_failed_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: str, path: str, content: str
+) -> None:
+    root = tmp_path / "repository"
+    source_commit = _advisory_repository(root)
+    (root / path).write_text(content, encoding="utf-8")
+    monkeypatch.setattr(audit, "__file__", str(root / "scripts/scheduled_advisories.py"))
+    monkeypatch.setattr(audit, "execute", lambda *_args: pytest.fail("audit ran on bad input"))
+    output = tmp_path / f"{scope}.json"
+    assert audit.main([scope, "--source-commit", source_commit, "--output", str(output)]) == 1
+    retained = json.loads(output.read_bytes())
+    assert retained["state"] == "failed"
+    assert retained["reason"] == "native-or-subject-admission-failed"
+    assert retained["sourceCommit"] == source_commit
     assert retained["commands"] == []
     assert retained["observedAt"]
 

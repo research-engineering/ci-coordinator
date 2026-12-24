@@ -155,7 +155,11 @@ def npm_inventory(root: Path) -> frozenset[PackageIdentity]:
 def admit_audit_configuration(root: Path) -> None:
     yaml = YAML(typ="safe", pure=True)
     yaml.allow_duplicate_keys = False
-    workspace = as_object(yaml.load(audit_source(root, "pnpm-workspace.yaml")), "npm workspace")
+    try:
+        configuration = yaml.load(audit_source(root, "pnpm-workspace.yaml"))
+    except (YAMLError, RecursionError) as error:
+        raise ValueError("invalid npm workspace configuration") from error
+    workspace = as_object(configuration, "npm workspace")
     if any(
         key in workspace
         for key in ("audit", "auditConfig", "auditLevel", "ignoreRegistryErrors", "ignoreUnfixable")
