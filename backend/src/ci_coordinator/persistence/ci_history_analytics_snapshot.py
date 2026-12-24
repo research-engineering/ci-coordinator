@@ -10,6 +10,7 @@ from ci_coordinator.ci_economics.archive_analytics_models import (
 from ci_coordinator.persistence._schema_analytics_purpose import analytics_purpose_settings
 from ci_coordinator.persistence._schema_ci_history_control import ci_history_datasets
 from ci_coordinator.persistence.ci_history_analytics_queries import (
+    analytics_attempts,
     analytics_daily,
     analytics_definition_changes,
     analytics_job_count,
@@ -23,16 +24,17 @@ def analytics_snapshot_rows(
 ) -> Select[tuple[object, ...]]:
     dataset = ci_history_datasets
     settings = analytics_purpose_settings
+    attempts = analytics_attempts(query)
     population = (
-        analytics_population(query)
+        analytics_population(attempts)
         .add_columns(
-            analytics_job_count(query).scalar_subquery().label("scoped_job_count"),
-            analytics_definition_changes(query).scalar_subquery().label("definition_changes"),
+            analytics_job_count(attempts).scalar_subquery().label("scoped_job_count"),
+            analytics_definition_changes(attempts).scalar_subquery().label("definition_changes"),
         )
         .subquery("population")
     )
     daily = (
-        analytics_daily(query, mapping)
+        analytics_daily(query, mapping, attempts)
         .where(
             population.c.attempts <= MAX_ANALYTICS_ATTEMPTS,
             population.c.scoped_job_count <= MAX_ANALYTICS_JOBS,

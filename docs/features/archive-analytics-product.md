@@ -124,7 +124,12 @@ Limits: 100000 scoped attempts, 1000000 jobs inspected before job filtering,
 366 returned buckets, 64 mapping entries, 1 MiB serialized response, 4096 query
 bytes, two admitted concurrent HTTP requests, 5-second SQL statement timeout
 and 20-second application deadline. Exceeding a row limit returns explicit
-unavailable, never silently sampled totals. Read-committed snapshots are accepted
+unavailable, never silently sampled totals. The row limits bound the work; they
+do not promise that every admitted selection finishes in five seconds. A
+selection that the statement timeout stops returns the same
+`query_budget_exceeded` reason, which asks for a shorter period or one workflow,
+and is not reported as an outage. The statement reads the selected attempts once
+and derives every aggregate from that one set. Read-committed snapshots are accepted
 only if the entire dataset value is unchanged before/after all scalar reads.
 Concurrent archive changes or generation/state changes fail closed.
 
