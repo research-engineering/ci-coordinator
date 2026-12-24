@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { ArchiveBrowser } from "../src/features/ciEconomics/ArchiveBrowser";
@@ -179,15 +179,16 @@ test.each([
   expect(screen.getByText(label)).toBeVisible();
 });
 
-async function openDetail(page: ReturnType<typeof archiveDetailPage>) {
+async function openDetail(
+  page: ReturnType<typeof archiveDetailPage>,
+  jobs = archivePage(archiveQuery("jobs")),
+) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (request: Request) => {
       const path = new URL(request.url).pathname;
       if (path.includes("/history/attempts/")) return Response.json(page);
-      return Response.json(
-        path.endsWith("/jobs") ? archivePage(archiveQuery("jobs")) : archivePage(),
-      );
+      return Response.json(path.endsWith("/jobs") ? jobs : archivePage());
     }),
   );
   render(<ArchiveBrowser {...props()} />);
@@ -214,6 +215,29 @@ test.each([
     expect(screen.getByText(/^Retention:/)).toHaveTextContent(
       new RegExp(`^Retention: deleted by a retention change${plan}$`),
     );
+  },
+);
+
+test.each([
+  ["complete", 1, false, "complete; 1 of 1 job retained."],
+  ["partial", 10, false, "partial; 1 of 10 jobs retained."],
+  ["partial", null, false, "partial; 1 job retained, total at GitHub unknown."],
+  ["conflict", 10, true, "conflicting; 1 of 10 jobs retained."],
+  ["complete", 1, true, "conflicting; 1 of 1 job retained."],
+] as const)(
+  "an opened run with %s jobs of %s and conflict=%s states its job evidence",
+  async (population, providerJobTotal, hasConflict, label) => {
+    const jobs = archivePage(archiveQuery("jobs"));
+    for (const record of jobs.records) {
+      record.hasConflict = hasConflict;
+      Object.assign(record.header, { population, providerJobTotal });
+    }
+    await openDetail(archiveDetailPage(), jobs);
+    const run = screen.getByRole("region", { name: "Retained attempt" });
+    expect(await within(run).findByText(/^Job evidence:/)).toHaveTextContent(
+      `Job evidence: ${label}`,
+    );
+    expect(within(run).getByText("Ruff")).toBeVisible();
   },
 );
 

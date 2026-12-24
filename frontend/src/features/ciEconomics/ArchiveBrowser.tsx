@@ -21,7 +21,7 @@ import type { ControlPlaneSession } from "../../api/controlPlaneIdentity/schema"
 import type { WorkbenchScope } from "../../api/workbench/client";
 import { IdentityDisclosure } from "../../components/IdentityDisclosure";
 import { ScrollableRegion } from "../../components/ScrollableRegion";
-import { formatDateTime } from "../../domain/format";
+import { formatCount, formatDateTime, formatInteger } from "../../domain/format";
 import { ArchiveGapRepair, type GapRepairSelection } from "./ArchiveGapRepair";
 import { ArchiveGaps } from "./ArchiveGaps";
 import { ArchiveRetention } from "./ArchiveRetention";
@@ -515,6 +515,7 @@ function ArchiveAttempt({
       >
         {(page) => (
           <>
+            <p>Job evidence: {jobEvidenceLabel(page.records[0] ?? record)}.</p>
             <ScrollableRegion className="archive-table-scroll" label="Retained job table">
               <table className="archive-table">
                 <caption>Retained job observations</caption>
@@ -702,6 +703,14 @@ function ArchiveDetailContent({
       )}
     </>
   );
+}
+
+/** Describes the whole run attempt; a job filter or a page may list fewer jobs. */
+function jobEvidenceLabel({ header, jobCount, hasConflict }: ArchiveRecord): string {
+  const state = hasConflict || header.population === "conflict" ? "conflicting" : header.population;
+  return header.providerJobTotal === null
+    ? `${state}; ${formatCount(jobCount, "job")} retained, total at GitHub unknown`
+    : `${state}; ${formatInteger(jobCount)} of ${formatCount(header.providerJobTotal, "job")} retained`;
 }
 
 /** An expiry date is only planned: details deleted before it never reached it. */
