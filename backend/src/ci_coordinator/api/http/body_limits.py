@@ -141,7 +141,7 @@ class RequestBodyLimitMiddleware:
         matches = tuple(
             policy
             for matcher, policy in self._path_matchers
-            if method in policy.methods and matcher.fullmatch(path)
+            if method in policy.methods and matcher.match(path)
         )
         if len(matches) > 1:
             raise RuntimeError("body-limit path policies are ambiguous")

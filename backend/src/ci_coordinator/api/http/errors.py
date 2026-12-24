@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from re import Pattern
 from typing import Literal
 
 from fastapi import Request
@@ -111,7 +112,7 @@ def repository_access_error_handler(
         matches = tuple(
             policy
             for matcher, policy in matchers
-            if request.method in policy.methods and matcher.fullmatch(request.scope["path"])
+            if request.method in policy.methods and matcher.match(request.scope["path"])
         )
         if len(matches) > 1:
             raise RuntimeError("repository access error policies are ambiguous")
@@ -144,8 +145,15 @@ class UnexpectedErrorMiddleware:
             await self._app(scope, receive, send)
             return
         response_started = False
-        cleanup_header = self._cookie_cleanups.get(
-            (str(scope.get("path", "")), str(scope.get("method", "")).upper())
+        path = str(scope.get("path", ""))
+        method = str(scope.get("method", "")).upper()
+        cleanup_header = next(
+            (
+                header
+                for matcher, cleanup_method, header in self._cookie_cleanups
+                if method == cleanup_method and matcher.match(path)
+            ),
+            None,
         )
 
         async def tracked_send(message: Message) -> None:
@@ -186,7 +194,7 @@ class UnexpectedErrorMiddleware:
 
 def _cookie_cleanup_headers(
     policies: tuple[ResponseCookieCleanupPolicy, ...],
-) -> dict[tuple[str, str], bytes]:
+) -> tuple[tuple[Pattern[str], str, bytes], ...]:
     headers: dict[tuple[str, str], bytes] = {}
     for policy in policies:
         response = Response()
@@ -207,4 +215,6 @@ def _cookie_cleanup_headers(
             if key in headers:
                 raise ValueError("cookie-cleanup route and method policies must be unique")
             headers[key] = values[0]
-    return headers
+    return tuple(
+        (compile_path(path)[0], method, header) for (path, method), header in headers.items()
+    )

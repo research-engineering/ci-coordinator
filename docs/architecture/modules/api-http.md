@@ -185,6 +185,11 @@ governance baseline approval additionally require the exact configured
 `Origin` and session-derived CSRF header. Each mutation route has a dedicated
 raw body ceiling before DTO parsing or authentication.
 
+Body, request, public-rate, cookie-cleanup and repository-access policies
+select their route with the compiled path expression and match operation that
+the router uses, so every path spelling that reaches a handler carries that
+handler's policies.
+
 `POST /api/v1/dynamic-ci/plan` additionally admits at most `65,536` raw body
 bytes. The bound applies to both declared `Content-Length` and incrementally
 received body chunks, before DTO parsing or authentication. A malformed
