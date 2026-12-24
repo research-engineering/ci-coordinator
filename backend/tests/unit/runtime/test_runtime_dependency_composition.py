@@ -23,12 +23,14 @@ from prometheus_support import prometheus_samples
 from ci_coordinator.api.http.app import create_app
 from ci_coordinator.api.http.dependencies import ForbiddenIdentity, HttpRouteDependencies
 from ci_coordinator.api.http.plan_authentication import RequestBoundActionsOidcAuthenticator
+from ci_coordinator.app import ReconciliationRoundService
 from ci_coordinator.app.ci_history_administration import CiHistoryAdministrationService
 from ci_coordinator.app.ci_history_analytics import CiHistoryAnalyticsService
 from ci_coordinator.app.ci_history_collection import CiHistoryCollectionService
 from ci_coordinator.app.ci_history_delivery import CiHistoryDeliveryService
 from ci_coordinator.app.ci_history_read import CiHistoryReadService
 from ci_coordinator.app.ci_observation_scanning import CiObservationScanningService
+from ci_coordinator.app.repository_attestation import RepositoryAttestationService
 from ci_coordinator.ci_economics.observation_ports import ObservationClaimStore, ObservationProvider
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.control_plane_identity.activity_query import ActivityReadService
@@ -40,6 +42,7 @@ from ci_coordinator.identity_admission import (
 from ci_coordinator.identity_admission import (
     is_workflow_path_identity as identity_workflow_path_is_admitted,
 )
+from ci_coordinator.integrations.github import GitHubReviewerProviderAdapter
 from ci_coordinator.integrations.github.ci_economics_sources import GitHubCiEconomicsSources
 from ci_coordinator.integrations.github.ci_history_provider import GitHubHistoryProvider
 from ci_coordinator.integrations.github.repository_membership import GitHubRepositoryAccess
@@ -78,8 +81,11 @@ from ci_coordinator.runtime.history_detail_cleanup import (
 from ci_coordinator.runtime.maintenance_round import (
     BoundedMaintenanceOperation,
     MaintenanceOperation,
+    RuntimeMaintenanceRound,
 )
+from ci_coordinator.runtime.readiness import RuntimeReadiness
 from ci_coordinator.runtime.reconciliation_service import PeriodicReconciliationService
+from ci_coordinator.runtime.shutdown_budget import partition_shutdown_budget
 from ci_coordinator.runtime.webhook_admission import ProcessWebhookAdmission
 from ci_coordinator.runtime_settings import NonEnforcingRuntimeSettings, admit_runtime_settings
 from ci_coordinator.runtime_settings.contracts import (
@@ -462,6 +468,46 @@ def test_invalid_database_dsn_is_rejected_before_network_clients_are_allocated(
         "runtime_dependencies_unavailable",
         ("runtime_configuration",),
     )
+
+
+def test_configured_limits_reach_the_objects_that_enforce_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = Mock(wraps=create_app)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "create_app", factory)
+    proxy = "http://proxy.example.test:3128"
+    settings = replace(
+        _non_enforcing_settings(outbound_proxy_url=proxy, control_plane_identity=True),
+        reconciliation_startup_timeout_seconds=37,
+        reconciliation_scan_limit=73,
+        shutdown_timeout_seconds=50,
+    )
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(settings)
+    asyncio.run(resources.aclose())
+
+    routes = factory.call_args.args[0]
+    assert type(routes) is HttpRouteDependencies
+    assert type(resources.background) is RuntimeBackgroundGroup
+    periodic = resources.background._primary
+    assert type(periodic) is PeriodicReconciliationService
+    assert periodic._startup_timeout_seconds == 37
+    maintenance = periodic._scheduler._round_runner
+    assert type(maintenance) is RuntimeMaintenanceRound
+    assert type(maintenance._primary) is ReconciliationRoundService
+    assert maintenance._primary._max_claims == 73
+    assert (
+        resources.shutdown_timeout_seconds == partition_shutdown_budget(50).resource_cleanup_seconds
+    )
+    assert routes.repository_attestation is not None
+    attestation = routes.repository_attestation.service
+    assert type(attestation) is RepositoryAttestationService
+    assert type(attestation._provider) is GitHubReviewerProviderAdapter
+    assert attestation._provider._outbound_proxy_url == proxy
+    assert routes.observability is not None
+    readiness = routes.observability.readiness
+    assert type(readiness) is RuntimeReadiness
+    assert readiness._required_probes == (("oidc_jwks", resources.jwks),)
 
 
 def test_connected_composition_routes_github_and_jwks_through_one_proxy_snapshot(
