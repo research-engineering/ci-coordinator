@@ -29,6 +29,7 @@ from ci_coordinator.github_ingestion import (
     PingDelivery,
     PushSeed,
     SeedIngestion,
+    UnsupportedWebhook,
     load_bundled_profile,
 )
 from ci_coordinator.github_ingestion.ports import PreparedDeliveryClaim
@@ -200,6 +201,23 @@ def test_ping_acknowledgment_is_ignored_not_queued_or_planned() -> None:
         "reason": "ignored_webhook",
     }
     assert len(ingress.commands) == 1
+
+
+def test_unsupported_event_without_a_repository_is_acknowledged_as_ignored() -> None:
+    body = b'{"action":"created","installation":{"id":1}}'
+    provenance = WebhookProvenance("delivery-1", "installation", sha256_hex(body), NOW, "test")
+    app, _ = mounted_app(
+        UnsupportedWebhook(provenance, None, action="created", reason_code="unsupported_event")
+    )
+    with TestClient(app) as client:
+        response = client.post("/webhooks/github", content=body, headers=signed_headers(body))
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True,
+        "duplicate": False,
+        "ignored": True,
+        "reason": "unsupported_event",
+    }
 
 
 def test_route_preserves_non_utf8_body_bytes_without_json_round_trip() -> None:

@@ -386,6 +386,11 @@ within those events are rejected by the runtime profile rather than treated as
 planning evidence. Do not grant write permissions: the current runtime does not own a
 provider-write capability.
 
+GitHub also delivers `installation`, `installation_repositories` and
+`github_app_authorization` to every App, and an App cannot unsubscribe from them.
+The service answers these with `200` and reason `unsupported_event`; they do not
+change registrations.
+
 The matrix follows GitHub's endpoint and webhook contracts for
 [Actions](https://docs.github.com/en/rest/actions/workflow-runs),
 [repository runners](https://docs.github.com/en/rest/actions/self-hosted-runners),

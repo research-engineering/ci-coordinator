@@ -755,6 +755,85 @@ def test_unsupported_event_and_invalid_sha_are_explicit_results() -> None:
     assert invalid_sha.reason_code == "incomplete_push"
 
 
+@pytest.mark.parametrize(
+    ("event_name", "payload"),
+    (
+        (
+            "installation",
+            {"action": "created", "installation": {"id": 1}, "repositories": [{"id": 2}]},
+        ),
+        (
+            "installation_repositories",
+            {"action": "added", "installation": {"id": 1}, "repositories_added": [{"id": 2}]},
+        ),
+        ("github_app_authorization", {"action": "revoked", "sender": {"login": "example"}}),
+    ),
+)
+def test_app_lifecycle_event_without_a_repository_is_unsupported_and_has_no_effect(
+    event_name: str, payload: dict[str, object]
+) -> None:
+    body = json.dumps(payload).encode()
+    ledger = ledger_for(body)
+
+    result = asyncio.run(
+        ingest_trusted_webhook(
+            trusted_webhook(body, event_name=event_name), body, load_bundled_profile(), ledger
+        )
+    )
+
+    assert isinstance(result, UnsupportedWebhook)
+    assert result.reason_code == "unsupported_event"
+    assert result.repository is None
+    assert result.action == payload["action"]
+    assert len(ledger.claimed_keys) == 1
+    assert ledger.observations == [None]
+
+
+@pytest.mark.parametrize(
+    ("missing", "code"),
+    (("installation", "missing_installation"), ("repository", "missing_repository")),
+)
+def test_supported_event_still_requires_its_repository_identity(missing: str, code: str) -> None:
+    payload = cast(dict[str, object], json.loads(push_payload(action=None)))
+    del payload[missing]
+    body = json.dumps(payload).encode()
+    ledger = ledger_for(body)
+
+    result = asyncio.run(
+        ingest_trusted_webhook(trusted_webhook(body), body, load_bundled_profile(), ledger)
+    )
+
+    assert result == IngestionRejection(code)
+    assert ledger.claimed_keys == []
+
+
+@pytest.mark.parametrize("event_name", ("issues", "installation"))
+@pytest.mark.parametrize(
+    "family", ("ping", "push", "pull_request", "merge_group", "workflow_job", "workflow_run")
+)
+def test_admitted_payload_family_cannot_be_relabelled_as_an_unsupported_event(
+    family: str, event_name: str
+) -> None:
+    body = {
+        "ping": json.dumps(ping_payload()).encode(),
+        "push": push_payload(action=None),
+        "pull_request": pull_request_payload(action="opened"),
+        "merge_group": merge_group_payload(head_ref="refs/heads/gh-readonly-queue/main/pr-42"),
+        "workflow_job": workflow_job_payload(),
+        "workflow_run": workflow_run_payload(),
+    }[family]
+    ledger = ledger_for(body)
+
+    result = asyncio.run(
+        ingest_trusted_webhook(
+            trusted_webhook(body, event_name=event_name), body, load_bundled_profile(), ledger
+        )
+    )
+
+    assert result == IngestionRejection("invalid_webhook_body")
+    assert ledger.claimed_keys == []
+
+
 def test_event_header_cannot_reinterpret_a_different_payload_family() -> None:
     body = push_payload(action=None)
     ledger = ledger_for(body)
@@ -884,6 +963,17 @@ def pull_request_payload(*, action: str) -> bytes:
         + HEAD_SHA.encode()
         + b'"}}}'
     )
+
+
+def merge_group_payload(*, head_ref: str) -> bytes:
+    return json.dumps(
+        {
+            "installation": {"id": 1},
+            "repository": {"id": 2, "name": "ci", "owner": {"login": "example"}},
+            "action": "checks_requested",
+            "merge_group": {"base_sha": BASE_SHA, "head_sha": HEAD_SHA, "head_ref": head_ref},
+        }
+    ).encode()
 
 
 def workflow_job_payload(
