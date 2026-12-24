@@ -10,6 +10,7 @@ from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx2 import Response
 from package_b_support import (
     assert_deterministic_plan,
     make_input,
@@ -36,6 +37,7 @@ from ci_coordinator.api.http.routers.plan_requests import (
 )
 from ci_coordinator.app import DynamicPlanCommand, DynamicPlanUseCase
 from ci_coordinator.identity_admission import TrustedActionsRun
+from ci_coordinator.kernel.canonical_json import MAX_SAFE_JSON_INTEGER
 from ci_coordinator.observability import ReadinessStatus, RuntimeMetrics, StructuredEventLogger
 from ci_coordinator.observability.request_observation import HttpRequestObservationMiddleware
 from ci_coordinator.plan_issuance import (
@@ -905,3 +907,61 @@ def _issued(request: PlanRequest) -> Issued:
         "signature",
     )
     return Issued(IssuedPlanRecord.create("test-key", request, envelope), False)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"installationId": MAX_SAFE_JSON_INTEGER + 1},
+        {"requestId": "request-\ud800"},
+        {"requestId": "request-\0"},
+        {"requestId": "r" * 513},
+        {"owner": "example-org\0"},
+    ],
+    ids=["unsafe-integer", "lone-surrogate", "nul", "long-request-id", "owner-nul"],
+)
+def test_plan_route_reports_unhashable_or_unstorable_values_as_invalid(
+    changes: dict[str, object],
+) -> None:
+    metrics = RuntimeMetrics()
+    use_case = _RecordingUseCase(_issued(_plan_request()))
+
+    response = _post_plan(use_case, changes, metrics)
+
+    assert (response.status_code, response.json()) == (400, {"code": "invalid_plan_request"})
+    assert use_case.commands == []
+    assert _plan_counts(metrics) == {"invalid": 1}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"installationId": MAX_SAFE_JSON_INTEGER},
+        {"requestId": "\U0001f600" * 512},
+    ],
+    ids=["largest-integer", "longest-request-id"],
+)
+def test_plan_route_admits_values_at_the_request_bounds(changes: dict[str, object]) -> None:
+    metrics = RuntimeMetrics()
+    use_case = _RecordingUseCase(_issued(_plan_request()))
+
+    assert _post_plan(use_case, changes, metrics).status_code == 200
+    [command] = use_case.commands
+    assert command.request.identity_mapping().items() >= changes.items()
+    assert _plan_counts(metrics) == {"issued": 1}
+
+
+def _post_plan(
+    use_case: _RecordingUseCase, changes: dict[str, object], metrics: RuntimeMetrics
+) -> Response:
+    app = create_app(
+        HttpRouteDependencies(
+            plan=PlanRouteDependencies(_Authenticator(_trusted_identity()), use_case, metrics),
+            observability=ObservabilityRouteDependencies(readiness=_ready, metrics=metrics),
+        )
+    )
+    return TestClient(app).post(
+        PLAN_REQUEST_PATH,
+        content=json.dumps({**_wire_request(), **changes}),
+        headers={"Authorization": "Bearer test-token", "Content-Type": "application/json"},
+    )

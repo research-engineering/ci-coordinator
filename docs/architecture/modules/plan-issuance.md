@@ -45,6 +45,11 @@ event = pull_request
 
 An inconsistent pair is not a fallback candidate; it is an invalid request.
 
+The parser is the request boundary for values that later stages cannot hash,
+store or display. Integers stay within the safe JSON range, text contains only
+Unicode scalar values without NUL, and `requestId` has at most 512 code points.
+`PlanRequest` itself has no length limit, so retained records stay readable.
+
 The configured and directly constructed signer TTL must be in `[1, 300]`
 seconds, matching the delivered target validator. A selected plan may expire
 earlier at its production authority deadline; a fallback plan has no such
