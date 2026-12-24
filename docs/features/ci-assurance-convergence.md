@@ -37,9 +37,9 @@ scope of this implementation, not an exhaustive catalog of all possible checks.
 | --- | --- | --- |
 | CE01 | Runtime dependencies match actual imports | Add pinned deptry with explicit source roots; reject missing, transitive and development-only runtime dependencies. No usage exceptions are needed at this epoch. |
 | CE02 | Standard executable module boundaries | Transfer only a module contract with demonstrated parity to Import Linter; retain custom capability, symbol, dynamic import and ownership rules. |
-| CE03 | Secrets absent from tree and intermediate PR commits | Add a pinned, checksum-admitted scanner with explicit tree and base/head history scopes, redacted output and protected scanner defaults. |
+| CE03 | Secrets absent from tree and intermediate PR commits | Add a pinned, checksum-admitted scanner with explicit tree and base/head history scopes, redacted output and protected scanner defaults that skip no file by its path. |
 | CE04 | Audit errors and unexpected unauditable dependencies cannot pass | Preserve native uv/npm/Go scanners; admit their actual machine-output contracts instead of copying pip-audit-specific assumptions. |
-| CE05 | Exception scope is explicit | Admit no dependency-audit exceptions; bind each benign secret-scanner fixture allowance to an exact value, rule and owner path. A future time-limited vulnerability exception requires a separately reviewed policy. |
+| CE05 | Exception scope is explicit | Admit no dependency-audit exceptions; bind each benign secret-scanner fixture allowance to an exact value, rule and owner path. The one structural allowance admits a complete `go.sum` checksum line under the generic heuristic rule only. A future time-limited vulnerability exception requires a separately reviewed policy. |
 | CE06 | Test partitions cover the intended population | Preserve exact native node accounting; additionally bind collection to an independently enumerated candidate-file population. |
 | CE07 | Different fixture lifecycles are isolated | Preserve existing PostgreSQL isolation and separate the destructive connected administrator fixture from mocked browser tests. |
 | CE08 | Browser selection includes supported authored tests | Use native project discovery with explicit test roots; retain focused-test rejection and make intended exclusions visible. |
@@ -216,6 +216,15 @@ This interface can later move to a shared repository without moving product
 fixtures or changing their meaning.
 
 The reusable `source-assurance.yml` derives required PR/merge-group history
+The packaged policy is self-contained. It carries the default rules of the
+pinned Gitleaks version without the upstream global path list, because that list
+makes the scanner skip lock files, Go module files, images and fonts while the
+summary still counts them. A native test compares the copied rules with the
+defaults embedded in the pinned scanner binary, so a version change must refresh
+the copy. A `go.sum` line that is exactly a module, a version and an `h1:`
+SHA-256 is not a secret for the generic heuristic rule; provider-specific rules
+still apply to it.
+
 from the event and accepts only an optional manual base input. Its action uses
 GitHub Cloud's `$/` reference to bind the action to the defining workflow's
 repository and running commit. This interface is not qualified for GitHub

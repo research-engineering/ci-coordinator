@@ -87,6 +87,9 @@ older generic workflow schema.
 Spelling skips known binary asset suffixes, exact dependency lock paths, and
 immutable upstream schema text. The SPDX schema exclusion checks the SHA-256
 owned by `docs/specs/ci-coordinator-release/overview.md`; source drift fails.
+The secret-scan policy contains the upstream Gitleaks rules, so its exclusion
+pins the SHA-256 of the whole policy in `scripts/ci_utility_inventory.py`; every
+policy change updates that digest.
 Dev Container schema bytes are bound by their provenance. Generated spelling
 exclusion files are checked against their exact owning source paths:
 
