@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Literal
 
 from fastapi import FastAPI
@@ -41,6 +42,7 @@ class RuntimeApplication:
 
     app: FastAPI
     settings: RuntimeSettingsProjection
+    withdraw_startup: Callable[[], None] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +77,7 @@ def compose_runtime_application(
         return entrypoint_evidence_rejection
     if isinstance(settings, NonEnforcingRuntimeSettings):
         try:
-            app, _resources = compose_non_enforcing_dependencies(settings)
+            app, resources = compose_non_enforcing_dependencies(settings)
         except RuntimeDependencyConfigurationError:
             return RuntimeCompositionRejection(
                 "runtime_dependencies_unavailable",
@@ -84,10 +86,11 @@ def compose_runtime_application(
         return RuntimeApplication(
             app=app,
             settings=redacted_settings_projection(settings),
+            withdraw_startup=resources.withdraw_startup,
         )
     if isinstance(settings, EnforcingRuntimeSettings):
         try:
-            app, _resources = compose_enforcing_dependencies(settings)
+            app, resources = compose_enforcing_dependencies(settings)
         except ProductionAdmissionConfigurationError:
             return RuntimeCompositionRejection(
                 "production_admission_unavailable",
@@ -101,6 +104,7 @@ def compose_runtime_application(
         return RuntimeApplication(
             app=app,
             settings=redacted_settings_projection(settings),
+            withdraw_startup=resources.withdraw_startup,
         )
     runtime_metrics = RuntimeMetrics()
     structured_logger = runtime_event_logger()

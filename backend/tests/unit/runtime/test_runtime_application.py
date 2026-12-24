@@ -131,6 +131,7 @@ def test_non_enforcing_runtime_mounts_the_complete_non_enforcing_http_surface() 
         "/metrics",
     }.issubset(paths)
     assert result.settings.mode == "non_enforcing"
+    assert result.withdraw_startup is not None
     assert "database-dsn" not in repr(result)
     assert "o" * 32 not in repr(result)
 

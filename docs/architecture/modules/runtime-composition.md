@@ -51,6 +51,7 @@ and restart behavior contradict its idempotency contract.
 | `runtime/readiness.py`                 | single-flight inductive database, background-service, and JWKS dependency probes                                          |
 | `runtime/reconciliation_service.py`    | periodic single-flight reconciliation ownership                                                                           |
 | `runtime/resources.py`                 | startup, shutdown, drain, and external-resource close order                                                               |
+| `runtime/server.py`                    | withdrawal of an unfinished startup when a termination signal arrives                                                     |
 | `runtime/__main__.py`                  | executable server invocation and redacted startup-rejection projection                                                    |
 | `runtime/__init__.py`                  | intentionally small public composition surface                                                                            |
 
@@ -124,6 +125,11 @@ returns a redacted rejection; the original failure remains primary.
 The ASGI lifespan yields only after one reconciliation round succeeds within
 the admitted startup timeout. First-round failure, scheduler failure, stop, or
 timeout raises a redacted startup error and drains before any route is served.
+`SIGTERM` or `SIGINT` before the listener opens withdraws the startup: the
+running preparation or first round is cancelled, the owned resources drain
+within the cleanup partition, and no listener opens. The process then ends by
+that signal, exactly as after a normal stop. A startup that fails on its own
+still exits with status 3.
 A later failed round makes readiness false until a successful recovery round.
 Readiness samples background health after its asynchronous dependency probes,
 which defines one final-observation linearization point. Periodic cadence begins
@@ -291,7 +297,8 @@ RuntimeSettingsRejection(field) -> process exits 2 with code and field identity
 RuntimeDependencyConfigurationError -> redacted runtime_dependencies_unavailable
 InvalidEntrypointEvidence -> process exits 2 with a resource category only
 DisabledRuntime -> liveness 200; readiness 503; no mutable or planning route
-InitialReconciliationFailureOrTimeout -> ASGI startup rejected; no route served
+InitialReconciliationFailureOrTimeout -> ASGI startup rejected; no route served; exit 3
+TerminationSignalBeforeListener -> startup withdrawn and drained; ends by that signal
 NonEnforcingDependencyFailure -> readiness false or typed unavailable/FullCI-safe response
 InvalidProductionAdmission -> process exits 2 with production_admission_unavailable
 ```
@@ -313,6 +320,7 @@ secret, bearer token, raw request body, or stack trace.
   ephemeral;
 - non-enforcing mode serves before its first successful reconciliation round;
 - shutdown wins before first-round publication but startup is still admitted;
+- a termination signal arrives during startup and the listener still opens;
 - concurrent close changes startup state but lifespan later reactivates it;
 - a failed periodic round leaves readiness true before a recovery succeeds;
 - readiness returns success from a background-health sample taken before a

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +7,7 @@ import pytest
 from ci_coordinator.runtime import __main__ as runtime_main
 from ci_coordinator.runtime import application as runtime_application
 from ci_coordinator.runtime.environment import load_runtime_settings_from_environment
+from ci_coordinator.runtime.server import RuntimeServer
 from ci_coordinator.runtime_settings import (
     DisabledRuntimeSettings,
     UnsupportedPythonRuntime,
@@ -65,11 +65,7 @@ def test_executable_preserves_composition_rejection_before_server_start(
             "runtime_dependencies_unavailable", ("runtime_configuration",)
         ),
     )
-    monkeypatch.setitem(
-        sys.modules,
-        "uvicorn",
-        SimpleNamespace(run=lambda *_args, **_kwargs: pytest.fail("server must not start")),
-    )
+    monkeypatch.setattr(RuntimeServer, "run", lambda _: pytest.fail("server must not start"))
 
     assert runtime_main.main() == 2
     assert capsys.readouterr().err == (
@@ -109,12 +105,16 @@ def test_executable_uses_one_hardened_bounded_server_profile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = object()
-    calls: list[tuple[object, dict[str, object]]] = []
+
+    def withdraw_startup() -> None:
+        raise AssertionError("no signal was delivered")
+
+    servers: list[RuntimeServer] = []
     order: list[str] = []
 
-    def run(candidate: object, **options: object) -> None:
+    def run(server: RuntimeServer) -> None:
         order.append("run")
-        calls.append((candidate, options))
+        servers.append(server)
 
     projection = SimpleNamespace(
         bind_host="127.0.0.1",
@@ -129,9 +129,9 @@ def test_executable_uses_one_hardened_bounded_server_profile(
     monkeypatch.setattr(
         runtime_application,
         "compose_runtime_application",
-        lambda _: SimpleNamespace(app=app, settings=projection),
+        lambda _: SimpleNamespace(app=app, settings=projection, withdraw_startup=withdraw_startup),
     )
-    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=run))
+    monkeypatch.setattr(RuntimeServer, "run", run)
     monkeypatch.setattr(
         runtime_main, "configure_runtime_server_logging", lambda: order.append("logging")
     )
@@ -139,18 +139,17 @@ def test_executable_uses_one_hardened_bounded_server_profile(
     assert runtime_main.main() == 0
     assert order == ["logging", "run"]
 
-    assert calls == [
-        (
-            app,
-            {
-                "host": "127.0.0.1",
-                "port": 8080,
-                "access_log": False,
-                "log_config": None,
-                "proxy_headers": False,
-                "forwarded_allow_ips": "",
-                "limit_concurrency": runtime_main.UVICORN_MAX_CONCURRENT_REQUESTS,
-                "timeout_graceful_shutdown": 15,
-            },
-        )
-    ]
+    (server,) = servers
+    assert server.config.app is app
+    assert server._withdraw_startup is withdraw_startup
+    expected = {
+        "host": "127.0.0.1",
+        "port": 8080,
+        "access_log": False,
+        "log_config": None,
+        "proxy_headers": False,
+        "forwarded_allow_ips": "",
+        "limit_concurrency": runtime_main.UVICORN_MAX_CONCURRENT_REQUESTS,
+        "timeout_graceful_shutdown": 15,
+    }
+    assert {name: getattr(server.config, name) for name in expected} == expected

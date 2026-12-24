@@ -13,12 +13,10 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-import uvicorn
 from fastapi import FastAPI, Response
 from scripts.bounded_process import spawn
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.types import Receive, Scope, Send
-from uvicorn.config import STARTUP_FAILURE
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from ci_coordinator.api.http.app import create_app
@@ -35,6 +33,7 @@ from ci_coordinator.runtime.application import RuntimeApplication
 from ci_coordinator.runtime.environment import load_runtime_settings_from_environment
 from ci_coordinator.runtime.event_logging import runtime_event_logger
 from ci_coordinator.runtime.resources import RuntimeResources
+from ci_coordinator.runtime.server import RuntimeServer
 from ci_coordinator.runtime_settings import RuntimeSettingsRejection, redacted_settings_projection
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -186,9 +185,10 @@ def _child(case: str, descriptor: int) -> int:
         patch.setattr(runtime_main, "load_runtime_settings_from_environment", lambda: settings)
         patch.setattr(runtime_application, "compose_runtime_application", lambda _: candidate)
 
-        def run(actual_app: Any, **options: Any) -> None:
-            assert actual_app is app
-            assert options == {
+        def run(server: RuntimeServer) -> None:
+            config = server.config
+            assert config.app is app
+            options = {
                 "host": "127.0.0.1",
                 "port": port,
                 "access_log": False,
@@ -198,6 +198,7 @@ def _child(case: str, descriptor: int) -> int:
                 "limit_concurrency": 128,
                 "timeout_graceful_shutdown": 2,
             }
+            assert {name: getattr(config, name) for name in options} == options
             handler = logging.getLogger("uvicorn").handlers[0]
             server_events = cast(Any, handler)._events
             sink = cast(
@@ -205,11 +206,9 @@ def _child(case: str, descriptor: int) -> int:
             )
             if sink_fault != "none":
                 sink.setStream(_FailingStream(sink.stream, sink_fault))
-            config = uvicorn.Config(actual_app, **options)
             config.load()
             assert config.http_protocol_class is H11Protocol
             assert logging.getLogger("uvicorn").handlers == [handler]
-            server = uvicorn.Server(config)
 
             async def drive() -> None:
                 try:
@@ -254,10 +253,8 @@ def _child(case: str, descriptor: int) -> int:
                     shutdownFailed=server.lifespan.shutdown_failed,
                     logFailures=events.failure_count + server_events.failure_count,
                 )
-            if not server.started and not config.should_reload and config.workers == 1:
-                raise SystemExit(STARTUP_FAILURE)
 
-        patch.setattr(uvicorn, "run", run)
+        patch.setattr(RuntimeServer, "run", run)
         try:
             code = runtime_main.main()
         except SystemExit as error:
