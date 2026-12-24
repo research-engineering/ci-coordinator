@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+from typing import Literal
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -139,11 +141,201 @@ def test_failed_resulting_capability_attestation_appends_zero_rows(
         engine.dispose()
 
 
+@pytest.fixture
+def protocol(postgres_database_url: str) -> Iterator[_Migration]:
+    engine = create_engine(postgres_database_url)
+    try:
+        with engine.connect() as connection:
+            transaction = connection.begin()
+            try:
+                yield _Migration(connection, load_bundled_profile())
+            finally:
+                transaction.rollback()
+    finally:
+        engine.dispose()
+
+
+@dataclass(frozen=True)
+class _Migration:
+    """One uncommitted migration transaction on the released head."""
+
+    connection: Connection
+    profile: CompatibilityProfile
+
+    def declared(self, revision_id: str | None = None) -> RevisionDeclaration:
+        return _current_declaration(self.connection, self.profile, revision_id)
+
+    def move_head(self, revision_id: str) -> None:
+        self.connection.execute(
+            text("UPDATE public.alembic_version SET version_num = :revision_id"),
+            {"revision_id": revision_id},
+        )
+
+    def successor(
+        self,
+        previous: RevisionDeclaration,
+        revision_id: str,
+        capabilities: tuple[CapabilityDeclaration, ...],
+        kind: Literal["expand", "contract"],
+    ) -> RevisionDeclaration:
+        return build_declaration(
+            self.profile,
+            generation=previous.generation + 1,
+            revision_id=revision_id,
+            parent_revision_id=previous.revision_id,
+            transition_kind=kind,
+            capabilities=capabilities,
+        )
+
+    def apply(
+        self,
+        previous_revision_id: str,
+        proposed: RevisionDeclaration,
+        attest: Callable[[RevisionDeclaration], None] = lambda _declaration: None,
+    ) -> ForwardDeclarationOutcome:
+        outcome = apply_forward_declaration(
+            self.connection,
+            self.profile,
+            previous_revision_id=previous_revision_id,
+            proposed=proposed,
+            attest_resulting_capabilities=attest,
+        )
+        self.move_head(proposed.revision_id)
+        return outcome
+
+    def corrupt_hash(self, declaration: RevisionDeclaration) -> None:
+        """Change retained history as only a superuser with suspended triggers can."""
+        self.connection.execute(text("SET LOCAL session_replication_role = replica"))
+        self.connection.execute(
+            text(
+                "UPDATE ci_coordinator.database_compatibility_declarations "
+                "SET declaration_hash = repeat('0', 64) WHERE revision_id = :revision_id"
+            ),
+            {"revision_id": declaration.revision_id},
+        )
+        self.connection.execute(text("SET LOCAL session_replication_role = origin"))
+
+    def assert_declares(self, count: int) -> None:
+        assert _declaration_count(self.connection) == count
+
+
+def test_new_declaration_cannot_fork_or_skip_retained_history(protocol: _Migration) -> None:
+    current = protocol.declared()
+    count = _declaration_count(protocol.connection)
+    assert current.parent_revision_id is not None
+    ancestor = protocol.declared(current.parent_revision_id)
+    addition = CapabilityDeclaration("migration-protocol-test/v1", "1" * 64)
+
+    protocol.move_head(ancestor.revision_id)
+    fork = protocol.successor(
+        ancestor, "20991231_0001", (*ancestor.capabilities, addition), "expand"
+    )
+    with pytest.raises(DatabaseCompatibilityError, match="cannot fork retained"):
+        protocol.apply(ancestor.revision_id, fork)
+
+    protocol.move_head("20991231_0000")
+    bootstrap = build_declaration(
+        protocol.profile,
+        generation=1,
+        revision_id="20991231_0001",
+        parent_revision_id=None,
+        transition_kind="bootstrap",
+        capabilities=(addition,),
+    )
+    with pytest.raises(DatabaseCompatibilityError, match="undeclared migration predecessor"):
+        protocol.apply("20991231_0000", bootstrap)
+
+    protocol.move_head(current.revision_id)
+    skipped = build_declaration(
+        protocol.profile,
+        generation=current.generation + 2,
+        revision_id="20991231_0001",
+        parent_revision_id=current.revision_id,
+        transition_kind="expand",
+        capabilities=(*current.capabilities, addition),
+    )
+    with pytest.raises(CompatibilityContractError, match="increment by one"):
+        protocol.apply(current.revision_id, skipped)
+    protocol.assert_declares(count)
+
+
+def test_replay_requires_the_declared_parent_and_a_passing_attestation(
+    protocol: _Migration,
+) -> None:
+    current = protocol.declared()
+    count = _declaration_count(protocol.connection)
+    assert current.parent_revision_id is not None
+    parent = protocol.declared(current.parent_revision_id)
+    assert parent.parent_revision_id is not None
+
+    protocol.move_head(parent.parent_revision_id)
+    with pytest.raises(CompatibilityContractError, match="increment by one"):
+        protocol.apply(parent.parent_revision_id, current)
+
+    protocol.move_head(parent.revision_id)
+    with pytest.raises(RuntimeError, match="resulting capability attestation failed"):
+        protocol.apply(parent.revision_id, current, _reject_resulting_capabilities)
+    replayed = protocol.apply(parent.revision_id, current)
+    assert replayed is ForwardDeclarationOutcome.REPLAY_VALIDATED
+    protocol.assert_declares(count)
+
+
+def test_forward_append_rejects_a_corrupted_predecessor(protocol: _Migration) -> None:
+    current = protocol.declared()
+    successor = _successor(protocol.profile, current)
+    protocol.corrupt_hash(current)
+    with pytest.raises(DatabaseCompatibilityError, match="declaration chain is invalid"):
+        protocol.apply(current.revision_id, successor)
+
+
+def test_downgrade_requires_an_exact_declared_target(protocol: _Migration) -> None:
+    current = protocol.declared()
+    count = _declaration_count(protocol.connection)
+    assert current.parent_revision_id is not None
+    target = protocol.declared(current.parent_revision_id)
+    connection, profile = protocol.connection, protocol.profile
+
+    undeclared = protocol.successor(
+        target,
+        "20991231_0001",
+        (*target.capabilities, CapabilityDeclaration("migration-protocol-test/v1", "1" * 64)),
+        "expand",
+    )
+    with pytest.raises(DatabaseCompatibilityError, match="downgrade target has no compatibility"):
+        validate_pre_retention_downgrade(connection, profile, target=undeclared)
+    with pytest.raises(CompatibilityContractError, match="differs from the proposed replay"):
+        validate_pre_retention_downgrade(
+            connection, profile, target=replace(target, declaration_hash="0" * 64)
+        )
+    validate_pre_retention_downgrade(connection, profile, target=target)
+
+    protocol.move_head(undeclared.revision_id)
+    with pytest.raises(DatabaseCompatibilityError, match="current Alembic revision has no"):
+        validate_pre_retention_downgrade(connection, profile, target=target)
+    protocol.move_head(current.revision_id)
+    protocol.assert_declares(count)
+
+
+@pytest.mark.parametrize("corrupted", ["current", "target"])
+def test_downgrade_rejects_corrupted_retained_history(protocol: _Migration, corrupted: str) -> None:
+    current = protocol.declared()
+    parent = protocol.declared(current.parent_revision_id)
+    target = protocol.declared(parent.parent_revision_id)
+    validate_pre_retention_downgrade(protocol.connection, protocol.profile, target=target)
+    protocol.corrupt_hash(current if corrupted == "current" else target)
+    if corrupted == "target":
+        target = replace(target, declaration_hash="0" * 64)
+    with pytest.raises(DatabaseCompatibilityError, match="declaration chain is invalid"):
+        validate_pre_retention_downgrade(protocol.connection, protocol.profile, target=target)
+
+
 def _current_declaration(
     connection: Connection,
     profile: CompatibilityProfile,
+    revision_id: str | None = None,
 ) -> RevisionDeclaration:
-    revision_id = connection.scalar(text("SELECT version_num FROM public.alembic_version"))
+    if revision_id is None:
+        revision_id = connection.scalar(text("SELECT version_num FROM public.alembic_version"))
     assert type(revision_id) is str
     declaration = (
         connection.execute(
