@@ -184,6 +184,14 @@ or events, before constructing the full host object. JSON receives a
 string-aware preflight before `json.loads`; YAML receives an event preflight
 before safe construction.
 
+YAML 1.2 defines only LF and CR as line breaks, while the admitted parser also
+ends a line at U+0085, U+2028 and U+2029, as YAML 1.1 did. A break inside a scalar
+could change a name, and a break inside a comment could turn its tail into a
+setting. Admission therefore rejects each raw occurrence in a YAML source with
+`parse.invalid_syntax` before it reads any event. This is an admitted monotonic
+strengthening: the escaped forms in a double-quoted scalar and the same characters
+in JSON strings keep their exact value.
+
 All collection cardinalities are schema-bounded. Under the kernel tree measure,
 the exact maximum normalized document contains 28,787 nodes; the profile limit
 32,768 admits the complete schema domain with 3,981 nodes of explicit slack.
