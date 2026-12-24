@@ -11,8 +11,8 @@ second verifier.
 `DatabaseReadinessProbe` owns one constructor-selected, read-only
 `audit_batch_size`: an exact `int` in `1..4096`, excluding `bool`.
 The default and public stateless helper retain `4096`. Shared connected
-composition explicitly selects `1` only for `settings.mode == "non_enforcing"`;
-enforcing retains `4096`. `managed` selects lifetime, never row policy.
+composition explicitly selects `1` for `settings.mode == "non_enforcing"` and
+`64` for enforcing. `managed` selects lifetime, never row policy.
 No settings profile, environment knob, cache, process pool or second verifier
 is introduced. The existing ordered SQL `LIMIT` remains before row
 materialization; post-fetch slicing is not admitted.
@@ -21,8 +21,11 @@ One wave verifies consecutive pages of at most `audit_batch_size` rows. It ends
 at the current head, at the first failure, or after a catch-up budget: the
 smaller of one second and half of the time left before its deadline. The budget
 is compared between pages, so every wave verifies at least one page. The other
-half of the time remains for transaction exit, connection close and checkpoint
-publication, so a long ledger cannot spend the whole wave and lose its progress.
+half of the time remains for the page that is already running, transaction exit,
+connection close and checkpoint publication. The number of pages therefore cannot
+spend the whole wave. The budget does not interrupt a page: a single page that
+outlasts the deadline publishes nothing, and the next wave repeats it. For this
+reason the connected runtime uses short pages in both modes.
 
 A managed probe starts the next wave itself after `audit_verification_in_progress`.
 One demanded check therefore finishes the complete catch-up. It uses the same
@@ -42,7 +45,8 @@ The persistence owner defines which failures discard the checkpoint and which
 failure stays reported. Only the current live worker may publish or reset after
 successful transaction exit and public close, before `D`, with unchanged
 input checkpoint. A smaller page does not make synchronous decode preemptible;
-the event loop runs other work while each page is loaded.
+the event loop runs other work only while each page is loaded. During catch-up,
+every other request therefore waits for one page each time it yields.
 
 For a fixed valid head `H`, every successful page advances `q` by
 `min(B, H-q)`. If the head advances during a wave, the wave verifies the new
@@ -53,29 +57,35 @@ two checks is verified within the next check and does not make it fail.
 
 ## Consequences And Non-Claims
 
-B1 bounds the cardinality of the NEW materialized suffix to one row, not the
-whole heap. The five variable-column profile envelope is
+A page of `B` rows bounds the cardinality of the NEW materialized suffix to `B`
+rows, not the whole heap. The five variable-column profile envelope is
 `B * (1048576 + 4 * 4096)` bytes; previous checkpoint, fixed columns, driver
 buffers, copies and decoded object amplification are excluded.
 A restart verifies the complete retained ledger again. Until this finishes,
 `/readyz` returns 503 and the workbench reports `in_progress`; the time is
 proportional to the ledger length. B1 needs one database round trip for each
-row, about twice the process CPU of a large page in one local measurement with
-2000 rows. No total CPU, RSS, event-loop
-latency, production capacity or all-input guarantee follows. Before live
+row, two to three times the process CPU of a larger page in local measurements with
+2000 to 4000 small rows. The CPU cost of a row depends on its payload: in one local
+measurement, decoding and verifying 4096 rows took 3 seconds with three payload
+fields and 14 seconds with 40 fields, and 64 rows took 0.05 and 0.2 seconds. A row
+near the payload limit took up to 0.5 seconds, so 64 consecutive rows of this size
+can outlast a wave. The frequent events (webhook claims, issued plans and planning
+evidence) have at most about 20 short fields. No total CPU, RSS, event-loop latency,
+production capacity or all-input guarantee follows. Before live
 admission, root must establish the retained ledger length and an acceptable
 recovery time. The first check of `/readyz` or the workbench starts the work;
 container health does not.
 
 ## Alternatives And Refutation
 
-- Keep 4096 everywhere: cheapest fallback, but leaves the discovered large
-  decode burst unresolved; reopen if the narrow B1 native gate fails.
+- 4096 in a connected runtime: rejected. Autonomous catch-up runs such pages back
+  to back, so webhooks, plan requests and liveness wait for seconds at a time, and a
+  page of larger events can outlast every wave without any progress.
 - Global B1: rejected. A fresh stateless helper has only one wave, so a smaller
-  page shortens the ledger that its single call can finish. Enforcing/default
-  callers are outside the pilot.
-- B4 or B64: a burst/throughput tradeoff. A larger page reduces the total work,
-  but holds more rows in memory and decodes them without yielding.
+  page shortens the ledger that its single call can finish. In enforcing mode, one
+  round trip for each row makes the period without readiness after a restart longer.
+- B64 in non-enforcing mode: a burst/throughput tradeoff. A larger page reduces the
+  total work, but holds more rows in memory and decodes them without yielding.
 - One page for each check: rejected. The number of required checks equals the
   number of new events, so a healthy instance stays not ready after a restart
   and whenever two events arrive between two checks.
@@ -94,8 +104,9 @@ Unit witnesses cover default/positive bounds, invalid 0/-1/4097/bool/float/
 string/None, read-only policy and independent probes. Real-DB witnesses retain
 two-row helper ready/2, persistent B1 progress/1 then ready/2, warm no-reload,
 all nine independent corruptions and all existing PR53 lifetime/fence tests.
-Actual composed non-enforcing/enforcing scenarios assert 1/4096 selection.
+Actual composed non-enforcing/enforcing scenarios assert 1/64 selection.
 Unit witnesses bind the catch-up budget, a moving, regressed or replaced head,
+the progress of an enforcing page where a whole-ledger page outlasts its wave,
 and autonomous progress that stops on failure and on shutdown. A composed
 non-enforcing scenario stays ready after 31 appended events, becomes ready
 within 16 checks after a restart with 1000 events, and refuses a changed row.

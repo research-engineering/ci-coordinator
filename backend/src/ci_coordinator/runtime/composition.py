@@ -182,7 +182,7 @@ from ci_coordinator.persistence.proposal_review_adapter import TransactionalProp
 from ci_coordinator.persistence.proposal_review_unit_of_work import (
     PostgresProposalReviewUnitOfWork,
 )
-from ci_coordinator.persistence.readiness import READINESS_AUDIT_BATCH_SIZE
+from ci_coordinator.persistence.readiness import ENFORCING_READINESS_AUDIT_BATCH_SIZE
 from ci_coordinator.persistence.schema_capabilities import connected_runtime_requirements
 from ci_coordinator.persistence.workbench_repository import PostgresWorkbenchRepository
 from ci_coordinator.plan_issuance import SignedPlanIssuer, SignedPlanSigner
@@ -630,7 +630,7 @@ def _compose_connected_dependencies(
             bundled_alembic_config_path(),
             timeout_ms=settings.request_timeout_seconds * 1_000,
             audit_batch_size=(
-                1 if settings.mode == "non_enforcing" else READINESS_AUDIT_BATCH_SIZE
+                1 if settings.mode == "non_enforcing" else ENFORCING_READINESS_AUDIT_BATCH_SIZE
             ),
             managed=True,
             runtime_requirements=connected_runtime_requirements(

@@ -150,6 +150,78 @@ def test_wave_catch_up_leaves_half_of_its_deadline_for_publication(
     asyncio.run(scenario())
 
 
+def test_enforcing_page_publishes_progress_where_a_whole_ledger_page_outlasts_its_wave(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        records = _audit_chain(160)
+        head = readiness_module._LedgerHead(160, records[-1].event_hash)
+        clock = 100.0
+
+        async def load(
+            _connection: object, sequence: int, *, through_sequence: int, limit: int
+        ) -> tuple[AuditEventRecord, ...]:
+            nonlocal clock
+            page = records[sequence : min(through_sequence, sequence + limit)]
+            clock += 0.05 * len(page)
+            return page
+
+        async def load_head(*_: object, **__: bool) -> dict[str, object]:
+            return {
+                "revision": 160,
+                "last_sequence": 160,
+                "last_event_hash": bytes.fromhex(records[-1].event_hash),
+                "maximum_sequence": 160,
+            }
+
+        async def check(
+            *_: object,
+            previous_record: AuditEventRecord | None,
+            audit_batch_size: int,
+            deadline: float,
+            **__: object,
+        ) -> tuple[DatabaseReadiness, AuditEventRecord | None]:
+            return await readiness_module._extend_verified_prefix(
+                cast(AsyncConnection, object()),
+                head,
+                previous_record,
+                audit_batch_size=audit_batch_size,
+                deadline=deadline,
+            )
+
+        monkeypatch.setattr(readiness_module, "load_audit_records_after", load)
+        monkeypatch.setattr(readiness_module, "_load_head_row", load_head)
+        monkeypatch.setattr(readiness_module, "_check_database_readiness", check)
+        monkeypatch.setattr(loop, "time", lambda: clock)
+        observed: list[list[DatabaseReadiness]] = []
+        try:
+            for page in (
+                readiness_module.ENFORCING_READINESS_AUDIT_BATCH_SIZE,
+                readiness_module.READINESS_AUDIT_BATCH_SIZE,
+            ):
+                probe = DatabaseReadinessProbe(
+                    cast(AsyncEngine, object()),
+                    tmp_path / "alembic.ini",
+                    timeout_ms=5_000,
+                    audit_batch_size=page,
+                )
+                observed.append([await probe.check() for _ in range(3)])
+        finally:
+            monkeypatch.setattr(loop, "time", real_time)
+        assert observed == [
+            [
+                DatabaseReadiness(False, "audit_verification_in_progress", 64),
+                DatabaseReadiness(False, "audit_verification_in_progress", 128),
+                DatabaseReadiness(True, "ready", 160),
+            ],
+            [DatabaseReadiness(False, "readiness_timeout")] * 3,
+        ]
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     ("observed", "reason", "verified"),
     [

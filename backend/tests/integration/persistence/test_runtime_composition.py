@@ -45,6 +45,7 @@ from ci_coordinator.api.http.control_plane_security import ControlPlaneMutationG
 from ci_coordinator.audit_replay import (
     AuditAppendAppended,
     AuditEventInput,
+    AuditEventRecord,
     prepare_audit_event,
 )
 from ci_coordinator.config_control import RepositoryScope
@@ -61,7 +62,6 @@ from ci_coordinator.integrations.keycloak import KeycloakIntegration
 from ci_coordinator.kernel import SystemClock
 from ci_coordinator.observability import StructuredEventLogger
 from ci_coordinator.persistence import (
-    DatabaseReadiness,
     DatabaseReadinessProbe,
     PostgresUnitOfWork,
 )
@@ -1009,15 +1009,29 @@ def test_enforcing_runtime_registers_authority_without_staging_or_activating_it(
         control_plane_identity=control_plane_identity,
     )
 
-    original_check = DatabaseReadinessProbe.check
-    observed_budgets: list[int] = []
+    async def retain_events() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            await _append_audit_events(engine, "retained", 150)
+        finally:
+            await engine.dispose()
 
-    async def check(probe: DatabaseReadinessProbe) -> DatabaseReadiness:
-        observed_budgets.append(probe.audit_batch_size)
-        assert probe.audit_batch_size == 4096
-        return await original_check(probe)
+    original_load = readiness_module.load_audit_records_after
+    pages: list[int] = []
 
-    monkeypatch.setattr(DatabaseReadinessProbe, "check", check)
+    async def load(
+        connection: AsyncConnection, sequence: int, *, through_sequence: int, limit: int
+    ) -> tuple[AuditEventRecord, ...]:
+        records = await original_load(
+            connection, sequence, through_sequence=through_sequence, limit=limit
+        )
+        pages.append(len(records))
+        return records
+
+    asyncio.run(retain_events())
+    # The page size is under test, so one wave may take as long as a slow runner needs.
+    monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 60.0)
+    monkeypatch.setattr(readiness_module, "load_audit_records_after", load)
     runtime = compose_runtime_application(settings)
 
     assert isinstance(runtime, RuntimeApplication)
@@ -1036,7 +1050,7 @@ def test_enforcing_runtime_registers_authority_without_staging_or_activating_it(
             assert response.status_code == 401
 
     assert (readiness.status_code, readiness.json()["status"]) == (200, "ready")
-    assert observed_budgets and set(observed_budgets) == {4096}
+    assert pages[:2] == [64, 64] and max(pages) == 64 and sum(pages) >= 150
     registration = admission.grant.registration
     assert stored[:2] == (
         (

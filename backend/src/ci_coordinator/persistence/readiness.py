@@ -43,6 +43,8 @@ from ci_coordinator.persistence.schema_capabilities import audit_ledger_requirem
 
 MAXIMUM_DATABASE_READINESS_WAITERS = 16
 READINESS_AUDIT_BATCH_SIZE = 4_096
+# One page is decoded without yielding and is lost if it outlasts its wave, so it stays short.
+ENFORCING_READINESS_AUDIT_BATCH_SIZE = 64
 READINESS_CATCH_UP_SECONDS = 1.0
 
 
