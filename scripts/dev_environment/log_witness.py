@@ -711,7 +711,8 @@ def _command(base: ProviderInvocation, arguments: Sequence[str]) -> str:
         raise ComposeError(
             "log witness provider operation failed "
             f"(provider=docker operation={operation} subcommand={subcommand} "
-            f"status={status} failureKind={failure} processError={process_error})"
+            f"status={status} failureKind={failure} processError={process_error})",
+            reason=Reason.PROVIDER_UNAVAILABLE,
         )
     return result.stdout
 

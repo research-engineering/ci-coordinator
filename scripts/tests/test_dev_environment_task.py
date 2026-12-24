@@ -21,7 +21,7 @@ from typing import cast
 import pytest
 from scripts.bounded_process import CommandResult, InteractiveResult, current_process_scope, spawn
 from scripts.dev_environment import bootstrap_witness, task
-from scripts.dev_environment.diagnostics import Diagnostic, Reason
+from scripts.dev_environment.diagnostics import Diagnostic, FailedCommand, Reason
 from scripts.dev_environment.environment import (
     EnvironmentError,
     admit_dependencies,
@@ -579,6 +579,19 @@ def test_cancel_stage_works_without_venv_and_reports_no_operation(
     assert json.loads(stderr)["diagnostic"]["reason"] == "dependencies_missing"
 
 
+def test_a_frontend_command_names_the_frontend_installer(tmp_path: Path) -> None:
+    identity = dependency_identity_fixture(tmp_path)
+
+    status, stdout, stderr = invoke(identity, ["dev:demo"])
+
+    assert status == 2 and stdout == ""
+    diagnostic = json.loads(stderr)["diagnostic"]
+    assert (diagnostic["reason"], diagnostic["remedy"]) == (
+        "dependencies_missing",
+        "prepare_frontend",
+    )
+
+
 def test_cancel_stage_releases_all_its_locks_before_environment_admission(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -623,6 +636,47 @@ def test_cancel_stage_releases_all_its_locks_before_environment_admission(
     payload = json.loads(stdout)
     assert payload["state"] == "down" and payload["operationPerformed"] is True
     assert payload["watchCancellation"]["nonce"] == "a" * 32
+
+
+@pytest.mark.parametrize(
+    "result,expected",
+    [
+        (
+            CommandResult(
+                2,
+                "",
+                json.dumps(
+                    Diagnostic(
+                        Reason.PROVIDER_COMMAND_FAILED,
+                        "down",
+                        failed_command=FailedCommand("Docker Compose down", 17),
+                    ).envelope()
+                ),
+            ),
+            ("provider_command_failed", {"name": "Docker Compose down", "exitStatus": 17}),
+        ),
+        (CommandResult(1, "", "interpreter traceback"), ("provider_command_failed", None)),
+        (CommandResult(None, "", "", "missing", "spawn"), ("unsupported_tool", None)),
+        (CommandResult(None, "", "", "late", "timeout"), ("provider_timeout", None)),
+    ],
+    ids=["failed-step", "no-diagnostic", "missing-tool", "timeout"],
+)
+def test_failure_after_cancellation_keeps_the_reason_of_the_failed_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    result: CommandResult,
+    expected: tuple[str, object],
+) -> None:
+    identity = dependency_identity_fixture(tmp_path)
+    monkeypatch.setattr(task, "admit_dependencies", lambda _identity, _scope: None)
+    monkeypatch.setattr(task, "spawn", lambda *_args, **_kwargs: result)
+
+    status, stdout, stderr = invoke(identity, ["dev:down", "--stop-watch"])
+
+    assert status == 2 and "operationPerformed" not in json.loads(stdout)
+    diagnostic = json.loads(stderr)["diagnostic"]
+    assert (diagnostic["reason"], diagnostic.get("failedCommand")) == expected
+    assert "traceback" not in stderr
 
 
 def test_an_installer_does_not_make_cancel_wait_for_the_environment_lease(tmp_path: Path) -> None:
@@ -831,20 +885,22 @@ def test_doctor_without_a_venv_does_not_create_dependency_state(
 
 
 @pytest.mark.parametrize(
-    "result",
+    "result,reason",
     [
-        InteractiveResult(0, True, "residual-descendant"),
-        InteractiveResult(0, True, "timeout"),
-        InteractiveResult(0, True, "signal"),
-        InteractiveResult(0, True, escalated=True),
-        InteractiveResult(0, True, started=False),
-        InteractiveResult(0, False),
+        (InteractiveResult(0, True, "residual-descendant"), "provider_command_failed"),
+        (InteractiveResult(0, True, "timeout"), "provider_timeout"),
+        (InteractiveResult(0, True, "signal"), "provider_command_failed"),
+        (InteractiveResult(0, True, escalated=True), "provider_command_failed"),
+        (InteractiveResult(0, True, started=False), "provider_command_failed"),
+        (InteractiveResult(0, False), "provider_command_failed"),
+        (InteractiveResult(None, True, "spawn", started=False), "unsupported_tool"),
     ],
 )
 def test_zero_exit_cannot_hide_a_failed_or_forced_process_lifecycle(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     result: InteractiveResult,
+    reason: str,
 ) -> None:
     identity = prepared_quality_identity(tmp_path, monkeypatch)
     # noinspection PyUnresolvedReferences
@@ -853,7 +909,6 @@ def test_zero_exit_cannot_hide_a_failed_or_forced_process_lifecycle(
     monkeypatch.setattr(task, "run_interactive", lambda *_args, **_kwargs: result)
     status, stdout, stderr = invoke(identity, ["check"])
     assert status == 2 and stdout == ""
-    reason = "provider_timeout" if result.failure_kind == "timeout" else "provider_unavailable"
     assert json.loads(stderr)["diagnostic"]["reason"] == reason
 
 
@@ -891,6 +946,181 @@ print(json.dumps({'status':status, 'result':json.loads(out.getvalue()), 'imports
     value = json.loads(result.stdout)
     assert value["status"] == 2 and value["imports"] == []
     assert value["result"]["operationPerformed"] is False
+
+
+_OPENER = """#!{python}
+import os, sys, time
+from pathlib import Path
+detached, foreground, marker = {detached!r}, {foreground!r}, Path({marker!r})
+if os.fork() == 0:
+    if detached:
+        os.setsid()
+    time.sleep(1)
+    marker.write_text(sys.argv[1])
+    os._exit(0)
+if foreground:
+    time.sleep(2)
+"""
+
+_OPEN_CHILD = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from scripts.dev_environment import opening
+opening._OPENER_FAILURE_WINDOW_SECONDS = 0.5
+raise SystemExit(0 if opening.open_loopback_ui('http://127.0.0.1:41002') else 3)
+"""
+
+
+@pytest.mark.parametrize(
+    "detached,foreground",
+    [(False, False), (False, True), (True, False)],
+    ids=["opener-leaves-its-browser", "opener-waits-for-its-browser", "browser-detaches-itself"],
+)
+def test_open_task_leaves_the_users_browser_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detached: bool, foreground: bool
+) -> None:
+    identity = dependency_identity_fixture(tmp_path)
+    marker = tmp_path / "browser"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("open", "xdg-open"):
+        tool = tools / name
+        tool.write_text(
+            _OPENER.format(
+                python=sys.executable,
+                detached=detached,
+                foreground=foreground,
+                marker=str(marker),
+            )
+        )
+        tool.chmod(0o700)
+    monkeypatch.setattr(task, "admit_dependencies", lambda *_args: None)
+    monkeypatch.setattr(
+        task,
+        "_command",
+        lambda *_args: (sys.executable, ("-c", _OPEN_CHILD, str(_SOURCE_ROOT))),
+    )
+    stderr = io.StringIO()
+
+    status = task.run(
+        ["dev:open"],
+        repo_root=identity.repo_root,
+        stdout=io.StringIO(),
+        stderr=stderr,
+        state_home=identity.state_home,
+        environment={"DISPLAY": ":0", "PATH": str(tools)},
+    )
+
+    assert (status, stderr.getvalue()) == (0, "")
+    deadline = time.monotonic() + 10
+    while not (marker.exists() and marker.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert marker.read_text() == "http://127.0.0.1:41002"
+
+
+_TERMINAL_TASK = """
+import os, sys
+from pathlib import Path
+source, root, state, tools, terminal, *arguments = sys.argv[1:]
+os.login_tty(int(terminal))
+sys.path.insert(0, source)
+from scripts.dev_environment import task
+task.admit_dependencies = lambda *_: None
+raise SystemExit(task.run(["browser:install", *arguments], repo_root=Path(root),
+    state_home=Path(state), stdout=sys.stdout, stderr=sys.stderr, environment={"PATH": tools}))
+"""
+
+_BROWSER_PROVIDER = """#!{python}
+import json, os, sys
+with open({log!r}, "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+if "install-deps" in sys.argv or "--with-deps" in sys.argv:
+    terminal = os.open("/dev/tty", os.O_RDWR)
+    os.write(terminal, b"password: ")
+    raise SystemExit(0 if os.read(terminal, 64) == b"secret\\n" else 9)
+"""
+
+
+@pytest.mark.parametrize(
+    "answer,expected", [(b"secret\n", 0), (b"wrong\n", 9), (None, 128 + signal.SIGTERM)]
+)
+def test_browser_system_packages_can_ask_for_a_password_on_the_terminal(
+    tmp_path: Path, answer: bytes | None, expected: int
+) -> None:
+    identity = dependency_identity_fixture(tmp_path)
+    log = tmp_path / "provider.jsonl"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    provider = tools / "pnpm"
+    provider.write_text(_BROWSER_PROVIDER.format(python=sys.executable, log=str(log)))
+    provider.chmod(0o700)
+    controller, terminal = os.openpty()
+    process: subprocess.Popen[bytes] | None = None
+    try:
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _TERMINAL_TASK,
+                str(_SOURCE_ROOT),
+                str(identity.repo_root),
+                str(identity.state_home),
+                str(tools),
+                str(terminal),
+                "--dry-run",
+                "--force",
+            ],
+            pass_fds=(terminal,),
+        )
+        output = b""
+        deadline = time.monotonic() + 20
+        while b"password: " not in output and time.monotonic() < deadline:
+            if select.select([controller], [], [], 0.1)[0]:
+                output += os.read(controller, 4096)
+            assert process.poll() is None, output.decode()
+        with (
+            pytest.raises(EnvironmentError, match=Reason.PREPARATION_IN_PROGRESS),
+            dependency_lease(identity, exclusive=True),
+        ):
+            pytest.fail("the package installer did not retain environment ownership")
+        if answer is None:
+            process.terminate()
+        else:
+            os.write(controller, answer)
+        # An exiting session leader can wait until its terminal output is read.
+        while process.poll() is None and time.monotonic() < deadline:
+            if select.select([controller], [], [], 0.1)[0]:
+                os.read(controller, 4096)
+        assert process.poll() == expected
+    finally:
+        os.close(terminal)
+        os.close(controller)
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+    playwright = ["--filter", "@ci-coordinator/operator-ui", "exec", "playwright"]
+    # The package installer admits only browser names and --dry-run.
+    packages = [*playwright, "install-deps", "chromium", "--dry-run"]
+    browser = [*playwright, "install", "chromium", "--dry-run", "--force"]
+    assert [json.loads(line) for line in log.read_text().splitlines()] == (
+        [packages, browser] if expected == 0 else [packages]
+    )
+    with dependency_lease(identity, exclusive=True):
+        pass
+
+
+@pytest.mark.parametrize("task_name", ["browser:install", "browser:prepare"])
+def test_browser_task_without_its_provider_names_the_missing_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, task_name: str
+) -> None:
+    identity = dependency_identity_fixture(tmp_path)
+    monkeypatch.setattr(task, "admit_dependencies", lambda *_args: None)
+    monkeypatch.setenv("PATH", str(tmp_path / "missing"))
+
+    status, stdout, stderr = invoke(identity, [task_name])
+
+    assert (status, stdout) == (2, "")
+    assert json.loads(stderr)["diagnostic"]["reason"] == Reason.UNSUPPORTED_TOOL
 
 
 def test_mise_bootstrap_selects_backend_tools_without_an_implicit_installing_front_door() -> None:

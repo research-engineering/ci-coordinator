@@ -145,10 +145,14 @@ def ensure_instance_state(
                 identity,
                 outbound_proxy_url=normalized_proxy_url,
             )
-            return admit_instance_state(
+            environment = admit_instance_state(
                 identity,
                 outbound_proxy_url=normalized_proxy_url,
             )
+            rendered = _render_environment(environment)
+            if read_private_text(identity.environment_path) != rendered:
+                atomic_write_private_text(identity.environment_path, rendered)
+            return environment
     except PrivateFileError as error:
         raise InstanceStateError(str(error)) from error
 
@@ -583,7 +587,10 @@ def _private_key_pem(key: object) -> str:
 
 
 def _render_environment(environment: Mapping[str, str]) -> str:
-    return "".join(f"{key}={json.dumps(environment[key])}\n" for key in sorted(environment))
+    # Compose reads this file too, and its format has no \uXXXX escapes.
+    return "".join(
+        f"{key}={json.dumps(environment[key], ensure_ascii=False)}\n" for key in sorted(environment)
+    )
 
 
 def _read_environment(path: Path) -> dict[str, str]:

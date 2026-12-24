@@ -156,6 +156,7 @@ class _Termination:
     killed: bool = False
     revoked: bool = False
     term_sent: bool = False
+    group_gone: bool = False
 
     def bounds(self, now: float, grace: float, kill: float) -> tuple[float, float]:
         force = now + grace if self.force_at is None else self.force_at
@@ -311,7 +312,7 @@ def _stop_interactive(
     force_kill_at, hard_stop_at = termination.bounds(
         time.monotonic(), graceful_seconds, kill_seconds
     )
-    if first:
+    if first and not termination.group_gone:
         termination.term_sent = _signal_process_group(process.pid, signal.SIGTERM)
     cancellation_signal_sent = (
         failure == "cancelled" and running_before_stop and termination.term_sent
@@ -319,7 +320,7 @@ def _stop_interactive(
     forced = termination.killed
     while True:
         returncode = process.poll()
-        quiescent = returncode is not None and not _is_process_group_alive(process.pid)
+        quiescent = returncode is not None and not _owned_group_alive(process.pid, termination)
         now = time.monotonic()
         force_kill_at, hard_stop_at = termination.bounds(now, graceful_seconds, kill_seconds)
         if quiescent:
@@ -504,7 +505,7 @@ def spawn(
                                 now + _PROCESS_GROUP_QUIESCENCE_SECONDS,
                                 timeout_at,
                             )
-                        if not _is_process_group_alive(process.pid):
+                        if not _owned_group_alive(process.pid, termination):
                             # A descendant can retain a capture pipe while a bounded
                             # process-table observation temporarily misses it.
                             if not _has_registered_read_pipe(selector):
@@ -532,11 +533,19 @@ def spawn(
                                     termination=termination,
                                 )
 
-                    if residual_group_cleanup_started and not _is_process_group_alive(process.pid):
+                    if residual_group_cleanup_started and not _owned_group_alive(
+                        process.pid, termination
+                    ):
                         residual_group_checked = True
 
+                    # A reaped leader's group without members is gone for good, and its
+                    # number may name a stranger next: never observe or signal it again.
+                    if return_code is not None and not termination.group_gone:
+                        termination.group_gone = not _process_group_exists(process.pid)
+
                     if force_kill_at is not None and now >= force_kill_at:
-                        _signal_process_group(process.pid, signal.SIGKILL)
+                        if not termination.group_gone:
+                            _signal_process_group(process.pid, signal.SIGKILL)
                         termination.killed = True
                         force_kill_at = None
 
@@ -600,7 +609,9 @@ def spawn(
                         and not _has_registered_read_pipe(selector)
                         and (termination_reason is not None or residual_group_checked)
                     ):
-                        if force_kill_at is not None and _is_process_group_alive(process.pid):
+                        if force_kill_at is not None and _owned_group_alive(
+                            process.pid, termination
+                        ):
                             continue
                         break
 
@@ -635,7 +646,8 @@ def spawn(
                     exceptional_drain_attempted = True
                     return_code = drained.returncode
                 else:
-                    _signal_process_group(process.pid, signal.SIGKILL)
+                    if not termination.group_gone:
+                        _signal_process_group(process.pid, signal.SIGKILL)
                     return_code = _wait_after_kill(process)
             except BaseException as handler_error:
                 primary_error = handler_error
@@ -649,7 +661,7 @@ def spawn(
                 try:
                     try:
                         needs_drain = process.poll() is None or (
-                            scope is not None and _is_process_group_alive(process.pid)
+                            scope is not None and _owned_group_alive(process.pid, termination)
                         )
                         if needs_drain and not exceptional_drain_attempted:
                             if scope is not None or graceful_seconds > 1:
@@ -692,7 +704,7 @@ def spawn(
         failure_kind=failure_kind,
         signal=_signal_name(return_code),
         process_group_quiescent=(
-            process.poll() is not None and not _is_process_group_alive(process.pid)
+            process.poll() is not None and not _owned_group_alive(process.pid, termination)
         ),
     )
 
@@ -838,7 +850,7 @@ def _begin_termination(
 ) -> tuple[float, float]:
     first = termination.first_force_at is None
     bounds = termination.bounds(now, graceful_seconds, _FORCE_KILL_DELAY_SECONDS)
-    if first:
+    if first and not termination.group_gone:
         termination.term_sent = _signal_process_group(process_group_id, signal.SIGTERM)
     return bounds
 
@@ -873,11 +885,21 @@ def _signal_process_group(process_group_id: int, process_signal: signal.Signals)
         raise
 
 
-def _is_process_group_alive(process_group_id: int) -> bool:
+def _owned_group_alive(process_group_id: int, termination: _Termination) -> bool:
+    return not termination.group_gone and _is_process_group_alive(process_group_id)
+
+
+def _process_group_exists(process_group_id: int) -> bool:
     try:
         os.killpg(process_group_id, 0)
     except OSError as error:
         return error.errno != errno.ESRCH
+    return True
+
+
+def _is_process_group_alive(process_group_id: int) -> bool:
+    if not _process_group_exists(process_group_id):
+        return False
     if sys.platform != "linux":
         return True
     return _linux_process_group_has_executable_member(process_group_id)

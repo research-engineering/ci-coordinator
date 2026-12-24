@@ -39,6 +39,10 @@ services:
         export PGPASSWORD="$$(cat /run/secrets/postgres-superuser-password)"
         exec psql --no-psqlrc --dbname postgres \
           --file=/bootstrap/bootstrap_database.sql
+    # The image declares a data volume here. This client stores nothing, and an
+    # anonymous volume would outlive `down` without any owner.
+    tmpfs:
+      - /var/lib/postgresql
     volumes:
       - ./scripts/dev_environment/bootstrap_database.sql:/bootstrap/bootstrap_database.sql:ro
     secrets:
@@ -114,6 +118,7 @@ services:
       CI_COORDINATOR_BREAK_GLASS_BEARER_TOKEN_FILE: /run/ci-coordinator-secrets/break-glass-bearer-token
       CI_COORDINATOR_CONTROL_PLANE_SCOPE_ALLOWLIST: ${CI_COORDINATOR_CONTROL_PLANE_SCOPE_ALLOWLIST}
       CI_COORDINATOR_CONTROL_PLANE_INVENTORY_INSTALLATION_ALLOWLIST: ${CI_COORDINATOR_CONTROL_PLANE_INVENTORY_INSTALLATION_ALLOWLIST:-}
+      CI_COORDINATOR_CONTROL_PLANE_INVENTORY_MODE: ${CI_COORDINATOR_CONTROL_PLANE_INVENTORY_MODE:-restricted}
       CI_COORDINATOR_MAXIMUM_RETAINED_BODY_BYTES: ${CI_COORDINATOR_MAXIMUM_RETAINED_BODY_BYTES}
       CI_COORDINATOR_METRICS_BEARER_TOKEN_FILE: /run/ci-coordinator-secrets/metrics-bearer-token
       CI_COORDINATOR_OUTBOUND_PROXY_URL: ${CI_COORDINATOR_OUTBOUND_PROXY_URL:-}
@@ -148,6 +153,14 @@ services:
     healthcheck:
       test:
         - CMD
+        # Docker starts the probe as the container user, outside the entrypoint.
+        # Repeat the entrypoint's privilege drop before application code runs.
+        - setpriv
+        - --reuid=65532
+        - --regid=65532
+        - --clear-groups
+        - --bounding-set=-all
+        - --no-new-privs
         - python
         - -m
         - ci_coordinator.runtime.healthcheck

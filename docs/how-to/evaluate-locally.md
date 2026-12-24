@@ -64,8 +64,9 @@ Fresh generated development state selects App-wide inventory but does not
 create an external Keycloak identity or a real App credential. Authentication
 still stops catalog reads before provider I/O. Existing state retains its
 previous explicit or default inventory policy. End-to-end authenticated UI use
-requires [Keycloak and GitHub App onboarding](configure-provider-identity.md); `dev:up`
-does not silently create or impersonate those external authorities.
+requires [Keycloak and GitHub App onboarding](configure-provider-identity.md) in a
+[container deployment](deploy-container.md); `dev:up` accepts no identity settings
+and does not silently create or impersonate those external authorities.
 See [installation discovery](discover-installed-organizations.md) for explicit
 connected configuration.
 
@@ -187,10 +188,11 @@ CI=true PROOFKIT_BASE_REF="$BASE_SHA" PROOFKIT_HEAD_REF="$HEAD_SHA" \
 ```
 
 `browser:install` explicitly provisions the admitted Chromium provider before
-the branch-head browser witness. The full plan requires Docker and external
-registries. `dependency_audit` is a separate network-dependent advisory
-witness and must be reported unavailable, not silently omitted, when its
-provider cannot be reached.
+the branch-head browser witness. On Linux it first installs Chromium's system
+packages, so `sudo` may ask for a password in the same terminal. The full plan
+requires Docker and external registries. `dependency_audit` is a separate
+network-dependent advisory witness and must be reported unavailable, not
+silently omitted, when its provider cannot be reached.
 
 Set `BASE_SHA` to the exact reviewed-base commit and `HEAD_SHA` to the exact
 current commit. `CI=true` is an explicit acknowledgement that this gate may

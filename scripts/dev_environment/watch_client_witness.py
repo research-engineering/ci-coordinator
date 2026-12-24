@@ -172,7 +172,16 @@ def verify_debug_provider_abandonment(
     """
     from scripts.dev_environment.watch_batch_witness import verify_isolated_abandonment
 
-    return verify_isolated_abandonment(identity, project.watch_invocation(), debug_provider=True)
+    return verify_isolated_abandonment(identity, project.watch_invocation(), provider="debug")
+
+
+def verify_up_provider_abandonment(
+    identity: InstanceIdentity, project: IsolatedWatchClientProject
+) -> dict[str, object]:
+    """Qualify the ordinary startup provider in the same way, in its own fixture."""
+    from scripts.dev_environment.watch_batch_witness import verify_isolated_abandonment
+
+    return verify_isolated_abandonment(identity, project.watch_invocation(), provider="up")
 
 
 def verify_watch_client(identity: InstanceIdentity, project: WatchClientProject) -> None:

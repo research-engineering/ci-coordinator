@@ -5,7 +5,8 @@ import os
 import shutil
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Never, cast
@@ -21,10 +22,15 @@ from scripts.dev_environment.diagnostics import (
     Diagnostic,
     OutputFormat,
     Reason,
+    Remedy,
     write_diagnostic,
     write_json,
 )
-from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
+from scripts.dev_environment.identity import (
+    InstanceIdentity,
+    StateHomeError,
+    derive_instance_identity,
+)
 from scripts.dev_environment.lifecycle import (
     InstanceMutationLease,
     OperationBlocked,
@@ -40,6 +46,7 @@ from scripts.dev_environment.observation import (
     unavailable_observation,
 )
 from scripts.dev_environment.opening import open_loopback_ui
+from scripts.dev_environment.private_files import PrivateFileError, PrivateLockBusy
 from scripts.dev_environment.secrets import (
     ForeignInstanceStateError,
     InstanceStateError,
@@ -50,6 +57,7 @@ from scripts.dev_environment.smoke import SmokeError, verify_local_stack
 from scripts.dev_environment.watch_session import (
     WatchClientContract,
     cancel_watch,
+    inspect_watch,
     owned_watch_session,
 )
 
@@ -83,6 +91,7 @@ def run(
 ) -> int:
     operation = "command"
     output_format: OutputFormat = "human" if "human" in argv else "json"
+    identity: InstanceIdentity | None = None
     try:
         options = _parser().parse_args(argv)
         operation = options.operation
@@ -94,7 +103,7 @@ def run(
         proxy = (
             None if environment is None else environment.get("CI_COORDINATOR_OUTBOUND_PROXY_URL")
         )
-        with sigterm_guard():
+        with sigterm_guard(), _provider_outage_named(identity):
             if options.stop_watch:
                 cancellation = cancel_watch(identity)
                 if cancellation.state != "quiescent":
@@ -123,13 +132,50 @@ def run(
                         operation_lease=operation_lease,
                     )
                 else:
-                    _mutate(operation, identity, proxy, stdout, output_format)
+                    _mutate(
+                        operation,
+                        identity,
+                        proxy,
+                        stdout,
+                        output_format,
+                        operation_lease=operation_lease,
+                    )
         return 0
     except (KeyboardInterrupt, TerminationRequest):
         return 130
     except (ComposeError, InstanceStateError, OSError, SmokeError, ValueError) as error:
-        write_diagnostic(stderr, Diagnostic(_reason(error), operation), output_format)
+        failed_command = error.failed_command if isinstance(error, ComposeError) else None
+        reason = _reason(error)
+        remedy = None
+        if isinstance(error, StateHomeError):
+            remedy = Remedy.CHOOSE_STATE_HOME
+        elif (
+            reason == Reason.OPERATION_BUSY
+            and identity is not None
+            and inspect_watch(identity).phase == "absent"
+        ):
+            remedy = Remedy.WAIT_FOR_OPERATION
+        write_diagnostic(
+            stderr,
+            Diagnostic(reason, operation, failed_command=failed_command, remedy=remedy),
+            output_format,
+        )
         return 2
+
+
+@contextmanager
+def _provider_outage_named(identity: InstanceIdentity) -> Iterator[None]:
+    """Report a stopped daemon instead of the command that it made fail."""
+    try:
+        yield
+    except ComposeError as error:
+        if error.failed_command is not None:
+            project = ComposeProject(
+                identity, {"CI_COORDINATOR_DEV_ROOT_DIGEST": identity.root_digest}
+            )
+            with project.observation_budget(10):
+                project.assert_provider_responds()
+        raise
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -176,7 +222,11 @@ def _admit_options(options: argparse.Namespace) -> None:
 
 
 def _project(
-    identity: InstanceIdentity, proxy: str | None, *, create: bool = False
+    identity: InstanceIdentity,
+    proxy: str | None,
+    *,
+    create: bool = False,
+    operation_lease: InstanceMutationLease | None = None,
 ) -> ComposeProject:
     if (
         not create
@@ -185,7 +235,9 @@ def _project(
     ):
         raise ComposeError("instance is missing", reason=Reason.MISSING_STATE)
     loader = ensure_instance_state if create else admit_instance_state
-    return ComposeProject(identity, loader(identity, outbound_proxy_url=proxy))
+    return ComposeProject(
+        identity, loader(identity, outbound_proxy_url=proxy), operation_lease=operation_lease
+    )
 
 
 def _observe_command(
@@ -201,7 +253,7 @@ def _observe_command(
     except ComposeError as error:
         if options.operation != "status" or error.reason != Reason.MISSING_STATE:
             raise
-        observation = unavailable_observation(identity, error.reason)
+        observation = unavailable_observation(identity, error)
     else:
         if options.operation == "logs":
             stream_logs(
@@ -230,7 +282,12 @@ def _observe_command(
     if observation.reason is not None:
         write_diagnostic(
             stderr,
-            Diagnostic(observation.reason, "status", "observation"),
+            Diagnostic(
+                observation.reason,
+                "status",
+                "observation",
+                failed_command=observation.failed_command,
+            ),
             output_format,
         )
         return 2
@@ -243,8 +300,15 @@ def _mutate(
     proxy: str | None,
     stdout: object,
     output_format: OutputFormat,
+    *,
+    operation_lease: InstanceMutationLease,
 ) -> None:
-    project = _project(identity, proxy, create=operation in {"prepare", "up"})
+    project = _project(
+        identity,
+        proxy,
+        create=operation in {"prepare", "up"},
+        operation_lease=operation_lease,
+    )
     if operation == "prepare":
         project.validate()
         payload: dict[str, object] = {
@@ -280,8 +344,8 @@ def _watch(
     stdout: object,
     output_format: OutputFormat,
 ) -> int:
-    with instance_operation_lock(identity):
-        _project(identity, proxy, create=True).up()
+    with instance_operation_lock(identity) as operation_lease:
+        _project(identity, proxy, create=True, operation_lease=operation_lease).up()
     with owned_watch_session(identity) as session:
         project = _project(identity, proxy)
         project.validate()
@@ -349,17 +413,15 @@ def _debug(
 def _reason(error: Exception) -> Reason:
     if isinstance(error, ComposeError):
         return error.reason
-    if isinstance(error, OperationBusy):
+    if isinstance(error, (OperationBusy, PrivateLockBusy)):
         return Reason.OPERATION_BUSY
     if isinstance(error, OperationBlocked):
         return Reason.WATCH_BLOCKED
     if isinstance(error, ForeignInstanceStateError):
         return Reason.FOREIGN_STATE
-    if isinstance(error, InstanceStateError):
-        return Reason.INVALID_STATE
     if isinstance(error, SmokeError):
         return Reason.SERVICE_UNAVAILABLE
-    if isinstance(error, OSError):
+    if isinstance(error, (InstanceStateError, PrivateFileError, OSError)):
         return Reason.INVALID_STATE
     return Reason.INVALID_ARGUMENT
 

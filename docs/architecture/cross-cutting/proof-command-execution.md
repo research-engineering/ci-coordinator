@@ -88,7 +88,11 @@ terminal evidence while a capture pipe remains open: the executor re-observes
 liveness until both observations agree, or until the existing timeout or
 termination schedule resolves the command. This prevents a transiently
 incomplete process-table observation from admitting a descendant that still
-owns a captured descriptor. The narrower policy does not prove a product
+owns a captured descriptor. Absence reported by the kernel is terminal instead:
+once the direct child is reaped and its group has no member, the operating system
+may assign the group number to an unrelated group. The executor then neither
+observes nor signals that number again and waits only for the captured pipes. The
+narrower policy does not prove a product
 postcondition, so its caller must independently validate every required effect
 after cleanup.
 
@@ -110,6 +114,8 @@ terminationStarted(c, s) => forceKillAt(c) = s + 1s
 terminationStarted(c, s) => hardStopAt(c) = s + 2s
 count(terminationStarted(c)) <= 1
 resultResolved(c) and directChildReaped(c) => no final signal(processGroupId(c))
+directChildReaped(c) and kernelReportsNoSuchGroup(processGroupId(c))
+  => no later signal(processGroupId(c))
 directChildExitedAt(c, t)
   and executableDescendantsRemainAt(c, min(t + 250ms, timeoutAt(c)))
   and residualPolicy(c) = reject

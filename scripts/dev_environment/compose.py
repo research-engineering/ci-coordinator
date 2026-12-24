@@ -5,17 +5,18 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import takewhile
 from pathlib import Path
 from typing import Final, Protocol
 
 from scripts.bounded_process import spawn
-from scripts.dev_environment.diagnostics import Reason
+from scripts.dev_environment.diagnostics import FailedCommand, Reason
 from scripts.dev_environment.identity import InstanceIdentity
+from scripts.dev_environment.lifecycle import InstanceMutationLease
 
 _ROOT_DIGEST_LABEL: Final = "io.ci-coordinator.root-digest"
 _MAX_CAPTURE_BYTES: Final = 1_048_576
@@ -53,10 +54,11 @@ _PROVIDER_ENVIRONMENT_KEYS: Final = frozenset(
     }
 )
 _OBSERVATION_TIMEOUT_SECONDS: Final = 30.0
+_BUILD_TIMEOUT_SECONDS: Final = 300.0
 _START_TIMEOUT_SECONDS: Final = 300.0
 _STOP_TIMEOUT_SECONDS: Final = 120.0
 _COMPOSE_OPERATIONS: Final = frozenset(
-    {"config", "down", "logs", "port", "ps", "stop", "up", "version", "watch"}
+    {"build", "config", "down", "port", "ps", "stop", "up", "version"}
 )
 _DOCKER_OPERATIONS: Final = frozenset({"exec", "inspect", "network", "ps", "volume"})
 _FILE_PRESENCE_COMMAND: Final = (
@@ -69,17 +71,38 @@ _FILE_PRESENCE_COMMAND: Final = (
 class ComposeError(RuntimeError):
     """A stable failure that never embeds provider output or secrets."""
 
-    def __init__(self, message: str, *, reason: Reason = Reason.PROVIDER_UNAVAILABLE) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: Reason = Reason.INVALID_PROVIDER_RESPONSE,
+        failed_command: FailedCommand | None = None,
+    ) -> None:
         super().__init__(message)
         self.reason = reason
+        self.failed_command = failed_command
 
 
 class ServiceAbsent(ComposeError):
     """A successful identity query found no running container, not a missing file."""
 
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason=Reason.SERVICE_UNAVAILABLE)
+
 
 class ProviderCommandFailed(ComposeError):
-    """A failed command has no admitted observation; bounded waits may retry it."""
+    """A failed command has no admitted observation; bounded waits may retry it.
+
+    A stopped daemon fails the same commands, so an owner that reports the reason
+    asks `assert_provider_responds` first.
+    """
+
+    def __init__(self, command: str, status: int) -> None:
+        super().__init__(
+            f"{command} failed with status {status}",
+            reason=Reason.PROVIDER_COMMAND_FAILED,
+            failed_command=FailedCommand(command, status),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,9 +117,8 @@ class CommandRunner(Protocol):
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
-        timeout_seconds: float | None,
+        timeout_seconds: float,
     ) -> CommandResult: ...
 
 
@@ -137,15 +159,19 @@ class ComposeProject:
         *,
         runner: CommandRunner | None = None,
         provider_environment: Mapping[str, str] | None = None,
+        operation_lease: InstanceMutationLease | None = None,
     ) -> None:
         self._identity = identity
         self._environment = environment
-        self._runner = _run if runner is None else runner
+        self._runner = runner
+        self._lease = operation_lease
         self._deadline: float | None = None
         source_environment = os.environ if provider_environment is None else provider_environment
         self._provider_environment = _project_provider_environment(source_environment)
         if environment.get("CI_COORDINATOR_DEV_ROOT_DIGEST") != identity.root_digest:
             raise ComposeError("development environment identity mismatch")
+        if operation_lease is not None and operation_lease.root_digest != identity.root_digest:
+            raise ComposeError("operation lease identity mismatch", reason=Reason.FOREIGN_STATE)
 
     def validate(self) -> None:
         self._assert_supported_compose()
@@ -155,7 +181,16 @@ class ComposeProject:
     def provider_preflight(self) -> None:
         with self.observation_budget(10):
             self._assert_supported_compose()
+            self.assert_provider_responds()
+
+    def assert_provider_responds(self) -> None:
+        """A stopped daemon and a vanished resource fail the same command; ask separately."""
+        try:
             self._checked(("docker", "version", "--format", "{{.Server.Version}}"))
+        except ProviderCommandFailed as error:
+            raise ComposeError(
+                "Docker daemon is unavailable", reason=Reason.PROVIDER_UNAVAILABLE
+            ) from error
 
     def assert_unallocated(self) -> None:
         if self._owned_resource_labels():
@@ -167,6 +202,11 @@ class ComposeProject:
 
     def up(self) -> LocalEndpoints:
         self.validate()
+        # A failed image build must leave the running backend in service.
+        self._checked(
+            (*self._compose_prefix(), "build"),
+            timeout_seconds=_BUILD_TIMEOUT_SECONDS,
+        )
         # Reapplying the database ACL requires the runtime principal to be
         # drained. Stop its client without replacing PostgreSQL or its volume.
         self._checked(
@@ -178,7 +218,6 @@ class ComposeProject:
                 *self._compose_prefix(),
                 "up",
                 "--detach",
-                "--build",
                 "--wait",
                 "--wait-timeout",
                 "240",
@@ -200,11 +239,6 @@ class ComposeProject:
             (*self._compose_prefix(), "down", "--volumes", "--remove-orphans"),
             timeout_seconds=_STOP_TIMEOUT_SECONDS,
         )
-
-    def status(self) -> tuple[ServiceStatus, ...]:
-        self._assert_owned_resources()
-        result = self._checked((*self._compose_prefix(), "ps", "--format", "json"))
-        return _parse_service_status(result.stdout)
 
     def diagnostic_status(self) -> tuple[ServiceStatus, ...]:
         """Return bounded status for running and stopped project services."""
@@ -331,20 +365,6 @@ class ComposeProject:
             postgres=f"postgresql://127.0.0.1:{self._published_port('postgres', 5432)}",
         )
 
-    def logs(self) -> None:
-        self._assert_owned_resources()
-        self._stream(
-            (*self._compose_prefix(), "logs", "--follow", "--tail", "200"),
-            failure="Compose log streaming failed",
-        )
-
-    def watch(self) -> None:
-        self._assert_owned_resources()
-        self._stream(
-            (*self._compose_prefix(), "watch", "--no-up"),
-            failure="Compose source watch failed",
-        )
-
     @property
     def repo_root(self) -> Path:
         return self._identity.repo_root
@@ -399,21 +419,20 @@ class ComposeProject:
         protected_path: str | None,
     ) -> None:
         container_id = self._service_container_id(service)
-        status = self._checked(("docker", "exec", container_id, "cat", "/proc/1/status")).stdout
-        fields = {
-            key: value.strip()
-            for line in status.splitlines()
-            for key, separator, value in (line.partition(":"),)
-            if separator
-        }
-        expected_identity = "\t".join([str(expected_uid)] * 4)
-        if (
-            fields.get("Uid") != expected_identity
-            or fields.get("Gid") != expected_identity
-            or fields.get("CapEff") != "0000000000000000"
-            or fields.get("NoNewPrivs") != "1"
+        # The provider starts the healthcheck beside PID 1, so the entrypoint's
+        # privilege drop proves nothing about it. Observe the same launcher.
+        healthcheck = self._checked(
+            ("docker", "inspect", "--format", "{{json .Config.Healthcheck.Test}}", container_id)
+        ).stdout
+        for subject, launcher, status_path in (
+            ("runtime", (), "/proc/1/status"),
+            ("healthcheck", _healthcheck_launcher(healthcheck), "/proc/self/status"),
         ):
-            raise ComposeError(f"{service} runtime privilege boundary is invalid")
+            status = self._checked(
+                ("docker", "exec", container_id, *launcher, "cat", status_path)
+            ).stdout
+            if not _is_unprivileged(status, expected_uid):
+                raise ComposeError(f"{service} {subject} privilege boundary is invalid")
         if protected_path is None:
             return
         metadata = self._checked(
@@ -429,22 +448,13 @@ class ComposeProject:
         if metadata != f"{expected_uid}:{expected_uid}:400:regular file":
             raise ComposeError(f"{service} runtime secret boundary is invalid")
 
-    def _stream(self, argv: Sequence[str], *, failure: str) -> None:
-        try:
-            result = self._runner(
-                argv,
-                cwd=self._identity.repo_root,
-                capture=False,
-                env=self._provider_environment,
-                timeout_seconds=None,
-            )
-        except KeyboardInterrupt:
-            return
-        if result.status != 0:
-            raise ComposeError(failure)
-
     def _published_port(self, service: str, container_port: int) -> int:
-        result = self._checked((*self._compose_prefix(), "port", service, str(container_port)))
+        try:
+            result = self._checked((*self._compose_prefix(), "port", service, str(container_port)))
+        except ProviderCommandFailed:
+            # Compose fails this query for a stopped service; name that cause.
+            self._service_container_id(service)
+            raise
         match = _PORT_OUTPUT.fullmatch(result.stdout.strip())
         if match is None:
             raise ComposeError(f"Compose did not report the {service} endpoint")
@@ -547,54 +557,60 @@ class ComposeProject:
             if remaining <= 0:
                 raise ComposeError("observation deadline exceeded", reason=Reason.PROVIDER_TIMEOUT)
             timeout_seconds = min(timeout_seconds, remaining)
-        result = self._runner(
+        result = self._run_provider(argv, timeout_seconds=timeout_seconds)
+        if result.status != 0:
+            raise ProviderCommandFailed(_provider_operation(argv), result.status)
+        return result
+
+    def _run_provider(self, argv: Sequence[str], *, timeout_seconds: float) -> CommandResult:
+        # A provider child outlives an abruptly killed controller. It holds the
+        # operation lock itself, so no other mutation starts while it still runs.
+        inherited_fds = () if self._lease is None else self._lease.inherited_fds
+        if self._runner is not None:
+            return self._runner(
+                argv,
+                cwd=self._identity.repo_root,
+                env=self._provider_environment,
+                timeout_seconds=timeout_seconds,
+            )
+        return _run(
             argv,
             cwd=self._identity.repo_root,
             env=self._provider_environment,
             timeout_seconds=timeout_seconds,
+            inherited_fds=inherited_fds,
         )
-        if result.status != 0:
-            operation = _provider_operation(argv)
-            raise ProviderCommandFailed(f"{operation} failed with status {result.status}")
-        return result
 
 
 def _run(
     argv: Sequence[str],
     *,
     cwd: Path,
-    capture: bool = True,
     env: Mapping[str, str],
-    timeout_seconds: float | None,
+    timeout_seconds: float,
+    inherited_fds: Sequence[int] = (),
 ) -> CommandResult:
-    if capture:
-        if timeout_seconds is None:
-            raise ComposeError("captured development command requires a timeout")
-        result = spawn(
-            argv[0],
-            argv[1:],
-            cwd=cwd,
-            env=env,
-            max_buffer=_MAX_CAPTURE_BYTES,
-            timeout_seconds=timeout_seconds,
+    result = spawn(
+        argv[0],
+        argv[1:],
+        cwd=cwd,
+        env=env,
+        max_buffer=_MAX_CAPTURE_BYTES,
+        timeout_seconds=timeout_seconds,
+        inherited_fds=inherited_fds,
+    )
+    if result.error is not None:
+        message = "Docker Compose is unavailable, unbounded, or timed out"
+        if result.timed_out:
+            raise ComposeError(message, reason=Reason.PROVIDER_TIMEOUT)
+        if result.failure_kind == "spawn":
+            raise ComposeError(message, reason=Reason.PROVIDER_UNAVAILABLE)
+        raise ComposeError(
+            message,
+            reason=Reason.PROVIDER_COMMAND_FAILED,
+            failed_command=FailedCommand(_provider_operation(argv)),
         )
-        if result.error is not None:
-            reason = Reason.PROVIDER_TIMEOUT if result.timed_out else Reason.PROVIDER_UNAVAILABLE
-            raise ComposeError(
-                "Docker Compose is unavailable, unbounded, or timed out", reason=reason
-            )
-        return CommandResult(-1 if result.status is None else result.status, result.stdout)
-    try:
-        completed = subprocess.run(  # noqa: S603 - admitted Compose provider argv
-            list(argv),
-            cwd=cwd,
-            check=False,
-            env=dict(env),
-            timeout=timeout_seconds,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise ComposeError("Docker Compose is unavailable or timed out") from error
-    return CommandResult(completed.returncode)
+    return CommandResult(-1 if result.status is None else result.status, result.stdout)
 
 
 def _project_provider_environment(source: Mapping[str, str]) -> dict[str, str]:
@@ -608,6 +624,42 @@ def _provider_operation(argv: Sequence[str]) -> str:
     if argv and argv[0] == "docker" and len(argv) > 1 and argv[1] in _DOCKER_OPERATIONS:
         return f"Docker {argv[1]}"
     return "Development provider command"
+
+
+def _is_unprivileged(status: str, expected_uid: int) -> bool:
+    fields = {
+        key: value.strip()
+        for line in status.splitlines()
+        for key, separator, value in (line.partition(":"),)
+        if separator
+    }
+    expected_identity = "\t".join([str(expected_uid)] * 4)
+    return (
+        fields.get("Uid") == expected_identity
+        and fields.get("Gid") == expected_identity
+        and fields.get("CapEff") == "0000000000000000"
+        and fields.get("NoNewPrivs") == "1"
+    )
+
+
+def _healthcheck_launcher(raw: str) -> tuple[str, ...]:
+    try:
+        test: object = json.loads(raw)
+    except json.JSONDecodeError:
+        test = None
+    if (
+        not isinstance(test, list)
+        or len(test) < 2
+        or test[0] != "CMD"
+        or not all(isinstance(argument, str) for argument in test)
+    ):
+        raise ComposeError(
+            "container healthcheck is invalid", reason=Reason.INVALID_PROVIDER_RESPONSE
+        )
+    if test[1] != "setpriv":
+        return ()
+    options = takewhile(lambda argument: argument.startswith("--"), test[2:])
+    return ("setpriv", *options)
 
 
 def _parse_service_status(raw: str) -> tuple[ServiceStatus, ...]:

@@ -4,10 +4,13 @@ import os
 import shutil
 import subprocess
 import sys
+from typing import Final
 from urllib.parse import urlsplit
 
 from scripts.dev_environment.compose import ComposeError
 from scripts.dev_environment.diagnostics import Reason
+
+_OPENER_FAILURE_WINDOW_SECONDS: Final = 5
 
 
 def open_loopback_ui(url: str) -> bool:
@@ -35,13 +38,19 @@ def open_loopback_ui(url: str) -> bool:
     if opener is None:
         return False
     try:
-        result = subprocess.run(  # noqa: S603 - fixed opener and admitted loopback URL
+        # A desktop opener may keep the browser as its own child. In a separate
+        # session the browser outlives this supervised command.
+        process = subprocess.Popen(  # noqa: S603 - fixed opener and admitted loopback URL
             [opener, url],
-            check=False,
-            timeout=5,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            start_new_session=True,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return False
-    return result.returncode == 0
+    try:
+        return process.wait(timeout=_OPENER_FAILURE_WINDOW_SECONDS) == 0
+    except subprocess.TimeoutExpired:
+        # A foreground opener returns only when its browser exits.
+        return True

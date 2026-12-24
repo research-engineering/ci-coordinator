@@ -280,6 +280,22 @@ def test_runtime_services_copy_file_secrets_into_private_tmpfs() -> None:
         "exec python -m ci_coordinator.runtime"
     )
 
+    entrypoint = (REPO_ROOT / "docker/development/secret-entrypoint.sh").read_text()
+    privilege_drop = shlex.split(
+        entrypoint[entrypoint.index("exec setpriv") :]
+        .replace("\\\n", " ")
+        .replace("$runtime_uid", "65532")
+        .replace("$runtime_gid", "65532")
+    )
+    assert privilege_drop[0] == "exec" and privilege_drop[-1] == "$@"
+    assert services["backend"]["healthcheck"]["test"] == [
+        "CMD",
+        *privilege_drop[1:-1],
+        "python",
+        "-m",
+        "ci_coordinator.runtime.healthcheck",
+    ]
+
     frontend_healthcheck = services["frontend"]["healthcheck"]["test"]
     assert frontend_healthcheck[:2] == ["CMD", "node"]
     assert (
@@ -315,6 +331,31 @@ def test_database_provisioner_uses_native_file_input_without_password_arguments(
         assert f"NOT :'{role}_read_error'::boolean" in bootstrap
         assert f"length(:'{role}_password') > 0" in bootstrap
     assert bootstrap.index("RAISE EXCEPTION") < bootstrap.index("CREATE ROLE")
+
+
+def test_every_database_image_service_owns_the_declared_data_volume_path() -> None:
+    services = YAML(typ="safe").load(REPO_ROOT / "compose.yaml")["services"]
+    mounts = {
+        name: {
+            "volumes": [
+                volume.split(":", 1)[0]
+                for volume in service.get("volumes", [])
+                if volume.split(":")[1] == "/var/lib/postgresql"
+            ],
+            "tmpfs": [
+                path
+                for path in service.get("tmpfs", [])
+                if path.split(":")[0] == "/var/lib/postgresql"
+            ],
+        }
+        for name, service in services.items()
+        if service.get("image", "").startswith("postgres:")
+    }
+    # An unowned path makes Docker create an anonymous volume that reset cannot find.
+    assert mounts == {
+        "postgres": {"volumes": ["postgres-data"], "tmpfs": []},
+        "database-provision": {"volumes": [], "tmpfs": ["/var/lib/postgresql"]},
+    }
 
 
 def test_database_health_admission_uses_the_provisioner_transport() -> None:

@@ -128,8 +128,9 @@ terminal and wait for its successful completion, then apply the new model:
 mise run dev:up
 ```
 
-`dev:up` validates before changing resources, stops the backend to drain its
-database connections, then reapplies migrations and runtime access before
+`dev:up` validates the model and builds the images before changing resources, so a
+failed build leaves the running services in place. It then stops the backend to
+drain its database connections and reapplies migrations and runtime access before
 starting it again. PostgreSQL, existing volumes and credentials are preserved. Use
 `dev:down -- --stop-watch` from another terminal when the intended operation is
 shutdown of the whole stack. Ordinary shutdown preserves data. `dev:reset` is
@@ -138,6 +139,11 @@ only the current instance's resources and local credentials. Cancellation is a
 separate stage from shutdown: if the environment became stale, the watcher can
 stop while shutdown returns an explicit preparation remedy. Run preparation and
 retry ordinary shutdown. A newer watch session in that gap is not cancelled.
+
+Closing the terminal, or losing its SSH connection, stops a running `dev:*`
+command like Ctrl+C does. The watcher and the followed logs stop, the debugger
+restores the ordinary backend, and an unfinished `dev:up` is interrupted; run it
+again. Start a command with `nohup` when it must outlive the terminal.
 
 An ambiguous or forced watcher termination fences subsequent mutations. Diagnose
 that session with `dev:doctor`; do not delete lock files or use a global prune to

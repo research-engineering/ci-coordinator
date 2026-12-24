@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,21 @@ def test_instance_identity_rejects_relative_state_home(tmp_path: Path) -> None:
         derive_instance_identity(tmp_path, state_home=Path("relative"))
 
 
+@pytest.mark.parametrize(
+    "name", ["team$HOME", "line\nbreak", "next\x85line", "line\u2028separator"]
+)
+def test_instance_identity_rejects_a_state_home_that_compose_cannot_read(
+    tmp_path: Path, name: str
+) -> None:
+    root = tmp_path / "worktree"
+    root.mkdir()
+
+    with pytest.raises(ValueError, match="Compose cannot read"):
+        derive_instance_identity(root, state_home=tmp_path / name)
+
+    assert derive_instance_identity(root, state_home=tmp_path / "\u00e9tat (1) 'x'")
+
+
 def test_instance_identity_rejects_state_home_inside_worktree(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="outside every registered worktree"):
         derive_instance_identity(tmp_path, state_home=tmp_path / ".private-state")
@@ -49,6 +65,43 @@ def test_instance_identity_rejects_symlink_alias_into_worktree(tmp_path: Path) -
             derive_instance_identity(tmp_path, state_home=outside / "state")
     finally:
         outside.unlink()
+
+
+@pytest.mark.parametrize(
+    "name,spelling",
+    [
+        ("Repository", "REPOSITORY"),
+        (
+            unicodedata.normalize("NFC", "d\u00e9p\u00f4t"),
+            unicodedata.normalize("NFD", "d\u00e9p\u00f4t"),
+        ),
+    ],
+    ids=["letter-case", "unicode-form"],
+)
+def test_instance_identity_rejects_another_spelling_of_the_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, spelling: str
+) -> None:
+    root = tmp_path / name
+    root.mkdir()
+    alias = tmp_path / spelling
+    if not alias.exists():
+        # This file system keeps the names apart: stand in for one that does not,
+        # where resolution also keeps the given spelling.
+        alias.symlink_to(root, target_is_directory=True)
+        resolve = Path.resolve
+        monkeypatch.setattr(
+            Path,
+            "resolve",
+            lambda path, strict=False: (
+                path if path.is_relative_to(alias) else resolve(path, strict=strict)
+            ),
+        )
+
+    with pytest.raises(ValueError, match="outside every registered worktree"):
+        derive_instance_identity(root, state_home=alias / ".private" / "state")
+
+    assert list(root.iterdir()) == []
+    assert derive_instance_identity(root, state_home=tmp_path / "state").repo_root == root
 
 
 def test_unmounted_registered_root_is_still_excluded_from_state_home(

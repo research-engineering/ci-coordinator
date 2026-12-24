@@ -442,17 +442,29 @@ def test_spawn_does_not_inherit_environment_when_exact_env_is_supplied(
     assert result.status == 0
 
 
-def test_spawn_uses_devnull_when_stdin_is_not_declared(tmp_path: Path) -> None:
-    result = spawn(
-        sys.executable,
-        ("-c", "import sys; print(sys.stdin.read())"),
-        cwd=tmp_path,
-        max_buffer=1024,
-        timeout_seconds=2,
+def test_spawn_uses_devnull_when_stdin_is_not_declared() -> None:
+    # The test runner has no input of its own, so the caller must own an open one.
+    caller = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from scripts.bounded_process import spawn\n"
+        "child = ('-c', 'import sys; print(repr(sys.stdin.read()))')\n"
+        "result = spawn(sys.executable, child, cwd=Path.cwd(), max_buffer=1024,"
+        " timeout_seconds=20)\n"
+        "print(result.status, result.stdout.strip(), repr(sys.stdin.read()))\n"
     )
 
-    assert result.stdout == "\n"
-    assert result.status == 0
+    completed = subprocess.run(
+        (sys.executable, "-c", caller),
+        cwd=Path(__file__).resolve().parents[2],
+        input="caller input",
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert completed.stdout == "0 '' 'caller input'\n"
 
 
 def test_spawn_does_not_raise_subprocess_timeout_expired(tmp_path: Path) -> None:
@@ -633,6 +645,57 @@ def test_spawn_does_not_unconditionally_signal_after_direct_child_reap(
 
     assert result.status == status
     assert observed_signals == []
+
+
+def test_spawn_never_signals_a_reused_process_group_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = tmp_path / "release"
+    holder = (
+        "import time; from pathlib import Path; "
+        f"release = Path({str(release)!r}); deadline = time.monotonic() + 20\n"
+        "while not release.exists() and time.monotonic() < deadline: time.sleep(0.01)"
+    )
+    # A detached descendant keeps the captured pipe after the owned group is gone.
+    parent = (
+        "import subprocess, sys; "
+        f"subprocess.Popen([sys.executable, '-c', {holder!r}], start_new_session=True)"
+    )
+    real_killpg = os.killpg
+    absent_since: list[float] = []
+    signals: list[int] = []
+
+    def killpg(group: int, number: int) -> None:
+        if absent_since and time.monotonic() - absent_since[0] >= 0.05:
+            # The operating system gave the number to an unrelated group.
+            if number:
+                signals.append(number)
+            return
+        try:
+            real_killpg(group, number)
+        except ProcessLookupError:
+            absent_since.append(time.monotonic())
+            raise
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    monkeypatch.setattr(
+        bounded_process, "_linux_process_group_has_executable_member", lambda _group: True
+    )
+    try:
+        result = spawn(
+            sys.executable,
+            ("-c", parent),
+            cwd=tmp_path,
+            max_buffer=1024,
+            timeout_seconds=1,
+        )
+    finally:
+        release.touch()
+
+    assert absent_since
+    assert signals == []
+    assert result.failure_kind == "timeout"
+    assert result.process_group_quiescent is True
 
 
 def test_spawn_preserves_the_first_terminal_failure_kind(

@@ -213,11 +213,20 @@ not claimed. WSL requires its own tested Linux-host route.
 ## 6. Diagnostics And Observation
 
 Expose closed reason codes for unsupported tool/capability, unavailable daemon,
-missing/incomplete dependencies, invalid/foreign state, operation busy, provider
-timeout, unhealthy service and stale observation. Include operation, phase,
-service when safe, retryability and a fixed remedy identifier. Human rendering
+failed command, missing/incomplete dependencies, invalid/foreign state, operation
+busy, provider timeout, unhealthy service and stale observation. Include operation,
+phase, service when safe, retryability and a fixed remedy identifier. Human rendering
 maps these to instructions. Raw provider stderr, environment mappings, secret
 paths and arbitrary exceptions never become public output.
+
+`provider_unavailable` means that no Docker client started, that a separate daemon
+query failed or that a log reader stopped. `provider_command_failed` means that a command ran and failed, such as an
+image build, an invalid Compose model or a service that never became healthy; the
+optional `failedCommand` names it by a closed name and its exit status. A stopped
+daemon fails the same commands, so the reporting owner queries the daemon before it
+blames the command. An absent service is `service_unavailable`; so is a debugged
+backend that stops, restarts or never becomes ready. A tool that could not start is
+`unsupported_tool`.
 
 The existing captured-command owner supplies bounded output and deadlines.
 Retain sanitized phase context rather than disabling those bounds for diagnosis.
@@ -232,6 +241,12 @@ Do not fail the whole result because one port is absent. Return observation time
 and `stable|changing|unavailable` consistency; this is not a transactional Docker
 snapshot. Bounded re-observation detects lifecycle overlap and container identity
 changes, with `changing` after the retry budget rather than invented stability.
+A container that disappears between listing and inspection is such a change, not a
+provider outage. An observation that changed or was interrupted reports the newest
+service list that was read, with its states and exit codes. An endpoint read earlier
+stays only when the newest list still holds the same container and the provider
+interrupted the repeated query. A separate daemon query then decides whether the
+reason is a changed observation or an unavailable provider.
 
 The JSON status contract distinguishes observation completeness from readiness:
 
@@ -241,13 +256,15 @@ The JSON status contract distinguishes observation completeness from readiness:
 | Partial or changing observation            | Same projection with available endpoints/services and explicit incompleteness reasons                   | Generic code plus diagnostic | 2    |
 | Missing instance state                     | Locally derived identity, empty endpoint/service collections, `state: missing`, unavailable observation | Generic code plus diagnostic | 2    |
 | Invalid or foreign state                   | Empty; do not project unadmitted state                                                                  | Generic code plus diagnostic | 2    |
-| Provider unavailable after state admission | Admitted identity, empty endpoint/service collections, unavailable observation                          | Generic code plus diagnostic | 2    |
+| Provider failure before services read      | Admitted identity, empty endpoint/service collections, unavailable observation                          | Generic code plus diagnostic | 2    |
 
 Endpoint values remain strings; omit an unavailable key and identify it in
 observation reasons, rather than inserting null or a guessed URL. Service health
 does not alone determine observation completeness: a fully observed unhealthy
 service is reported as such, and `smoke` retains readiness verification. Diagnostic
-objects use `schemaVersion: 1` and closed reasons. The old error code remains
+objects use `schemaVersion: 1` and closed reasons. A new reason or optional field keeps
+that version; removing or redefining one requires another. Consumers treat an unknown
+reason as a failure with exit 2. The old error code remains
 `development_environment_unavailable`. Adding useful stdout in admitted failure
 cases is an intentional interface extension; consumers must still honor exit 2.
 Do not claim byte-identical failure output. Human rendering uses the same outcome
@@ -294,6 +311,9 @@ channels, both configuration locations and a missing-header negative control.
 `dev:open` resolves the owned UI endpoint anew and opens only an admitted loopback
 HTTP URL using an argument-vector OS opener. No arbitrary user-supplied URL or
 shell interpolation. On a headless host, print the endpoint and a clear outcome.
+The opener runs in its own session, because the browser belongs to the user and not
+to the supervised command. An opener that is still running after a short failure
+window counts as opened: a foreground opener returns only when its browser exits.
 Opening a page never seeds data, changes identity or starts remote work.
 
 ## 7. Lifecycle Concurrency And Cancellation
@@ -381,10 +401,18 @@ global prune or resetting a database. Doctor reports the blocked owned session.
 Daemon-internal crash recovery and administrator intervention remain separate
 boundaries; absence of a client alone never qualifies them.
 
-Finite debug-provider commands inherit the admitted instance mutation lease.
-Controller death therefore cannot release mutation authority while its provider
-child still runs. Qualify this through the actual Docker/Compose command chain,
-in addition to host descriptor tests. The Linux Compose matrix and macOS host
+SIGTERM and the SIGHUP of a closed terminal request the same termination: stop the
+owned client, restore the ordinary backend after debugging, then release the locks. The
+task process owns the terminal and forwards the request to the command in its own
+session. A command started with SIGHUP ignored, as by `nohup`, keeps running. The
+accepted cost is that closing the terminal also interrupts an unfinished startup.
+
+Finite provider commands of every mutation inherit the admitted instance mutation
+lease: ordinary startup, shutdown and reset, the startup stage of watch, and the
+debug transitions. Controller death therefore cannot release mutation authority
+while its provider child still runs; another mutation reports `operation_busy` until
+that child exits. Qualify startup and debug through the actual Docker/Compose command
+chain, in addition to host descriptor tests. The Linux Compose matrix and macOS host
 process tests are distinct evidence; the latter do not qualify Docker Desktop.
 
 CI teardown obeys the same lifecycle admission as the user entrypoint. An

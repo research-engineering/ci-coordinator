@@ -29,6 +29,7 @@ from scripts.dev_environment.debug_witness import (
     DEBUG_OVERRIDE_PATH,
     backend_attach_configuration,
 )
+from scripts.dev_environment.diagnostics import FailedCommand, Reason
 from scripts.dev_environment.lifecycle import InstanceMutationLease
 
 
@@ -56,7 +57,16 @@ class DebugProviderFailure(DebugError):
         super().__init__(
             f"bounded debug provider operation failed; operation={operation}; "
             f"status={admitted_status}; failure={failure_kind or 'exit'}; "
-            f"elapsed_ms={min(3_600_000, max(0, elapsed_ms))}"
+            f"elapsed_ms={min(3_600_000, max(0, elapsed_ms))}",
+            reason={
+                "spawn": Reason.PROVIDER_UNAVAILABLE,
+                "timeout": Reason.PROVIDER_TIMEOUT,
+            }.get(failure_kind or "exit", Reason.PROVIDER_COMMAND_FAILED),
+            failed_command=(
+                None
+                if failure_kind in {"spawn", "timeout"}
+                else FailedCommand(f"Backend debugger {operation}", status)
+            ),
         )
 
 
@@ -130,7 +140,10 @@ class BackendDebugger:
                 else f"{service}=missing"
                 for service in ("backend", "postgres", "frontend")
             )
-            raise DebugError(f"debugging requires an ordinary healthy stack; services={summary}")
+            raise DebugError(
+                f"debugging requires an ordinary healthy stack; services={summary}",
+                reason=Reason.SERVICE_UNAVAILABLE,
+            )
         before = self._project.service_runtime_identity("backend")
         self._checked(("config", "--quiet"), operation="config", debug=True)
         self._project.validate()
@@ -159,7 +172,10 @@ class BackendDebugger:
         ]:
             raise DebugError("debugger has an unexpected published binding")
         if self._project.service_runtime_identity("backend") != current:
-            raise DebugError("debugger runtime changed during endpoint observation")
+            raise DebugError(
+                "debugger runtime changed during endpoint observation",
+                reason=Reason.SERVICE_UNAVAILABLE,
+            )
         self._runtime_identity = current
         self._endpoint = DebugEndpoint(
             "127.0.0.1",
@@ -193,15 +209,21 @@ class BackendDebugger:
             ):
                 raise DebugError(
                     "debugger backend changed or stopped while awaiting attach; "
-                    + _backend_observation(backend, self._endpoint.container_id)
+                    + _backend_observation(backend, self._endpoint.container_id),
+                    reason=Reason.SERVICE_UNAVAILABLE,
                 )
             if backend.health == "healthy":
                 if self._project.service_runtime_identity("backend") != self._runtime_identity:
-                    raise DebugError("debugger runtime restarted while awaiting attach")
+                    raise DebugError(
+                        "debugger runtime restarted while awaiting attach",
+                        reason=Reason.SERVICE_UNAVAILABLE,
+                    )
                 self._endpoint = replace(self._endpoint, state="ready")
                 return self._endpoint
             time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
-        raise DebugError("debugger attach/readiness deadline exceeded")
+        raise DebugError(
+            "debugger attach/readiness deadline exceeded", reason=Reason.SERVICE_UNAVAILABLE
+        )
 
     def restore(self) -> LocalEndpoints | None:
         if not self._restore_required:
@@ -233,7 +255,10 @@ class BackendDebugger:
             "backend", expected_uid=65_532, protected_path="/run/ci-coordinator-secrets/runtime-dsn"
         )
         if self._project.service_runtime_identity("backend") != current:
-            raise DebugError("ordinary backend changed during restore observation")
+            raise DebugError(
+                "ordinary backend changed during restore observation",
+                reason=Reason.SERVICE_UNAVAILABLE,
+            )
         endpoints = self._project.endpoints()
         self._restore_required = False
         self._endpoint = None
@@ -262,7 +287,10 @@ class BackendDebugger:
             with self._project.observation_budget(deadline - time.monotonic()):
                 self._invocation(debug=False)
                 if self._project.service_runtime_identity("backend") != expected:
-                    raise DebugError("debugger changed during privilege transition")
+                    raise DebugError(
+                        "debugger changed during privilege transition",
+                        reason=Reason.SERVICE_UNAVAILABLE,
+                    )
                 try:
                     self._project.assert_runtime_boundary(
                         "backend",
@@ -274,11 +302,17 @@ class BackendDebugger:
                 else:
                     endpoints = self._project.service_file("backend", self._adapter_endpoints_path)
                     if self._project.service_runtime_identity("backend") != expected:
-                        raise DebugError("debugger changed during listener observation")
+                        raise DebugError(
+                            "debugger changed during listener observation",
+                            reason=Reason.SERVICE_UNAVAILABLE,
+                        )
                     if _adapter_listener_ready(endpoints) and time.monotonic() < deadline:
                         return
             time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
-        raise DebugError("debugger privilege/listener transition did not complete")
+        raise DebugError(
+            "debugger privilege/listener transition did not complete",
+            reason=Reason.SERVICE_UNAVAILABLE,
+        )
 
     def _invocation(self, *, debug: bool) -> ProviderInvocation:
         invocation = self._base_invocation()
