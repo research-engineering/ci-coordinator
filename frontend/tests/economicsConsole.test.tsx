@@ -225,6 +225,58 @@ test("invalid evidence supports a bounded explicit retry", async () => {
   expect(count).toBe(2);
 });
 
+test.each([
+  ["pending", "Not collected yet"],
+  ["leased", "Not collected yet"],
+  ["deferred", "Not collected yet"],
+  ["captured", "Evidence is not retained"],
+  ["terminal_unavailable", "Evidence is not retained"],
+] as const)("absent measurements of a %s run are reported as %s", async (status, label) => {
+  const next = "2026-09-08T09:05:00.000000Z";
+  const collection = {
+    pending: { attemptCount: 0, nextAttemptAt: next, completedAt: null },
+    leased: { completedAt: null },
+    deferred: {
+      nextAttemptAt: next,
+      lastFailureReason: "provider_not_terminal" as const,
+      completedAt: null,
+    },
+    captured: {},
+    terminal_unavailable: { terminalReason: "deadline_exceeded" as const },
+  }[status];
+  const requests = mockReads();
+  const reads = fetch;
+  let measured = false;
+  vi.stubGlobal("fetch", async (request: Request) => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/measurements") && !measured) {
+      requests.push(request);
+      return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+    }
+    return path.endsWith("/sources")
+      ? Response.json(economicsSourcePage([{ ...economicsSourceItem(), status, ...collection }]))
+      : reads(request);
+  });
+  render(<EconomicsConsole scope={scope} authorityRevision={1} session={session} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Inspect run 4201, attempt 2" }));
+  const message = (await screen.findByText(label)).parentElement;
+  if (!message) throw new Error("Collection message has no container");
+  expect(requests.filter((request) => request.url.includes("/measurements"))).toHaveLength(1);
+  const uncollected = label === "Not collected yet";
+  expect(message).toHaveAttribute("role", uncollected ? "status" : "alert");
+  if (uncollected)
+    expect(message).toHaveTextContent(
+      status === "leased"
+        ? "Collection is in progress."
+        : "Next collection attempt is scheduled for 08 Sep 2026, 09:05:00 UTC.",
+    );
+  measured = true;
+  await userEvent.click(
+    within(message).getByRole("button", { name: uncollected ? "Check again" : "Retry" }),
+  );
+  expect(await screen.findAllByText("100 ms")).toHaveLength(3);
+});
+
 test("registered runs continue from the last listed attempt and reset to the first page", async () => {
   const first = Array.from({ length: 20 }, (_, index) =>
     economicsSourceItem(economicsSource(4220 - index)),

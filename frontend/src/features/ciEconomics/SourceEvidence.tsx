@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ArrowLeft, ArrowRight, RefreshCw } from "lucide-react";
 import { useCallback, useState } from "react";
 import { fetchEconomicsReports } from "../../api/ciEconomics/catalogClient";
 import type { ReportPointer, SourceItem } from "../../api/ciEconomics/catalogSchema";
@@ -33,6 +33,11 @@ export function SourceEvidence({
   );
   const measurements = useEconomicsRead(measurementRead);
   const reports = useEconomicsRead(reportsRead);
+  // Without a terminal collection state, absent measurements are pending, not lost.
+  const uncollected =
+    item.completedAt === null &&
+    measurements.state.kind === "settled" &&
+    measurements.state.result.kind === "not-found";
   if (selected)
     return (
       <>
@@ -76,21 +81,36 @@ export function SourceEvidence({
         <p role="status">Collection ended: {item.terminalReason.replaceAll("_", " ")}</p>
       ) : null}
       <h3>Provider durations</h3>
-      <EconomicsRead state={measurements.state} onRetry={measurements.refresh}>
-        {(value) => (
-          <>
-            <dl className="economics-metrics">
-              <DurationMetric label="Queue" value={value.queue} />
-              <DurationMetric label="Runner occupancy" value={value.runnerOccupancy} />
-              <DurationMetric label="Attempt wall" value={value.attemptWall} />
-            </dl>
-            <div className="economics-provenance">
-              <span>Source: {value.source.sourceKind.replaceAll("_", " ")}</span>
-              <span>Recorded {formatDateTime(value.recordedAt)}</span>
-            </div>
-          </>
-        )}
-      </EconomicsRead>
+      {uncollected ? (
+        <div className="economics-message" role="status">
+          <strong>Not collected yet</strong>
+          <span>
+            {item.nextAttemptAt === null
+              ? "Collection is in progress."
+              : `Next collection attempt is scheduled for ${formatDateTime(item.nextAttemptAt)}.`}
+          </span>
+          <button className="button button--secondary" type="button" onClick={measurements.refresh}>
+            <RefreshCw className="button-icon" aria-hidden="true" />
+            Check again
+          </button>
+        </div>
+      ) : (
+        <EconomicsRead state={measurements.state} onRetry={measurements.refresh}>
+          {(value) => (
+            <>
+              <dl className="economics-metrics">
+                <DurationMetric label="Queue" value={value.queue} />
+                <DurationMetric label="Runner occupancy" value={value.runnerOccupancy} />
+                <DurationMetric label="Attempt wall" value={value.attemptWall} />
+              </dl>
+              <div className="economics-provenance">
+                <span>Source: {value.source.sourceKind.replaceAll("_", " ")}</span>
+                <span>Recorded {formatDateTime(value.recordedAt)}</span>
+              </div>
+            </>
+          )}
+        </EconomicsRead>
+      )}
       <section className="economics-subsection" aria-label="Measurement reports">
         <h3>Measurement reports</h3>
         <EconomicsRead state={reports.state} onRetry={reports.refresh}>

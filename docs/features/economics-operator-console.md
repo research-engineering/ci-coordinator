@@ -87,6 +87,8 @@ may return not-found after retention or reject inconsistent evidence.
 Public source state excludes lease owner, lease token and claim credentials.
 Collection state and measurement availability are distinct: a captured
 snapshot can have unknown metrics, and registration can precede collection.
+Absent measurements of a source without a terminal collection state are shown
+as not collected yet with the next attempt time, not as lost evidence.
 Reconciliation-derived measurements retain their actual source kind even when
 the same attempt also has an independent provider-source registration.
 
