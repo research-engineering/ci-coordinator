@@ -294,7 +294,7 @@ def test_readiness_rejects_parser_recursion_without_escaping(
         await runtime_engine.dispose()
         await migration_engine.dispose()
         assert not readiness.ready
-        assert readiness.reason == "store_unavailable_or_invalid"
+        assert readiness.reason == "audit_chain_invalid"
 
     asyncio.run(scenario())
 
@@ -579,15 +579,10 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
                 assert probe._last_record == records[1]
             result = await probe.check()
             assert not result.ready and result.verified_revision is None
-            assert result.reason in {
-                "audit_chain_invalid",
-                "audit_head_invalid",
-                "store_unavailable_or_invalid",
-            }
-            if result.reason == "store_unavailable_or_invalid":
-                assert probe._last_record == records[audit_batch_size - 1]
-            else:
-                assert probe._last_record is None and not probe._verified
+            assert result.reason in {"audit_chain_invalid", "audit_head_invalid"}
+            # A row that cannot be decoded is damage at its position, like any other broken event.
+            assert corruption != "canonical" or result.reason == "audit_chain_invalid"
+            assert probe._last_record is None and not probe._verified
             await probe.drain()
         finally:
             try:

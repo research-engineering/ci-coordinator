@@ -235,10 +235,8 @@ def test_readiness_b1_recovers_fixed_head_or_refuses_malformed_row_32(
                 )
                 assert cast(QueuePool, engine.pool).checkedout() == 0
                 if sequence == 32 and shape in {"wide", "syntax", "depth"}:
-                    assert result == DatabaseReadiness(False, "store_unavailable_or_invalid")
-                    assert probe._verified and probe._last_record is not None
-                    assert probe._last_record.sequence == 31
-                    assert probe._last_record.event_hash == hashes[30]
+                    assert result == DatabaseReadiness(False, "audit_chain_invalid")
+                    assert not probe._verified and probe._last_record is None
                 else:
                     assert result == DatabaseReadiness(
                         sequence == 32,

@@ -21,6 +21,7 @@ from ci_coordinator.persistence import (
     DatabaseReadinessProbe,
     check_database_readiness,
 )
+from ci_coordinator.persistence.errors import PersistenceInvariantViolation
 
 
 @pytest.mark.parametrize("audit_batch_size", [1, 4, 4096])
@@ -203,6 +204,35 @@ def test_wave_follows_ordinary_appends_but_not_a_replaced_head(
             (2, 3),
             *([] if verified is None else [(3, 5), (4, 5)]),
         ]
+
+    asyncio.run(scenario())
+
+
+def test_undecodable_row_is_ledger_damage_but_a_failed_read_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        records = _audit_chain(3)
+        failure: Exception = PersistenceInvariantViolation("private stored evidence")
+
+        async def load(*_: object, **__: object) -> tuple[AuditEventRecord, ...]:
+            raise failure
+
+        async def extend() -> tuple[DatabaseReadiness, AuditEventRecord | None]:
+            return await readiness_module._extend_verified_prefix(
+                cast(AsyncConnection, object()),
+                readiness_module._LedgerHead(3, records[2].event_hash),
+                records[1],
+                audit_batch_size=1,
+                deadline=asyncio.get_running_loop().time() + 60,
+            )
+
+        monkeypatch.setattr(readiness_module, "load_audit_records_after", load)
+        assert await extend() == (DatabaseReadiness(False, "audit_chain_invalid"), None)
+        failure = SQLAlchemyError("private query failure")
+        with pytest.raises(SQLAlchemyError) as raised:
+            await extend()
+        assert raised.value is failure
 
     asyncio.run(scenario())
 

@@ -274,6 +274,7 @@ DuplicateDelivery => idempotent read of existing record
 ActiveEpochCASConflict => activation rejected
 TransactionFailure => no partial activation
 MissingRuntimeCapability => readiness fails; a verified ledger stays reported as verified
+UndecodableAuditRow => readiness fails as an invalid ledger, not as an unavailable store
 StoreUnavailable => readiness fails; bootstrap uses FullCI fallback
 ```
 
@@ -364,15 +365,16 @@ requires no event-row read. An advanced head loads only records after the
 checkpoint and proves contiguous sequence, previous-hash linkage, canonical
 record validity, and equality with the observed head. Database uniqueness owns
 idempotency across the already verified prefix. Corruption discards the
-checkpoint. Ordinary progress and every failure that is not an observed ledger
-corruption retain the verified prefix; this includes a lost connection, a
-cancelled query, or a fence wait during compatibility admission. Retention is
-not admission: the next check admits the database again and rejects a head that
-does not extend the retained checkpoint. An observed integrity failure
-stays the reported result until a later pass verifies the ledger up to its
-current head; progress inside that pass is not reported as ordinary catch-up.
-The stateless `check_database_readiness` entry point always starts with complete
-verification.
+checkpoint; a stored row that cannot be decoded as a canonical event is
+corruption too, because the store answered the read. Ordinary progress and every
+failure that is not an observed ledger corruption retain the verified prefix;
+this includes a lost connection, a cancelled query, or a fence wait during
+compatibility admission. Retention is not admission: the next check admits the
+database again and rejects a head that does not extend the retained checkpoint.
+An observed integrity failure stays the reported result until a later pass
+verifies the ledger up to its current head; progress inside that pass is not
+reported as ordinary catch-up. The stateless `check_database_readiness` entry
+point always starts with complete verification.
 
 Each wave captures one monotonic deadline before migration metadata or profile
 loading. Checkpoint advancement and corruption invalidation require the current

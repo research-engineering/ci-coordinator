@@ -36,6 +36,7 @@ from ci_coordinator.persistence.errors import (
     DatabaseCapabilityUnavailable,
     DatabaseCompatibilityError,
     PersistenceError,
+    PersistenceInvariantViolation,
 )
 from ci_coordinator.persistence.schema import audit_events, audit_ledger_head
 from ci_coordinator.persistence.schema_capabilities import audit_ledger_requirements
@@ -370,12 +371,16 @@ async def _extend_verified_prefix(
     catch_up_until = now + min(READINESS_CATCH_UP_SECONDS, (deadline - now) / 2)
     while True:
         verified_sequence = 0 if last_record is None else last_record.sequence
-        records = await load_audit_records_after(
-            connection,
-            verified_sequence,
-            through_sequence=head.revision,
-            limit=audit_batch_size,
-        )
+        try:
+            records = await load_audit_records_after(
+                connection,
+                verified_sequence,
+                through_sequence=head.revision,
+                limit=audit_batch_size,
+            )
+        except PersistenceInvariantViolation:
+            # The store answered, but one of its rows is not an admissible event.
+            return DatabaseReadiness(False, "audit_chain_invalid"), None
         if not verify_audit_chain_extension(last_record, records).valid:
             return DatabaseReadiness(False, "audit_chain_invalid"), None
         if records:
