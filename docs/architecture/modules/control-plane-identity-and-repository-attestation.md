@@ -84,7 +84,9 @@ Production login and reviewer transaction cookies use the exact names
 `__Host-ci_coordinator_oidc_transaction` and
 `__Host-ci_coordinator_reviewer_transaction`. Both are Secure, HttpOnly,
 SameSite=Lax, Path=/ and have no Domain. Their settings-bound readers accept
-only the current name, with existing exact multiplicity. Native route issuance
+only the current name, with existing exact multiplicity. The shared reader
+removes only optional SP and HTAB around a Cookie member, so any other byte
+belongs to the name and makes it a different cookie. Native route issuance
 and outer response cleanup preserve the same name/host/path tuple. Explicit
 loopback HTTP development retains its distinct non-Secure names and callback
 paths. Transaction cryptography, issuer/nonce/PKCE/time checks and the existing
@@ -247,8 +249,11 @@ The callback terminates exactly one transaction. It exchanges the GitHub code
 with PKCE, resolves the immutable reviewer, proves current `maintain` or
 `admin` permission for the same repository and installation, reproduces the
 proposal, commits one receipt and audit event, and discards the user token.
-Every terminal rejection also retires the exact pending row. If the store is
-unavailable, expiry remains the bounded cleanup fallback and grants no
+Every terminal rejection also retires the exact pending row. This includes a
+callback without a usable code, which GitHub sends when the reviewer cancels: a
+valid transaction cookie of the same session retires its row without a provider
+request, so cancelled attempts do not use up the session's pending limit. If the
+store is unavailable, expiry remains the bounded cleanup fallback and grants no
 authority. The redirect carries the original operation id only as an untrusted
 navigation hint; the UI must replay that id through the authenticated start
 endpoint before it may display retained review authority.

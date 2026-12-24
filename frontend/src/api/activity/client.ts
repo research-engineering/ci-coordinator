@@ -14,13 +14,14 @@ export type ActivityResult =
       readonly kind:
         | "unauthenticated"
         | "forbidden"
+        | "overloaded"
         | "unavailable"
         | "invalid-response"
         | "network-failure";
     };
 const failure = z.strictObject({
   ok: z.literal(false),
-  error: z.enum(["invalid_request", "unauthenticated", "forbidden", "unavailable"]),
+  error: z.enum(["invalid_request", "unauthenticated", "forbidden", "overloaded", "unavailable"]),
 });
 
 export async function fetchActivity(
@@ -73,7 +74,8 @@ export async function fetchActivity(
     const error = failure.parse(raw).error;
     if (response.status === 401 && error === "unauthenticated") return { kind: "unauthenticated" };
     if (response.status === 403 && error === "forbidden") return { kind: "forbidden" };
-    if (response.status === 503 && error === "unavailable") return { kind: "unavailable" };
+    if (response.status === 503 && (error === "overloaded" || error === "unavailable"))
+      return { kind: error };
     return { kind: "invalid-response" };
   } catch (error) {
     if (signal.aborted) throw error;

@@ -125,6 +125,13 @@ class RepositoryAttestationUseCase(Protocol):
         code: str,
     ) -> RepositoryAttestationCallbackOutcome: ...
 
+    async def abandon(
+        self,
+        *,
+        principal: KeycloakHumanPrincipal,
+        transaction_cookie: str,
+    ) -> None: ...
+
 
 class RepositoryAttestationService:
     def __init__(
@@ -284,6 +291,28 @@ class RepositoryAttestationService:
             )
         finally:
             await self._retire(transaction)
+
+    async def abandon(
+        self,
+        *,
+        principal: KeycloakHumanPrincipal,
+        transaction_cookie: str,
+    ) -> None:
+        """Retire this session's pending transaction after a callback without a usable code."""
+        oauth = self._crypto.open_reviewer_transaction(transaction_cookie)
+        session_digest = self._crypto.handle_digest(principal.session_handle)
+        if (
+            oauth is None
+            or session_digest is None
+            or not hmac.compare_digest(oauth.binding.session_handle_digest, session_digest)
+        ):
+            return
+        await self._retire(
+            RepositoryAttestationTransaction(
+                transaction_digest=oauth.state_digest,
+                binding=oauth.binding,
+            )
+        )
 
     async def _complete_open_transaction(
         self,

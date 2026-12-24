@@ -78,6 +78,7 @@ test("source replacement aborts old reads and never displays their late rows", a
 test.each([
   ["unauthenticated", 401, "Authentication required", /your session/],
   ["forbidden", 403, "Activity access denied", /your activity access/],
+  ["overloaded", 503, "Activity busy", /Too many activity reads are running\. Retry shortly/],
   ["unavailable", 503, "Activity unavailable", /temporarily unavailable\. Retry shortly/],
   ["network-failure", 0, "Activity connection failed", /could not be reached/],
   ["invalid-response", 200, "Activity could not be loaded", /could not be validated/],

@@ -204,7 +204,7 @@ def cookie_values(request: Request, name: str | None) -> tuple[str, ...]:
     for raw_header in _header_values(request, b"cookie"):
         header = raw_header.decode("latin-1")
         for member in header.split(";"):
-            candidate_name, separator, candidate_value = member.strip().partition("=")
+            candidate_name, separator, candidate_value = member.strip(" \t").partition("=")
             if separator and candidate_name == name:
                 values.append(candidate_value)
     return tuple(values)

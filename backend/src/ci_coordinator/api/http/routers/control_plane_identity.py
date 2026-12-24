@@ -143,19 +143,17 @@ KEYCLOAK_IDENTITY_BODY_LIMITS = (
         timeout_response={"ok": False, "error": "unavailable"},
     ),
 )
+# Back-channel logout has no request rate here: anonymous traffic would spend it before
+# the signed token is read. Its body lane bounds concurrent verification instead.
 KEYCLOAK_PUBLIC_REQUEST_LIMITS = tuple(
     PublicRequestLimitPolicy(
         path=path,
-        methods=frozenset({method}),
+        methods=frozenset({"GET"}),
         burst=16,
         refill_rate_per_second=4.0,
         rejection_response={"ok": False, "error": "rate_limited"},
     )
-    for path, method in (
-        (KEYCLOAK_LOGIN_START_PATH, "GET"),
-        (KEYCLOAK_LOGIN_CALLBACK_PATH, "GET"),
-        (KEYCLOAK_BACK_CHANNEL_LOGOUT_PATH, "POST"),
-    )
+    for path in (KEYCLOAK_LOGIN_START_PATH, KEYCLOAK_LOGIN_CALLBACK_PATH)
 )
 
 
@@ -293,6 +291,7 @@ def build_control_plane_identity_router(
         operation_id="logout_keycloak_browser_session",
         response_model=ControlPlaneLogoutResponse,
         responses={
+            status.HTTP_400_BAD_REQUEST: {"model": ControlPlaneIdentityErrorResponse},
             status.HTTP_401_UNAUTHORIZED: {
                 "model": ControlPlaneIdentityErrorResponse,
                 "headers": WWW_AUTHENTICATE_OPENAPI,
@@ -336,7 +335,6 @@ def build_control_plane_identity_router(
         responses={
             status.HTTP_400_BAD_REQUEST: {"model": ControlPlaneIdentityErrorResponse},
             status.HTTP_413_CONTENT_TOO_LARGE: {"model": ControlPlaneIdentityErrorResponse},
-            status.HTTP_429_TOO_MANY_REQUESTS: _rate_limit_response(),
             status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ControlPlaneIdentityErrorResponse},
         },
         openapi_extra=_BACK_CHANNEL_LOGOUT_CONTRACT,

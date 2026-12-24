@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import Field, field_validator
 
 from ci_coordinator.api.http.body_limits import BodyLimitPolicy
+from ci_coordinator.api.http.contracts import InvalidRequestBody
 from ci_coordinator.api.http.control_plane_authentication import (
     authenticate_and_admit_roles,
     cookie_values,
@@ -127,6 +128,7 @@ type RepositoryAttestationErrorCode = Literal[
     "epoch_conflict",
     "forbidden",
     "invalid_callback",
+    "invalid_request",
     "operation_conflict",
     "overloaded",
     "rate_limited",
@@ -160,6 +162,7 @@ def build_repository_attestation_router(
             status.HTTP_403_FORBIDDEN: {"model": RepositoryAttestationErrorResponse},
             status.HTTP_409_CONFLICT: {"model": RepositoryAttestationErrorResponse},
             status.HTTP_413_CONTENT_TOO_LARGE: {"model": RepositoryAttestationErrorResponse},
+            status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": InvalidRequestBody},
             status.HTTP_503_SERVICE_UNAVAILABLE: {"model": RepositoryAttestationErrorResponse},
         },
     )
@@ -280,7 +283,14 @@ def build_repository_attestation_router(
         principal = admission.principal
         query = _exact_callback_query(request)
         transactions = cookie_values(request, dependencies.transaction_cookie_name)
-        if type(principal) is not KeycloakHumanPrincipal or query is None or len(transactions) != 1:
+        if type(principal) is not KeycloakHumanPrincipal or len(transactions) != 1:
+            return _error(status.HTTP_400_BAD_REQUEST, "invalid_callback")
+        if query is None:
+            # GitHub also returns here without a code when the reviewer cancels.
+            await dependencies.service.abandon(
+                principal=principal,
+                transaction_cookie=transactions[0],
+            )
             return _error(status.HTTP_400_BAD_REQUEST, "invalid_callback")
         outcome = await dependencies.service.complete(
             principal=principal,

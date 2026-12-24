@@ -313,6 +313,8 @@ test("typed diagnostics are preserved, while mismatched error status is rejected
         phase: "source",
         ruleId: "source.bytes",
         instancePointer: "/repository",
+        line: 3,
+        column: 5,
       },
     ],
   };

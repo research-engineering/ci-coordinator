@@ -33,6 +33,7 @@ async def test_invalid_json_encoding_is_typed_before_any_capability_effect(
     "status,cause",
     [
         (400, None),
+        (400, RecursionError("internal")),
         (400, ValueError("internal")),
         (409, UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")),
     ],

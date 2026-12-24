@@ -302,10 +302,42 @@
       "blueprintLine": 325,
       "risk": "Invalid identity, role or scope reaches an effect-capable port",
       "applicability": "partial",
-      "rationale": "Native controls assert unauthorized and invalid-scope requests are typed and effect-free. Full route/credential-plane closure remains a separate assertion inventory.",
+      "rationale": "Native controls assert unauthorized and invalid-scope requests are typed and effect-free. One matrix over the mounted route table accounts for every operation and asserts which roles reach each control-plane operation. Operations with another credential, or none, are only named there, so no closure across all credential planes is claimed.",
       "ownerPath": "docs/specs/ci-coordinator-runtime/requirements.v1.json",
       "revisitWhen": "Reopen when any route, credential plane, request policy or port authority changes.",
       "bindings": [
+        {
+          "requirementId": "REQ-CI-CONTROL-001",
+          "witnessPath": "backend/tests/unit/api/http/test_control_plane_authority_matrix.py",
+          "assertion": "test_every_mounted_operation_declares_its_caller_authority",
+          "commandIds": [
+            "python.test"
+          ],
+          "executionModes": [
+            "pull-request",
+            "merge-group",
+            "manual"
+          ],
+          "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
+          "evidenceState": "configured-not-executed",
+          "sourceSha256": "a9712e0cbc65fe86c6007a9713a63b9e39a3172a208f89b2d3c9f94beb3648c8"
+        },
+        {
+          "requirementId": "REQ-CI-CONTROL-001",
+          "witnessPath": "backend/tests/unit/api/http/test_control_plane_authority_matrix.py",
+          "assertion": "test_only_the_declared_roles_reach_an_operation",
+          "commandIds": [
+            "python.test"
+          ],
+          "executionModes": [
+            "pull-request",
+            "merge-group",
+            "manual"
+          ],
+          "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
+          "evidenceState": "configured-not-executed",
+          "sourceSha256": "a9712e0cbc65fe86c6007a9713a63b9e39a3172a208f89b2d3c9f94beb3648c8"
+        },
         {
           "requirementId": "REQ-CI-RUNTIME-021",
           "witnessPath": "backend/tests/unit/api_contract/test_controls.py",

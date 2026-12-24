@@ -339,6 +339,34 @@ def test_terminal_provider_failure_retires_the_exact_pending_transaction(
     assert any(call[0] == "retire" for call in store.calls if isinstance(call, tuple))
 
 
+@pytest.mark.parametrize(
+    ("session_handle", "cookie", "retired"),
+    [(None, None, True), ("A" * 43, None, False), (None, "not-sealed", False)],
+    ids=("same-session", "other-session", "invalid-cookie"),
+)
+def test_abandoned_callback_retires_only_the_transaction_of_its_session(
+    session_handle: str | None, cookie: str | None, retired: bool
+) -> None:
+    completed = completed_discovery()
+    store = _Store()
+    provider = _Provider()
+    service = _service(store, provider, _Discovery(completed))
+    started = asyncio.run(service.start(principal=_PRINCIPAL, command=_command(completed)))
+    assert started.transaction_cookie is not None and store.pending is not None
+
+    asyncio.run(
+        service.abandon(
+            principal=replace(
+                _PRINCIPAL, session_handle=session_handle or _PRINCIPAL.session_handle
+            ),
+            transaction_cookie=cookie or started.transaction_cookie,
+        )
+    )
+
+    assert (store.pending is None) is retired
+    assert provider.exchange_calls == []
+
+
 def test_start_capacity_and_expired_session_are_distinct_fail_closed_states() -> None:
     completed = completed_discovery()
     command = _command(completed)

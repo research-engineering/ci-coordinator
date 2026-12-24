@@ -21,6 +21,10 @@ const FAILURES = {
     description: "The response or continuation could not be validated. Refresh the first page.",
     title: "Activity could not be loaded",
   },
+  overloaded: {
+    title: "Activity busy",
+    description: "Too many activity reads are running. Retry shortly.",
+  },
   "network-failure": {
     description: "The server could not be reached. Check your connection and retry.",
     title: "Activity connection failed",

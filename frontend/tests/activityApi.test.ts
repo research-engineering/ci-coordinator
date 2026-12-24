@@ -131,6 +131,7 @@ test.each(["installation", "repository", "actor", "window", "window end", "event
 test.each([
   [401, "unauthenticated"],
   [403, "forbidden"],
+  [503, "overloaded"],
   [503, "unavailable"],
 ] as const)("HTTP %s retains its exact failure algebra", async (status, error) => {
   vi.stubGlobal(

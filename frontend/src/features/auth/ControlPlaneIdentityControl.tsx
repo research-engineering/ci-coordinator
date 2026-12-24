@@ -87,6 +87,13 @@ export function ControlPlaneIdentityControl({
       </a>
     );
   }
+  if (result.kind === "invalid-response" && result.routeAbsent) {
+    return (
+      <div className="identity-stack" role="status">
+        <span>Sign-in is not configured on this server</span>
+      </div>
+    );
+  }
   const logoutFailure = identity.logoutResult;
   const failure =
     logoutFailure && logoutFailure.kind !== "complete" && logoutFailure.kind !== "anonymous"

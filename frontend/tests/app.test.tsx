@@ -1211,6 +1211,31 @@ test.each([
   expect(await screen.findByRole("heading", { name: title })).toBeVisible();
 });
 
+test("reports a saturated snapshot read as busy rather than as an outage", async () => {
+  history.replaceState(null, "", "/workbench?installationId=1&repositoryId=1&limit=10");
+  renderApp(async (request) =>
+    requestUrl(request).pathname === "/api/v1/workbench/repositories/1/1"
+      ? Response.json({ error: "overloaded", ok: false }, { status: 503 })
+      : admittedResponse(request),
+  );
+  expect(await screen.findByRole("heading", { name: "Service is busy" })).toBeVisible();
+});
+
+test.each([
+  ["overloaded", "Governance service is busy"],
+  ["unavailable", "Governance observation unavailable"],
+] as const)("explains the %s governance read without rejecting it", async (error, title) => {
+  renderApp(async (request) =>
+    requestUrl(request).pathname === "/api/v1/workbench/repositories/1/1/governance-comparison"
+      ? Response.json({ error, ok: false, retryAfterSeconds: null }, { status: 503 })
+      : admittedResponse(request),
+  );
+  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  await userEvent.click(screen.getByRole("link", { name: "Governance" }));
+  expect(await screen.findByText(title)).toBeVisible();
+  expect(screen.queryByText("Governance response rejected")).not.toBeInTheDocument();
+});
+
 test.each([
   ["valid", "positive"],
   ["in_progress", "info"],

@@ -28,7 +28,7 @@ const proposalExpectedSignal = z.strictObject({
   requiredConclusion: z.literal("success"),
   source: z.literal("native"),
   workflowFile: boundedText(512).refine(
-    (value) => /^\.github\/workflows\/[^/]+\.(?:yml|yaml)$/.test(value),
+    (value) => /^\.github\/workflows\/[^/]*\.(?:yml|yaml)$/.test(value),
     "workflow path is not admitted",
   ),
 });

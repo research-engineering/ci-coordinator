@@ -55,7 +55,7 @@ def test_rendered_contract_has_exact_control_plane_workbench_surface() -> None:
         ),
         ("post", "/api/v1/auth/keycloak/backchannel-logout"): (
             "apply_keycloak_back_channel_logout",
-            {"204", "400", "413", "429", "503"},
+            {"204", "400", "413", "503"},
         ),
         ("get", "/api/v1/auth/keycloak/callback"): (
             "complete_keycloak_browser_login",
@@ -63,7 +63,7 @@ def test_rendered_contract_has_exact_control_plane_workbench_surface() -> None:
         ),
         ("post", "/api/v1/auth/keycloak/logout"): (
             "logout_keycloak_browser_session",
-            {"200", "401", "403", "413", "422", "503"},
+            {"200", "400", "401", "403", "413", "422", "503"},
         ),
         ("get", "/api/v1/auth/keycloak/start"): (
             "start_keycloak_browser_login",
@@ -406,11 +406,6 @@ def test_rendered_contract_has_exact_control_plane_workbench_surface() -> None:
             "post",
             "/api/v2/economics/reports",
             "#/components/schemas/MeasurementReportError",
-        ),
-        (
-            "post",
-            "/api/v1/auth/keycloak/backchannel-logout",
-            "#/components/schemas/ControlPlaneIdentityErrorResponse",
         ),
         (
             "get",

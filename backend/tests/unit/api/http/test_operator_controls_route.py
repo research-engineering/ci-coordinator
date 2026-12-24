@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal
+from unittest.mock import AsyncMock, call
 
 import pytest
 from control_plane_http_support import (
@@ -21,13 +22,24 @@ from ci_coordinator.api.http.dependencies import (
     OperatorControlsRouteDependencies,
 )
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.control_plane_identity import (
+    BreakGlassPrincipal,
+    ControlPlaneActorAuthority,
+    ControlPlanePrincipal,
+)
+from ci_coordinator.kernel import FixedClock
 from ci_coordinator.operator_controls import (
     ActiveOverride,
+    ControlPlaneScopeAuthorizer,
+    OperatorOverrideService,
+    OperatorOverrideUseCase,
     OverrideApplied,
+    OverrideAuditEvent,
     OverrideCommand,
     OverrideConflict,
     OverrideDuplicate,
     OverrideResult,
+    OverrideStore,
     OverrideUnavailable,
 )
 
@@ -269,6 +281,7 @@ def test_operator_route_openapi_declares_one_authenticated_override_operation() 
         "401",
         "403",
         "409",
+        "413",
         "422",
         "500",
         "503",
@@ -286,6 +299,36 @@ def test_operator_unauthorized_response_contains_a_bearer_challenge() -> None:
     assert response.headers["www-authenticate"] == "Bearer"
 
 
+@pytest.mark.parametrize(
+    ("audit_available", "status_code", "error"),
+    [(True, 403, "forbidden"), (False, 503, "unavailable")],
+)
+def test_break_glass_release_of_the_omission_latch_is_refused_and_recorded(
+    audit_available: bool, status_code: int, error: str
+) -> None:
+    principal = BreakGlassPrincipal("operations")
+    store = AsyncMock(spec=OverrideStore)
+    store.record_rejection.return_value = audit_available
+    use_case = OperatorOverrideService(
+        authorizer=ControlPlaneScopeAuthorizer(
+            actor_authority=ControlPlaneActorAuthority(),
+            allowed_scopes=frozenset({RepositoryScope(1, 2)}),
+        ),
+        store=store,
+        clock=FixedClock(NOW),
+    )
+
+    response = _client("break-glass", use_case, principal=principal).post(
+        "/api/v1/overrides/full-ci", json=_body(kind="enable_omission")
+    )
+
+    assert (response.status_code, response.json()) == (status_code, {"ok": False, "error": error})
+    command = _command(actor=principal.actor_id, kind="enable_omission")
+    assert store.method_calls == [
+        call.record_rejection(OverrideAuditEvent.rejected(command, "unauthorized", NOW))
+    ]
+
+
 def test_operator_forbidden_response_is_not_cacheable_and_has_no_effect() -> None:
     use_case = RecordingUseCase(OverrideUnavailable())
     response = _client("operator", use_case, mutation_allowed=False).post(
@@ -297,14 +340,18 @@ def test_operator_forbidden_response_is_not_cacheable_and_has_no_effect() -> Non
 
 
 def _client(
-    actor: str | None, use_case: RecordingUseCase, *, mutation_allowed: bool = True
+    actor: str | None,
+    use_case: OperatorOverrideUseCase,
+    *,
+    mutation_allowed: bool = True,
+    principal: ControlPlanePrincipal | None = None,
 ) -> TestClient:
     return TestClient(
         create_app(
             HttpRouteDependencies(
                 operator_controls=OperatorControlsRouteDependencies(
                     authenticator=StaticControlPlaneAuthenticator(
-                        InvalidCredential() if actor is None else human_principal()
+                        InvalidCredential() if actor is None else principal or human_principal()
                     ),
                     role_admission=StaticRoleAdmission(),
                     mutation_admission=StaticMutationAdmission(mutation_allowed),

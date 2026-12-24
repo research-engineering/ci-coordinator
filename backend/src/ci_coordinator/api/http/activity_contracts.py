@@ -52,4 +52,4 @@ class ActivityPageResponse(ResponseModel):
 
 class ActivityErrorResponse(ResponseModel):
     ok: Literal[False] = False
-    error: Literal["invalid_request", "unauthenticated", "forbidden", "unavailable"]
+    error: Literal["invalid_request", "unauthenticated", "forbidden", "overloaded", "unavailable"]

@@ -243,6 +243,11 @@ const FAILURE_PRESENTATION = {
     icon: ServerOff,
     title: "Attempt evidence not found",
   },
+  overloaded: {
+    description: "The economics service is busy. Retry shortly.",
+    icon: ServerOff,
+    title: "Economics busy",
+  },
   unauthenticated: {
     description: "An authenticated operator session is required.",
     icon: KeyRound,

@@ -129,7 +129,9 @@ The first exact registration returns HTTP 201 with schema
 operation id and all the same client facts returns HTTP 200 with
 `duplicate: true` and writes nothing. Reusing that operation id with changed
 source, format, or actor is a conflict. A validation failure returns typed
-diagnostics and creates no epoch, receipt, or audit event.
+diagnostics and creates no epoch, receipt, or audit event. A syntax error names
+its `line` and `column`, both counted from 1; other diagnostics use
+`instancePointer` and leave these two fields `null`.
 
 ## Activate the Epoch
 

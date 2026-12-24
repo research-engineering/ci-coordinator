@@ -101,6 +101,8 @@ export const rollbackCommandSchema: z.ZodType<components["schemas"]["ConfigEpoch
       .refine((s) => s.trim().length > 0 && !s.includes("\0")),
   });
 
+const sourcePosition = z.number().int().safe().positive().nullable();
+
 export const errorSchema: z.ZodType<ConfigError> = z.strictObject({
   ok: z.literal(false),
   error: z.enum([
@@ -131,6 +133,8 @@ export const errorSchema: z.ZodType<ConfigError> = z.strictObject({
       ]),
       ruleId: z.string(),
       instancePointer: z.string(),
+      line: sourcePosition,
+      column: sourcePosition,
     }),
   ),
 });

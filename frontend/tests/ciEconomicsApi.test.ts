@@ -279,6 +279,21 @@ describe("CI economics generated-operation transport", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  test.each([
+    [503, "overloaded", "overloaded"],
+    [503, "unavailable", "unavailable"],
+    [403, "overloaded", "invalid-response"],
+  ] as const)("reads HTTP %s with %s as %s", async (status, error, kind) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error, ok: false }, { status })),
+    );
+
+    await expect(
+      fetchCiEconomicsAttempts({ installationId: 1, repositoryId: 1 }, null),
+    ).resolves.toEqual({ kind });
+  });
+
   test("rejects mismatched status and error bodies", async () => {
     vi.stubGlobal(
       "fetch",

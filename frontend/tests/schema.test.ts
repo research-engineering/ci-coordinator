@@ -695,6 +695,37 @@ describe("workflow discovery response admission", () => {
     expect(report.facts[0]?.provenance.location.path).toBe("job.uses");
   });
 
+  test("admits a declared empty condition apart from an absent one", () => {
+    const value = reportWithRemoteCall();
+    const workflow = value.workflows[0];
+    const template = workflow?.jobs[0];
+    if (!workflow || !template) throw new Error("workflow discovery fixture requires one job");
+    const step = { hasRun: true, name: null, uses: null, usesDynamic: false };
+    const steps = [
+      { ...step, condition: "", index: 0 },
+      { ...step, condition: null, index: 1 },
+    ];
+
+    const report = workflowDiscoverySchema.parse({
+      ...value,
+      workflows: [{ ...workflow, jobs: [{ ...template, condition: "", steps }] }],
+    });
+    const job = report.workflows[0]?.jobs[0];
+
+    expect(job?.condition).toBe("");
+    expect(job?.steps?.map((step) => step.condition)).toEqual(["", null]);
+  });
+
+  test.each([".yml", ".yaml", "ci.yaml"])("admits the direct workflow file %s", (name) => {
+    const report = workflowDiscoverySchema.parse(reportWithWorkflowFile(name));
+
+    expect(report.proposal.selectedWorkflowPath).toBe(`.github/workflows/${name}`);
+  });
+
+  test.each(["nested/.yml", "yml", ".yml.txt"])("rejects the workflow file %s", (name) => {
+    expect(workflowDiscoverySchema.safeParse(reportWithWorkflowFile(name)).success).toBe(false);
+  });
+
   test("admits a call graph closed over its job uses predicates", () => {
     const report = workflowDiscoverySchema.parse(reportWithRemoteCall());
 
@@ -915,6 +946,11 @@ describe("workflow discovery response admission", () => {
     expect(workflowDiscoverySchema.safeParse(candidate()).success).toBe(false);
   });
 });
+
+function reportWithWorkflowFile(name: string): unknown {
+  const report = JSON.stringify(workflowDiscoveryFixture());
+  return JSON.parse(report.replaceAll(".github/workflows/ci.yml", `.github/workflows/${name}`));
+}
 
 function reportWithRemoteCall() {
   const value = workflowDiscoveryFixture();

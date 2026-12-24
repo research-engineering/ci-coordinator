@@ -16,6 +16,7 @@ export const PROVIDER_INSTALLATION_PAGE_SIZE = 30;
 type InventoryFailure =
   | { readonly kind: "unauthenticated" }
   | { readonly kind: "forbidden" }
+  | { readonly kind: "overloaded" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "rate-limited"; readonly retryAfterSeconds?: number }
   | { readonly kind: "not-found" }
@@ -135,6 +136,8 @@ async function inventoryFailure(response: Response): Promise<InventoryFailure> {
       return response.status === 409
         ? { kind: "unsupported-account" }
         : { kind: "invalid-response" };
+    case "overloaded":
+      return response.status === 503 ? { kind: "overloaded" } : { kind: "invalid-response" };
     case "unavailable":
     case "malformed_provider_response":
     case "provider_binding_mismatch":
