@@ -12,6 +12,14 @@ _ALLOWED_PROCESS_PROPERTIES: Final = frozenset({"argv", "env", "exitCode", "pid"
 _FORBIDDEN_AMBIENT_IDENTIFIERS: Final = frozenset(
     {"Function", "arguments", "eval", "global", "globalThis"}
 )
+# `{ name }` reads or binds the same variable as a plain identifier.
+_IDENTIFIER_NODE_TYPES: Final = frozenset(
+    {
+        "identifier",
+        "shorthand_property_identifier",
+        "shorthand_property_identifier_pattern",
+    }
+)
 
 
 class TargetControlSourceAdmissionError(ValueError):
@@ -145,7 +153,7 @@ def _admit_ambient_identifiers(
     stack = [root]
     while stack:
         node = stack.pop()
-        if node.type == "identifier":
+        if node.type in _IDENTIFIER_NODE_TYPES:
             name = _node_text(node, payload)
             if "\\" in name:
                 _reject(source_path, node, "escaped identifier is forbidden")
