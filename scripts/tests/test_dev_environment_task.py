@@ -963,6 +963,110 @@ def test_open_task_leaves_the_users_browser_running(
     assert marker.read_text() == "http://127.0.0.1:41002"
 
 
+_TERMINAL_TASK = """
+import os, sys
+from pathlib import Path
+source, root, state, tools, terminal, *arguments = sys.argv[1:]
+os.login_tty(int(terminal))
+sys.path.insert(0, source)
+from scripts.dev_environment import task
+task.admit_dependencies = lambda *_: None
+raise SystemExit(task.run(["browser:install", *arguments], repo_root=Path(root),
+    state_home=Path(state), stdout=sys.stdout, stderr=sys.stderr, environment={"PATH": tools}))
+"""
+
+_BROWSER_PROVIDER = """#!{python}
+import json, os, sys
+with open({log!r}, "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+if "install-deps" in sys.argv or "--with-deps" in sys.argv:
+    terminal = os.open("/dev/tty", os.O_RDWR)
+    os.write(terminal, b"password: ")
+    raise SystemExit(0 if os.read(terminal, 64) == b"secret\\n" else 9)
+"""
+
+
+@pytest.mark.parametrize(
+    "answer,expected", [(b"secret\n", 0), (b"wrong\n", 9), (None, 128 + signal.SIGTERM)]
+)
+def test_browser_system_packages_can_ask_for_a_password_on_the_terminal(
+    tmp_path: Path, answer: bytes | None, expected: int
+) -> None:
+    identity = dependency_identity_fixture(tmp_path)
+    log = tmp_path / "provider.jsonl"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    provider = tools / "pnpm"
+    provider.write_text(_BROWSER_PROVIDER.format(python=sys.executable, log=str(log)))
+    provider.chmod(0o700)
+    controller, terminal = os.openpty()
+    process: subprocess.Popen[bytes] | None = None
+    try:
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _TERMINAL_TASK,
+                str(_SOURCE_ROOT),
+                str(identity.repo_root),
+                str(identity.state_home),
+                str(tools),
+                str(terminal),
+                "--dry-run",
+                "--force",
+            ],
+            pass_fds=(terminal,),
+        )
+        output = b""
+        deadline = time.monotonic() + 20
+        while b"password: " not in output and time.monotonic() < deadline:
+            if select.select([controller], [], [], 0.1)[0]:
+                output += os.read(controller, 4096)
+            assert process.poll() is None, output.decode()
+        with (
+            pytest.raises(EnvironmentError, match=Reason.PREPARATION_IN_PROGRESS),
+            dependency_lease(identity, exclusive=True),
+        ):
+            pytest.fail("the package installer did not retain environment ownership")
+        if answer is None:
+            process.terminate()
+        else:
+            os.write(controller, answer)
+        # An exiting session leader can wait until its terminal output is read.
+        while process.poll() is None and time.monotonic() < deadline:
+            if select.select([controller], [], [], 0.1)[0]:
+                os.read(controller, 4096)
+        assert process.poll() == expected
+    finally:
+        os.close(terminal)
+        os.close(controller)
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+    playwright = ["--filter", "@ci-coordinator/operator-ui", "exec", "playwright"]
+    # The package installer admits only browser names and --dry-run.
+    packages = [*playwright, "install-deps", "chromium", "--dry-run"]
+    browser = [*playwright, "install", "chromium", "--dry-run", "--force"]
+    assert [json.loads(line) for line in log.read_text().splitlines()] == (
+        [packages, browser] if expected == 0 else [packages]
+    )
+    with dependency_lease(identity, exclusive=True):
+        pass
+
+
+def test_browser_installation_without_its_provider_names_the_missing_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity = dependency_identity_fixture(tmp_path)
+    monkeypatch.setattr(task, "admit_dependencies", lambda *_args: None)
+    monkeypatch.setenv("PATH", str(tmp_path / "missing"))
+
+    status, stdout, stderr = invoke(identity, ["browser:install"])
+
+    assert (status, stdout) == (2, "")
+    assert json.loads(stderr)["diagnostic"]["reason"] == Reason.UNSUPPORTED_TOOL
+
+
 def test_mise_bootstrap_selects_backend_tools_without_an_implicit_installing_front_door() -> None:
     config = tomllib.loads((_SOURCE_ROOT / "mise.toml").read_text())
     assert config["settings"]["auto_install"] is False

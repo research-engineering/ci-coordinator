@@ -187,10 +187,11 @@ CI=true PROOFKIT_BASE_REF="$BASE_SHA" PROOFKIT_HEAD_REF="$HEAD_SHA" \
 ```
 
 `browser:install` explicitly provisions the admitted Chromium provider before
-the branch-head browser witness. The full plan requires Docker and external
-registries. `dependency_audit` is a separate network-dependent advisory
-witness and must be reported unavailable, not silently omitted, when its
-provider cannot be reached.
+the branch-head browser witness. On Linux it first installs Chromium's system
+packages, so `sudo` may ask for a password in the same terminal. The full plan
+requires Docker and external registries. `dependency_audit` is a separate
+network-dependent advisory witness and must be reported unavailable, not
+silently omitted, when its provider cannot be reached.
 
 Set `BASE_SHA` to the exact reviewed-base commit and `HEAD_SHA` to the exact
 current commit. `CI=true` is an explicit acknowledgement that this gate may

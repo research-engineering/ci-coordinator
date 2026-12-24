@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
@@ -55,6 +56,7 @@ _INSTANCE_OPERATIONS = frozenset(
 _BROWSER_SCRIPTS = frozenset(
     {"dev:demo", "browser:prepare", "browser:ui", "browser:debug", "browser:record"}
 )
+_PLAYWRIGHT = ("--filter", "@ci-coordinator/operator-ui", "exec", "playwright")
 _QUALITY_TASKS = frozenset({"check", "check:portable"})
 _API_TASKS = frozenset({"test:api", "test:api:deep"})
 _KNOWN_TASKS = (
@@ -139,6 +141,12 @@ def run(
             ) as descriptor:
                 for scope in _scopes(task_name):
                     admit_dependencies(identity, scope)
+                if task_name == "browser:install":
+                    status = _install_browser_packages(
+                        identity, arguments, child_environment, descriptor
+                    )
+                    if status != 0:
+                        return status
                 command, child_arguments = _command(identity, task_name, arguments, output_format)
                 if selection is not None:
                     child_arguments = (
@@ -263,16 +271,7 @@ def _command(
             *arguments,
         )
     if task_name == "browser:install":
-        return "pnpm", (
-            "--filter",
-            "@ci-coordinator/operator-ui",
-            "exec",
-            "playwright",
-            "install",
-            "--with-deps",
-            "chromium",
-            *arguments,
-        )
+        return "pnpm", (*_PLAYWRIGHT, "install", "chromium", *arguments)
     if task_name in _BROWSER_SCRIPTS:
         return "pnpm", ("--dir", "frontend", "run", task_name, *arguments)
     return python, (
@@ -283,6 +282,39 @@ def _command(
         output_format,
         *arguments,
     )
+
+
+def _install_browser_packages(
+    identity: InstanceIdentity,
+    arguments: Sequence[str],
+    environment: Mapping[str, str],
+    descriptor: int,
+) -> int:
+    """Install system packages in the caller's session, not a supervised one.
+
+    sudo reads its password from the controlling terminal, which a new session lacks.
+    """
+    selection = [value for value in arguments if value == "--dry-run" or value[:1] != "-"]
+    try:
+        process = subprocess.Popen(  # noqa: S603 - fixed provider argv
+            ["pnpm", *_PLAYWRIGHT, "install-deps", "chromium", *selection],  # noqa: S607
+            cwd=identity.repo_root,
+            env=dict(environment),
+            pass_fds=(descriptor,),
+        )
+    except OSError as error:
+        raise EnvironmentError(Reason.UNSUPPORTED_TOOL) from error
+    try:
+        returncode = process.wait()
+    except BaseException:
+        process.terminate()
+        try:
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        raise
+    return returncode if returncode >= 0 else 128 - returncode
 
 
 def _scopes(task_name: str) -> tuple[DependencyScope, ...]:
