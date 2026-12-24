@@ -31,28 +31,33 @@ export function ArchiveRetention({
   session,
   onChanged,
   onClose,
-  stale = false,
+  stale,
 }: {
   readonly page: ArchiveRead;
   readonly defaultRevision: number;
   readonly session: ControlPlaneSession | undefined;
   readonly onChanged: (result: RetentionResult) => void;
   readonly onClose: () => void;
-  readonly stale?: boolean;
+  /** Why an unsubmitted review may not continue; a submitted command is unaffected. */
+  readonly stale?: "evidence" | "attempt" | undefined;
 }) {
   const record = page.records[0];
   const [state, setState] = useState<State>({ kind: "idle" });
   const controller = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => controller.current?.abort(), []);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    heading.current?.focus();
+    return () => controller.current?.abort();
+  }, []);
   if (record === undefined) return null;
   const detail = record.detail;
+  const { workflowRunId, runAttempt } = record.header.attempt;
   const authorized = session?.roles.includes("configure") === true;
   async function preview(action: RetentionSelection["action"]) {
-    if (!authorized || controller.current || record === undefined || stale) return;
+    if (!authorized || controller.current || stale) return;
     const active = new AbortController();
     controller.current = active;
     setState({ kind: "previewing" });
-    const { workflowRunId, runAttempt } = record.header.attempt;
     try {
       const selection = retentionSelectionSchema.parse({
         installationId: page.query.installationId,
@@ -137,7 +142,9 @@ export function ArchiveRetention({
   return (
     <section className="archive-retention" aria-label="Optional detail retention">
       <div className="economics-subheading">
-        <h3>Optional detail retention</h3>
+        <h3 ref={heading} tabIndex={-1}>
+          Optional detail retention: run #{workflowRunId}, attempt {runAttempt}
+        </h3>
         <button
           type="button"
           className="button button--secondary"
@@ -174,14 +181,18 @@ export function ArchiveRetention({
         changing retention.
       </p>
       {stale && (state.kind === "idle" || state.kind === "review") ? (
-        <p role="status">Archive evidence changed. Close this review and open a fresh preview.</p>
+        <p role="status">
+          {stale === "evidence"
+            ? "Archive evidence changed. Close this review and open a fresh preview."
+            : `This panel changes only run #${workflowRunId}, attempt ${runAttempt}. Open that run to continue, or close this panel.`}
+        </p>
       ) : null}
       {state.kind === "idle" ? (
         <div className="economics-actions">
           <button
             type="button"
             className="button button--secondary"
-            disabled={!authorized || stale}
+            disabled={!authorized || stale !== undefined}
             onClick={() => void preview("apply_policy")}
           >
             <Eye className="button-icon" aria-hidden="true" />
@@ -190,7 +201,7 @@ export function ArchiveRetention({
           <button
             type="button"
             className="button button--secondary"
-            disabled={!authorized || stale}
+            disabled={!authorized || stale !== undefined}
             onClick={() => void preview("erase_details")}
           >
             <Trash2 className="button-icon" aria-hidden="true" />
@@ -230,7 +241,7 @@ export function ArchiveRetention({
               <button
                 type="button"
                 className="button button--primary"
-                disabled={!authorized || stale}
+                disabled={!authorized || stale !== undefined}
                 onClick={() => void apply(state)}
               >
                 Confirm reviewed change

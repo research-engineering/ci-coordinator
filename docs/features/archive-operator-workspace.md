@@ -84,6 +84,9 @@ witness remains necessary; a bundler-only pass is insufficient.
 - Historical records use keyset pagination. Jobs and available details are
   loaded for an explicit selected attempt. Settings and destructive previews
   are separate from the result table; preview never performs the mutation.
+  A retention panel names its run attempt and takes focus on opening. Under
+  another selected attempt an unsubmitted review is disabled, while a submitted
+  or uncertain command keeps its explicit identical retry.
 - A chart uses a fixed SVG coordinate space and a semantic table alternative.
   Unknown points break a line rather than connecting across missing evidence.
   Each scrollable table viewport is named and keyboard-focusable, including

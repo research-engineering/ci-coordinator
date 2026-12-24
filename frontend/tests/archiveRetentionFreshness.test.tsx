@@ -619,3 +619,125 @@ test("manual refresh does not weaken analytics' frozen configuration/data revisi
   );
   expect(screen.queryByText(/Step 1: success/)).not.toBeInTheDocument();
 });
+
+function serveTwoRuns(apply: (body: string) => Response) {
+  const previews: unknown[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/preview")) {
+        const selection = (await request.json()) as ReturnType<
+          typeof retentionPreview
+        >["preview"]["selection"];
+        previews.push(selection);
+        const value = preview();
+        value.preview.selection = selection;
+        return Response.json(value);
+      }
+      if (url.pathname.endsWith("/apply")) return apply(await request.text());
+      if (url.pathname.includes("/history/attempts/")) {
+        const run = Number(url.pathname.split("/").at(-3));
+        const value = detail();
+        value.query.workflowRunId = run;
+        const attempt = { ...value.record.header.attempt, workflowRunId: run };
+        value.record.header.attempt = attempt;
+        if (value.detailPayload) value.detailPayload.attempt = attempt;
+        return Response.json(value);
+      }
+      if (url.pathname.endsWith("/jobs")) {
+        const run = Number(url.searchParams.get("workflow_run_id"));
+        const value = jobs();
+        value.query.workflowRunId = run;
+        for (const { header } of value.records)
+          header.attempt = { ...header.attempt, workflowRunId: run };
+        return Response.json(value);
+      }
+      const value = archivePage();
+      const other = structuredClone(value.records);
+      for (const { header } of other) header.attempt = { ...header.attempt, workflowRunId: 103 };
+      value.records.push(...other);
+      return Response.json(value);
+    }),
+  );
+  return previews;
+}
+async function openRun(run: number) {
+  await userEvent.click(screen.getByRole("button", { name: "All retained runs" }));
+  await userEvent.click(await screen.findByRole("button", { name: new RegExp(`#${run}`) }));
+  await screen.findByRole("heading", { name: `Run #${run}, attempt 1` });
+  return screen.findByRole("button", { name: "Manage detail retention" });
+}
+
+test("an unsubmitted retention panel names its run and stays inactive under another run", async () => {
+  const applied: string[] = [];
+  const previews = serveTwoRuns((body) => {
+    applied.push(body);
+    return new Response(null, { status: 503 });
+  });
+  render(<ArchiveBrowser {...props()} />);
+  await userEvent.click(await screen.findByRole("button", { name: /#101/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "Manage detail retention" }));
+  expect(
+    screen.getByRole("heading", { name: "Optional detail retention: run #101, attempt 1" }),
+  ).toHaveFocus();
+  const actions = ["Preview current policy", "Preview detail deletion"];
+  for (const name of actions) expect(screen.getByRole("button", { name })).toBeEnabled();
+
+  expect(await openRun(103)).toBeDisabled();
+  expect(
+    screen.getByText("Detail retention is already open for run #101, attempt 1."),
+  ).toBeVisible();
+  expect(screen.getByText(/This panel changes only run #101, attempt 1/)).toBeVisible();
+  expect(screen.queryByText(/Archive evidence changed/)).not.toBeInTheDocument();
+  for (const name of actions) {
+    expect(screen.getByRole("button", { name })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name }));
+  }
+  expect(previews).toEqual([]);
+
+  await openRun(101);
+  expect(screen.queryByText(/This panel changes only/)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Preview detail deletion" }));
+  expect(await screen.findByRole("button", { name: "Confirm reviewed change" })).toBeEnabled();
+  expect(previews).toEqual([
+    expect.objectContaining({ keys: [{ workflowRunId: 101, runAttempt: 1 }] }),
+  ]);
+
+  await openRun(103);
+  expect(screen.getByRole("button", { name: "Confirm reviewed change" })).toBeDisabled();
+  await openRun(101);
+  expect(screen.getByRole("button", { name: "Confirm reviewed change" })).toBeEnabled();
+  expect(applied).toEqual([]);
+
+  await openRun(103);
+  await userEvent.click(screen.getByRole("button", { name: "Close" }));
+  await userEvent.click(screen.getByRole("button", { name: "Manage detail retention" }));
+  expect(
+    screen.getByRole("heading", { name: "Optional detail retention: run #103, attempt 1" }),
+  ).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Preview detail deletion" })).toBeEnabled();
+});
+
+test("an unresolved retention command stays retryable under another run", async () => {
+  const bodies: string[] = [];
+  serveTwoRuns((body) => {
+    bodies.push(body);
+    if (bodies.length === 1) throw new TypeError("lost retention receipt");
+    return Response.json({
+      outcome: "replayed",
+      operationId: (JSON.parse(body) as { operationId: string }).operationId,
+      dataRevision: 6,
+      preview: preview().preview,
+    });
+  });
+  render(<ArchiveBrowser {...props()} />);
+  await openRetention();
+  await userEvent.click(screen.getByRole("button", { name: "Confirm reviewed change" }));
+  await screen.findByText(/The result is unknown/);
+  expect(await openRun(103)).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "Confirm existing operation" }));
+  await screen.findByText(/Recorded operation for run #101, attempt 1/);
+  expect(bodies).toEqual([bodies[0], bodies[0]]);
+});

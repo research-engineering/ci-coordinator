@@ -14,6 +14,7 @@ import type {
 } from "../../api/ciEconomics/archiveRecordSchema";
 import type { RetentionResult } from "../../api/ciEconomics/archiveRetentionSchema";
 import type { HistoryStatus } from "../../api/ciEconomics/historyStatusSchema";
+import { type CiEconomicsAttemptIdentity, sameAttemptIdentity } from "../../api/ciEconomics/schema";
 import { sameScope } from "../../api/ciEconomics/sourceSchema";
 import type { ControlPlaneSession } from "../../api/controlPlaneIdentity/schema";
 import type { WorkbenchScope } from "../../api/workbench/client";
@@ -119,13 +120,13 @@ function ArchiveSelection({
   // Inactivity removes read subtrees, but must not retire the captured command.
   if (evidence.active !== active) setEvidence({ active, revision: evidence.revision + 1 });
   const evidenceRevision = evidence.revision;
+  const retentionAttempt = retentionPage?.page.records[0]?.header.attempt;
   function retentionResolved(result: RetentionResult) {
-    const attempt = retentionPage?.page.records[0]?.header.attempt;
-    if (!attempt) return;
+    if (!retentionAttempt) return;
     setRetentionReceipt({
       result,
-      workflowRunId: attempt.workflowRunId,
-      runAttempt: attempt.runAttempt,
+      workflowRunId: retentionAttempt.workflowRunId,
+      runAttempt: retentionAttempt.runAttempt,
     });
     if (result.dataRevision !== null) {
       const confirmed = result.dataRevision;
@@ -151,7 +152,7 @@ function ArchiveSelection({
             query={query}
             record={selected}
             onRetention={(page) => setRetentionPage({ page, revision: evidenceRevision })}
-            retentionOpen={retentionPage !== null}
+            retentionAttempt={retentionAttempt}
             inspection={inspection}
             refreshEpoch={evidenceRevision}
             minimumDataRevision={minimumDataRevision}
@@ -316,7 +317,15 @@ function ArchiveSelection({
           session={session}
           onChanged={retentionResolved}
           onClose={() => setRetentionPage(null)}
-          stale={retentionPage.revision !== evidenceRevision}
+          stale={
+            retentionPage.revision !== evidenceRevision
+              ? "evidence"
+              : selected !== null &&
+                  retentionAttempt !== undefined &&
+                  !sameAttemptIdentity(selected.header.attempt, retentionAttempt)
+                ? "attempt"
+                : undefined
+          }
         />
       ) : null}
       {gapRepair !== null ? (
@@ -414,7 +423,7 @@ function ArchiveAttempt({
   query,
   record,
   onRetention,
-  retentionOpen,
+  retentionAttempt,
   inspection,
   refreshEpoch,
   minimumDataRevision,
@@ -423,7 +432,7 @@ function ArchiveAttempt({
   readonly query: ArchiveQuery;
   readonly record: ArchiveRecord;
   readonly onRetention: (page: ArchiveRead) => void;
-  readonly retentionOpen: boolean;
+  readonly retentionAttempt: CiEconomicsAttemptIdentity | undefined;
   readonly inspection: ArchiveInspection | undefined;
   readonly refreshEpoch: number;
   readonly minimumDataRevision: number | undefined;
@@ -502,14 +511,22 @@ function ArchiveAttempt({
               </table>
             </ScrollableRegion>
             {inspection === undefined ? (
-              <button
-                type="button"
-                className="button button--secondary"
-                disabled={retentionOpen}
-                onClick={() => onRetention(page)}
-              >
-                Manage detail retention
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="button button--secondary"
+                  disabled={retentionAttempt !== undefined}
+                  onClick={() => onRetention(page)}
+                >
+                  Manage detail retention
+                </button>
+                {retentionAttempt ? (
+                  <p>
+                    Detail retention is already open for run #{retentionAttempt.workflowRunId},
+                    attempt {retentionAttempt.runAttempt}.
+                  </p>
+                ) : null}
+              </>
             ) : null}
           </>
         )}
