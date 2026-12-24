@@ -54,12 +54,14 @@ from ci_coordinator.persistence.compatibility_profile import (
 )
 from ci_coordinator.persistence.compatibility_repository import CurrentCompatibility
 from ci_coordinator.persistence.connection import create_postgres_engine
+from ci_coordinator.persistence.errors import PersistenceInvariantViolation
 from ci_coordinator.persistence.operator_override_repository import (
     DurableOperatorOverrideStore,
     PostgresOperatorOverrideUnitOfWork,
 )
 from ci_coordinator.persistence.schema import (
     audit_events,
+    config_epochs,
     issued_plan_envelopes,
     reconciliation_results,
 )
@@ -584,6 +586,51 @@ def test_workbench_fails_closed_when_projected_scope_disagrees_with_signed_state
 
             with pytest.raises(WorkbenchReadError):
                 await PostgresWorkbenchRepository(runtime_engine).load(OTHER_SCOPE, limit=10)
+        finally:
+            await runtime_engine.dispose()
+            await migration_engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_config_epoch_reads_fail_closed_when_scope_disagrees_with_the_epoch_identity(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        runtime_engine = create_postgres_engine(runtime_postgres_database_url)
+        migration_engine = create_postgres_engine(postgres_database_url)
+        draft = config_epoch_draft(installation_id=100, repository_id=200)
+        workbench = PostgresWorkbenchRepository(runtime_engine)
+
+        async def status(scope: RepositoryScope) -> tuple[str, ...]:
+            async with PostgresConfigEpochUnitOfWork(runtime_engine) as unit_of_work:
+                page = await unit_of_work.config_epochs.read_status(
+                    scope, after_epoch_id=None, limit=2
+                )
+            return tuple(item.epoch_id for item in page.epochs.items)
+
+        try:
+            async with PostgresConfigEpochUnitOfWork(runtime_engine) as unit_of_work:
+                await unit_of_work.config_epochs.register(draft)
+                await unit_of_work.commit()
+            admitted = await workbench.load(PRIMARY_SCOPE, limit=10)
+            assert tuple(item.epoch_id for item in admitted.config_epochs) == (draft.epoch_id,)
+            assert await status(PRIMARY_SCOPE) == (draft.epoch_id,)
+
+            async with migration_engine.begin() as connection:
+                await connection.execute(text("SET LOCAL session_replication_role = replica"))
+                relabelled = await connection.execute(
+                    update(config_epochs)
+                    .where(config_epochs.c.epoch_id == draft.epoch_id)
+                    .values(repository_id=OTHER_SCOPE.repository_id)
+                )
+                assert relabelled.rowcount == 1
+
+            with pytest.raises(WorkbenchReadError):
+                await workbench.load(OTHER_SCOPE, limit=10)
+            with pytest.raises(PersistenceInvariantViolation, match="summary is invalid"):
+                await status(OTHER_SCOPE)
         finally:
             await runtime_engine.dispose()
             await migration_engine.dispose()

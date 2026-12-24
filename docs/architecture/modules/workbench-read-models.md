@@ -57,7 +57,7 @@ or dispatch provider work.
 | Establish no stale pre-fence projection. | Capability admission and the projection execute in separate statements after the shared compatibility fence; neither retains a pre-fence snapshot. |
 | Bound work and output.                   | Every section query requests `limit + 1`; the extra row proves truncation and is never returned.                                                   |
 | Preserve stable order.                   | Every query has an explicit descending temporal key and deterministic identity tie-breaker.                                                        |
-| Bind scope to authority.                 | Plan and reconciliation scope columns are checked against signed or canonical records; audit scope is part of `inputHash` and `eventHash`.         |
+| Bind scope to authority.                 | Plan, reconciliation and config epoch scopes match signed, canonical or hashed identities; audit scope is part of `inputHash` and `eventHash`.     |
 | Fail closed on corrupt projections.      | Canonical decoders and per-event cryptographic integrity checks run before DTO construction.                                                       |
 | Do not overclaim ledger validity.        | A snapshot is `valid` only when the shared replay probe has verified a prefix through at least the snapshot ledger revision.                       |
 | Redact execution secrets.                | The view model omits plan signatures, bearer credentials, source config bytes, and reconciliation lease tokens.                                    |
