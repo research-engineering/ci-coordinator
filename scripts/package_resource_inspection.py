@@ -24,7 +24,7 @@ _CONSUMER_CONTRACT_LAB_RESOURCES = frozenset(
         "node-runtime-guard.cjs",
     }
 )
-_CAPACITY_QUALIFICATION_RESOURCES = frozenset({"capacity-qualification-profile.v1.json"})
+_CAPACITY_QUALIFICATION_RESOURCES = frozenset({"capacity-qualification-profile.v2.json"})
 _CI_ECONOMICS_RESOURCES = frozenset({"ci-economics-profile.v1.json"})
 _GITHUB_INGESTION_RESOURCES = frozenset({"webhook-ingestion-profile.v2.json"})
 _RUNTIME_SETTINGS_RESOURCES = frozenset(

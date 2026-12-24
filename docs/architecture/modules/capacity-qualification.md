@@ -77,7 +77,11 @@ is currently admitted between epochs.
 ## 4. Receipt Admission
 
 The exact packaged profile owns the complete metric domain, units, comparison
-operator, byte and time limits, and profile-level fixed budgets. Receipt
+operator, minimum sample counts, byte and time limits, and profile-level fixed
+budgets. A 99.9th-percentile metric needs 2995 samples, the smallest number whose
+maximum exceeds the true percentile with 95 percent confidence; other metrics
+need one. The affirmative value exposes the count behind every metric. A changed
+profile has a new digest, so receipts signed for the previous one are foreign. Receipt
 measurements are non-negative safe integers and contain one sorted unique row
 for every metric. Model construction and decoding share the same measurement
 cardinality and metric-identity byte bounds, while both signature-payload and
@@ -94,6 +98,7 @@ Qualified(r, expected, now) iff
   and MetricIds(r) = MetricIds(packagedProfile)
   and FixedBudgets(r) = FixedBudgets(packagedProfile)
   and forall m in r.measurements: m.observedValue <= m.budgetValue
+  and forall m in r.measurements: m.sampleCount >= MinimumSamples(packagedProfile, m)
   and r.observedAt <= r.issuedAt
   and r.validFrom <= now < r.validUntil
   and now - r.observedAt <= maximumEvidenceAge
@@ -147,7 +152,7 @@ current persistence operation consumes it.
 ## 6. Failure Semantics
 
 Capacity admission returns fixed codes for missing, malformed, signature,
-key, time, foreign-epoch, incomplete-domain, and budget failures. Audit
+key, time, foreign-epoch, incomplete-domain, sample-count, and budget failures. Audit
 retention assessment returns fixed codes for expired evidence, identity,
 successor, inventory, and capacity failures. Exception text and untrusted
 payloads are not part of either result.
@@ -161,6 +166,7 @@ Native witnesses must falsify at least:
 - exact receipt for another environment;
 - missing metric and weakened fixed-zero budget;
 - observed value above its signed budget;
+- percentile metric with fewer samples than the profile requires;
 - expired evidence;
 - forged replay scan;
 - checkpoint-link mutation;

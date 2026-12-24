@@ -2,7 +2,7 @@
 
 Status: owner-run how-to
 
-Last updated: 2026-08-22
+Last updated: 2026-12-24
 
 ## Outcome
 
@@ -39,15 +39,26 @@ no weaker.
 
 The service owner and platform owner must approve finite values for:
 
-| Budget                | Required measurement                                                                                                                      |
-|-----------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
-| HTTP admission        | offered rate, admitted rate, rejection rate, latency percentiles, retained bytes                                                          |
-| Webhook normalization | body-size distribution, worker occupancy, busy rejection, CPU time, parent-side process-serialization latency, event-loop heartbeat delay |
-| GitHub transport      | exchange concurrency, credential refresh wait, provider rate response                                                                     |
-| Reconciliation        | subjects per round, round duration, retry delay, stale work count                                                                         |
-| PostgreSQL            | transaction rate, lock wait, pool occupancy, query latency, storage growth                                                                |
-| Audit and history     | rows per day, bytes per row, replay throughput, retention horizon                                                                         |
-| Shutdown              | in-flight requests, drain duration, cleanup duration, forced termination count                                                            |
+| Budget                | Metrics in the signed receipt                                                                                                                                                                                                                                                                               | Kept only with the raw evidence                                           |
+|-----------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------|
+| HTTP admission        | `request-latency-p999-microseconds`, `readiness-latency-p999-microseconds`, `retained-request-body-bytes`, `transient-request-body-bytes`, `frontend-response-memory-bytes`                                                                                                                                 | offered, admitted, and rejection rate; other latency percentiles          |
+| Webhook normalization | `webhook-normalization-cpu-p999-microseconds`, `webhook-parent-serialization-p999-microseconds`, `event-loop-delay-p999-microseconds`                                                                                                                                                                       | body-size distribution, worker occupancy, busy rejection                  |
+| GitHub transport      | `provider-bulkhead-wait-p999-microseconds`, `full-ci-fallback-microseconds`                                                                                                                                                                                                                                 | exchange concurrency, credential refresh wait, provider rate response     |
+| Reconciliation        | `reconciliation-round-microseconds`, `reconciliation-stale-work-count`                                                                                                                                                                                                                                      | subjects per round, retry delay                                           |
+| PostgreSQL            | `database-query-p999-microseconds`, `database-lock-wait-p999-microseconds`, `database-pool-wait-p999-microseconds`, `database-storage-bytes`                                                                                                                                                                | transaction rate, pool occupancy, storage growth outside the audit ledger |
+| Audit and history     | `audit-live-row-count`, `audit-live-data-bytes`, `audit-growth-bytes-per-day`, `audit-key-binding-count`, `audit-wal-bytes`, `audit-quarantine-bytes`, `audit-backup-bytes`, `audit-backup-microseconds`, `audit-restore-microseconds`, `audit-replay-microseconds`, `audit-replay-temporary-storage-bytes` | rows per day, replay throughput, retention horizon                        |
+| Process and shutdown  | `process-resident-memory-bytes`, `shutdown-microseconds`, `forced-termination-count`, `safety-invariant-violation-count`                                                                                                                                                                                    | in-flight requests at the stop signal, cleanup duration                   |
+
+The packaged profile fixes the middle column: a receipt with another metric is
+rejected, so a budget from the last column cannot be part of the verdict. Bind
+those values through the workload, retention, and provider-capacity policy
+digests and review them separately.
+
+The profile also fixes a minimum sample count for each metric. A 99.9th
+percentile needs 2995 independent samples: with fewer, even the largest sample
+is below the true percentile in more than 5 percent of runs. The other metrics
+are totals, maxima, or single durations and need one sample. A receipt with
+fewer samples is `not_qualified`, and an admitted result reports every count.
 
 Each budget requires an alert threshold strictly below the hard resource limit.
 An unspecified limit is an unresolved obligation, not an infinite budget.
@@ -89,7 +100,7 @@ and end instants, and the complete acceptance identity. The measurement
 completion time is `observedAt`; it must not follow receipt issuance. Derive the
 conclusion from those artifacts in a separate canonical Ed25519-signed receipt
 whose metric domain exactly equals the packaged
-`capacity-qualification-profile.v1.json` domain.
+`capacity-qualification-profile.v2.json` domain.
 
 ```text
 CapacityQualified
