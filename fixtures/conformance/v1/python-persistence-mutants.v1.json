@@ -170,7 +170,7 @@
       "id": "PP10",
       "file": "backend/src/ci_coordinator/persistence/readiness.py",
       "operator": "skip-audit-chain-readiness",
-      "original": "if not verification.valid:",
+      "original": "if not verify_audit_chain_extension(last_record, records).valid:",
       "replacement": "if False:",
       "witnessId": "python.persistence.corrupt-chain-readiness",
       "requirementIds": [

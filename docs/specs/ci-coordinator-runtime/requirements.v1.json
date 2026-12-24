@@ -826,8 +826,8 @@
       "proofBindingRefs": ["proofkit/requirement-bindings.json"],
       "nonClaimRefs": ["NC-CI-RUNTIME-037"],
       "nonClaims": [
-        "This requirement does not prove an external checkpoint was signed, retained, monitored, or recoverable and does not authorize destructive retention before a separate persistence implementation and migration are admitted.",
-        "The chain-tip statement and its admission are library contracts; no installed command or service operation creates, signs, or admits a checkpoint."
+        "The chain-tip statement and its admission are library contracts; no installed command or service operation creates, signs, or admits a checkpoint.",
+        "This requirement does not prove an external checkpoint was signed, retained, monitored, or recoverable and does not authorize destructive retention before a separate persistence implementation and migration are admitted."
       ],
       "lifecycle": {"state": "active", "replacementRequirementIds": [], "evidenceRefs": []},
       "deferral": null,
