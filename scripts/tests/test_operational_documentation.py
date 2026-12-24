@@ -250,6 +250,25 @@ def test_guides_state_that_a_dynamic_policy_cannot_be_activated_yet(path: str) -
     assert "\n| CI-018 | **open** " in (ROOT / "ROADMAP.md").read_text()
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docs/architecture/modules/config-control.md",
+        "docs/how-to/coordinate-this-repository.md",
+        "docs/how-to/review-workflow-proposal.md",
+        "docs/how-to/run-shadow-pilot.md",
+    ],
+)
+def test_guides_state_that_policy_rules_are_recorded_but_not_evaluated(path: str) -> None:
+    guide = ROOT / path
+    roadmap = os.path.relpath(ROOT / "ROADMAP.md", guide.parent)
+    text = " ".join(guide.read_text().split())
+    assert f"open work under [CI-073]({roadmap})" in text, (
+        f"{path} describes policy rules without saying that they are not evaluated"
+    )
+    assert "\n| CI-073 | **open** " in (ROOT / "ROADMAP.md").read_text()
+
+
 @pytest.mark.parametrize("errexit", [False, True])
 def test_mismatched_epoch_sends_nothing_and_parent_continues(
     tmp_path: Path, environment: dict[str, str], errexit: bool

@@ -149,6 +149,11 @@ Abort on any unsafe omission, replay mismatch, missing expected signal,
 identity ambiguity, stale evidence, unavailable fallback, or provider drift.
 Remove coordinator routing without reconstructing the FullCI path.
 
+Check the native required checks in GitHub yourself to detect a missing or failed
+expected signal. The coordinator stores the policy's rules, expected signals and
+time windows but does not evaluate them yet, so it reports no such event. That
+evaluation is open work under [CI-073](../../ROADMAP.md).
+
 Treat the pilot as production-admission evidence only when the workbench and
 durable replay confirm exact run-attempt identity and the external owner also
 provides fallback-chaos, stable-gate, rollback, non-vacuous observation-window,

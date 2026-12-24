@@ -204,6 +204,14 @@ are unique and branch values within one rule are unique. Overlap between rules
 is legal and resolves by the explicit first-match relation; it is not silently
 reclassified as a set.
 
+`SelectedRule` defines how a consumer must read the rules; no runtime consumer
+exists yet. The running service interprets only `dynamicCi`. Rule mode, timing,
+expected signals and omitted signals are admitted, compiled, hashed, shown in a
+review diff and compared for equality by rollback coverage. Changing them changes
+no plan, provider request, reconciliation record or metric: reconciliation takes
+its signals from the issued plan and its windows from process settings. Rule
+evaluation is open work under [CI-073](../../../ROADMAP.md).
+
 An admitted epoch may have `dynamicCi = null`. That is ordinary observe-only
 state, not a projection error: the dynamic planner returns no candidate and the
 plan issuer retains FullCI. Policy admission and activation therefore cannot

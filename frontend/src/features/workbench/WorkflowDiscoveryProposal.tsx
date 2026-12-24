@@ -66,6 +66,12 @@ export function WorkflowDiscoveryProposal({
               ? "The source passed existing policy admission. It is not registered or active."
               : "No policy bytes were emitted because a required static identity is unproven."}
           </p>
+          {reviewable ? (
+            <p>
+              Activation records this policy. Its rules, expected signals and time windows are not
+              evaluated yet, so a missing or failed check is not reported from them.
+            </p>
+          ) : null}
         </div>
       </div>
       <RepositoryActivationControl

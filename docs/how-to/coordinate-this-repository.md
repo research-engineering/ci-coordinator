@@ -116,8 +116,11 @@ review and activation accept only the generated workflow proposal. Reviewing a
 registered custom policy is open work under [CI-018](../../ROADMAP.md). Until it
 is delivered, a qualification push receives signed FullCI, not a candidate plan.
 
-The policy's observation rule watches the existing native Full Check for pull
-requests targeting that default branch. Its `dynamicCi` section independently
+The policy's observation rule names the existing native Full Check for pull
+requests targeting that default branch. The rule is stored configuration: the
+running service does not evaluate policy rules yet, so it does not report a
+missing or failed Full Check from this policy. Evaluating them is open work under
+[CI-073](../../ROADMAP.md). The `dynamicCi` section independently
 contains the coordinated workflow's catalog and graph. Observation rules use
 exact branch membership; the qualification workflow's `ci-qualification/**`
 trigger is not an observation-rule branch pattern. Changing this observation

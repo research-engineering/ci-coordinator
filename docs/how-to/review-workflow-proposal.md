@@ -84,6 +84,12 @@ still equal the active baseline, reproduces the proposal, and uses the GitHub
 App to recheck the retained reviewer's current permission. The active pointer
 changes through one compare-and-swap transaction or does not change.
 
+Activation records the policy; it does not start monitoring. The service does not
+evaluate the policy's rules, expected signals or time windows yet, so a missing or
+failed check is not reported from them. That evaluation is open work under
+[CI-073](../../ROADMAP.md). To observe workflow runs, use
+[Observe Repository Runs](observe-repository-runs.md), which does not read the policy.
+
 ## 5. Interpret Failures
 
 | State                      | Meaning                                                          | Required action                                                            |
