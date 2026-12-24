@@ -197,6 +197,11 @@ def test_either_membership_direction_is_rejected(
             id="global-default-acl",
         ),
         pytest.param(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA ci_coordinator GRANT SELECT ON TABLES TO PUBLIC",
+            "runtime_role_unsafe",
+            id="schema-default-acl-for-public",
+        ),
+        pytest.param(
             "ALTER SCHEMA ci_coordinator OWNER TO {role}; SET LOCAL SESSION AUTHORIZATION {role}",
             "runtime_role_unsafe",
             id="runtime-role-is-schema-owner",
@@ -226,6 +231,20 @@ def test_each_unsafe_principal_fact_is_rejected(
         with pytest.raises(RuntimePrincipalAccessError) as rejection:
             operation(connection, RUNTIME_ROLE)
         assert rejection.value.code == code
+        connection.rollback()
+
+
+def test_public_default_access_outside_the_application_schema_is_accepted(
+    postgres_database_url: str,
+) -> None:
+    with psycopg.connect(to_psycopg_connection_string(postgres_database_url)) as connection:
+        _apply_drift(connection, "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC")
+        _apply_drift(
+            connection,
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC",
+        )
+        check_runtime_principal_access(connection, RUNTIME_ROLE)
+        apply_runtime_principal_access(connection, RUNTIME_ROLE)
         connection.rollback()
 
 

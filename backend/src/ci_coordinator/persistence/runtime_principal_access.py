@@ -476,7 +476,7 @@ def _require_principals(
         raise RuntimePrincipalAccessError("runtime_role_unsafe")
     if _role_owns_application_object(cursor, runtime_oid, application_schema):
         raise RuntimePrincipalAccessError("runtime_role_unsafe")
-    if _default_acl_mentions_role(cursor, runtime_oid, application_schema):
+    if _default_acl_reaches_role(cursor, runtime_oid, application_schema):
         raise RuntimePrincipalAccessError("runtime_role_unsafe")
     return runtime_oid
 
@@ -529,7 +529,7 @@ def _role_owns_application_object(
     return cursor.fetchone() != (False,)
 
 
-def _default_acl_mentions_role(
+def _default_acl_reaches_role(
     cursor: Cursor[DatabaseRow],
     role_oid: object,
     application_schema: str,
@@ -540,9 +540,9 @@ def _default_acl_mentions_role(
         "LEFT JOIN pg_catalog.pg_namespace AS namespace "
         "ON namespace.oid = default_acl.defaclnamespace "
         "CROSS JOIN LATERAL pg_catalog.aclexplode(default_acl.defaclacl) AS privilege "
-        "WHERE (default_acl.defaclnamespace = 0 OR namespace.nspname = %s) "
-        "AND privilege.grantee = %s)",
-        (application_schema, role_oid),
+        "WHERE (default_acl.defaclnamespace = 0 AND privilege.grantee = %s) "
+        "OR (namespace.nspname = %s AND privilege.grantee IN (0, %s)))",
+        (role_oid, application_schema, role_oid),
     )
     return cursor.fetchone() != (False,)
 

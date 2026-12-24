@@ -57,6 +57,11 @@ CheckSucceeds(M, R) iff
 granted role or the member. This excludes both privilege acquisition through a
 parent and privilege delegation to a child.
 
+`NoDefaultAclGrant(R, S)` means no default privilege, global or in `S`, names
+`R`, and none in `S` names PUBLIC: the runtime inherits what PUBLIC receives and
+refuses such a schema. PostgreSQL keeps ordinary PUBLIC grants in global default
+privileges, so those are accepted.
+
 `RestrictedLoginRole(R)` requires `LOGIN`, `NOINHERIT`, `NOSUPERUSER`,
 `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION`, and `NOBYPASSRLS`. The command
 rejects an unsafe role instead of silently changing platform-owned identity
