@@ -139,6 +139,11 @@ separate stage from shutdown: if the environment became stale, the watcher can
 stop while shutdown returns an explicit preparation remedy. Run preparation and
 retry ordinary shutdown. A newer watch session in that gap is not cancelled.
 
+Closing the terminal, or losing its SSH connection, stops a running `dev:*`
+command like Ctrl+C does. The watcher and the followed logs stop, the debugger
+restores the ordinary backend, and an unfinished `dev:up` is interrupted; run it
+again. Start a command with `nohup` when it must outlive the terminal.
+
 An ambiguous or forced watcher termination fences subsequent mutations. Diagnose
 that session with `dev:doctor`; do not delete lock files or use a global prune to
 force progress. Preserve an abandoned instance for owner-scoped inspection; a

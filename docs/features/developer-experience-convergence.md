@@ -398,6 +398,12 @@ global prune or resetting a database. Doctor reports the blocked owned session.
 Daemon-internal crash recovery and administrator intervention remain separate
 boundaries; absence of a client alone never qualifies them.
 
+SIGTERM and the SIGHUP of a closed terminal request the same termination: stop the
+owned client, restore the ordinary backend after debugging, then release the locks. The
+task process owns the terminal and forwards the request to the command in its own
+session. A command started with SIGHUP ignored, as by `nohup`, keeps running. The
+accepted cost is that closing the terminal also interrupts an unfinished startup.
+
 Finite provider commands of every mutation inherit the admitted instance mutation
 lease: ordinary startup, shutdown and reset, the startup stage of watch, and the
 debug transitions. Controller death therefore cannot release mutation authority

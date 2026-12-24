@@ -3,22 +3,27 @@ from __future__ import annotations
 import io
 import json
 import os
+import select
+import signal
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import pytest
 from scripts.dev_environment import cli
+from scripts.dev_environment.environment import dependency_lease
 from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
 from scripts.dev_environment.lifecycle import (
     OperationBlocked,
     OperationBusy,
+    TerminationRequest,
     instance_operation_lock,
+    sigterm_guard,
 )
 from scripts.dev_environment.secrets import ensure_instance_state
 
@@ -30,7 +35,7 @@ from pathlib import Path
 home = Path(__file__).resolve().parent
 plan = json.loads((home / "plan.json").read_text())
 arguments = sys.argv[1:]
-names = "version config stop up down port watch ps network volume inspect".split()
+names = "version config stop up down port watch logs ps network volume inspect".split()
 label = next(name for name in names if name in arguments)
 if arguments[0] == "compose":
     label = "compose " + label
@@ -46,8 +51,10 @@ def stop(_number, _frame):
     raise SystemExit(130)
 
 
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
 signal.signal(signal.SIGTERM, stop)
 note("began")
+signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTERM])
 status = plan["fail"].get(label, 0)
 if not plan["daemon"] and label != "compose version":
     status = 1
@@ -277,3 +284,159 @@ def test_a_provider_child_keeps_the_mutation_lock_after_its_controller_dies(
         docker.release()
         with instance_operation_lock(identity, timeout_seconds=10):
             assert docker.events()[-1] == f"ended {provider}"
+
+
+_TERMINAL_CLI = (
+    """
+import os, signal, sys, threading
+from pathlib import Path
+source, tools, terminal = sys.argv.pop(1), Path(sys.argv.pop(1)), int(sys.argv.pop(1))
+sys.path[:0] = [source, source + "/backend/src"]
+if terminal >= 0:
+    os.login_tty(terminal)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+from scripts.dev_environment import cli, compose, debug, logs
+
+
+def note(event):
+    with (tools / "events").open("a") as log:
+        log.write(event + " debugger\\n")
+
+
+class Debugger:
+    def __init__(self, project, *, operation_lease):
+        pass
+
+    def start(self):
+        note("began")
+        return debug.DebugEndpoint("127.0.0.1", 45678, "a" * 64, "awaiting_debugger", {})
+
+    def wait_ready(self, *, timeout_seconds):
+        threading.Event().wait(30)
+
+    def restore(self):
+        note("stopped")
+        return compose.LocalEndpoints("api", "ui", "postgres")
+
+
+cli.BackendDebugger = Debugger
+# A silent followed stream; the reader protocol has its own tests.
+logs.log_reader_invocation = lambda invocation: invocation
+"""
+    + _CLI
+)
+_TERMINAL_TASK = """
+import os, signal, sys
+from pathlib import Path
+source, _tools, terminal, root, state, operation = sys.argv[1:]
+os.login_tty(int(terminal))
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+sys.path.insert(0, source)
+from scripts.dev_environment import task
+task.admit_dependencies = lambda *_: None
+task._command = lambda *_: (sys.executable,
+    ("-c", os.environ["TERMINAL_CLI"], source, _tools, "-1", root, state, operation))
+raise SystemExit(task.run(["dev:" + operation], repo_root=Path(root), state_home=Path(state),
+    stdout=sys.stdout, stderr=sys.stderr))
+"""
+
+
+@pytest.mark.parametrize("hangup", [True, False], ids=["closed-terminal", "sigterm"])
+@pytest.mark.parametrize(
+    "program,operation,owned",
+    [
+        (_TERMINAL_CLI, "up", "compose up"),
+        (_TERMINAL_CLI, "watch", "compose watch"),
+        (_TERMINAL_CLI, "debug-backend", "debugger"),
+        (_TERMINAL_TASK, "watch", "compose watch"),
+        (_TERMINAL_TASK, "debug-backend", "debugger"),
+        (_TERMINAL_TASK, "logs", "logs"),
+    ],
+    ids=["up", "watch", "debug", "task-watch", "task-debug", "task-logs"],
+)
+def test_a_closed_terminal_ends_an_operation_like_sigterm(
+    prepared: tuple[InstanceIdentity, StandInDocker],
+    program: str,
+    operation: str,
+    owned: str,
+    hangup: bool,
+) -> None:
+    identity, docker = prepared
+    docker.plan(hold=[owned])
+    controller, terminal = os.openpty()
+    process: subprocess.Popen[bytes] | None = None
+    try:
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                program,
+                str(_SOURCE_ROOT),
+                str(docker.directory),
+                str(terminal),
+                str(identity.repo_root),
+                str(identity.state_home),
+                operation,
+            ],
+            env={**os.environ, "PATH": str(docker.directory), "TERMINAL_CLI": _TERMINAL_CLI},
+            pass_fds=(terminal,),
+        )
+        os.close(terminal)
+        terminal = -1
+
+        def running() -> bool:
+            assert process is not None and process.poll() is None
+            return f"began {owned}" in docker.events()
+
+        _await(running)
+        if hangup:
+            os.close(controller)
+            controller = -1
+        else:
+            process.terminate()
+
+        def exited() -> bool:
+            # An exiting session leader can wait until its terminal output is read.
+            if controller >= 0 and select.select([controller], [], [], 0)[0]:
+                with suppress(OSError):
+                    os.read(controller, 4096)
+            assert process is not None
+            return process.poll() is not None
+
+        _await(exited)
+        events = docker.events()
+        # A captured startup is killed; every supervised owner is asked to stop.
+        started = events.count(f"began {owned}")
+        assert events.count(f"stopped {owned}") == (0 if operation == "up" else started)
+        assert f"ended {owned}" not in events
+        # No hidden owner is left, and no fence blocks the next command.
+        with (
+            instance_operation_lock(identity),
+            dependency_lease(identity, exclusive=True),
+        ):
+            pass
+    finally:
+        docker.release()
+        for descriptor in (controller, terminal):
+            if descriptor >= 0:
+                os.close(descriptor)
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
+@pytest.mark.parametrize("ignored", [False, True], ids=["terminal", "nohup"])
+def test_termination_guard_respects_an_inherited_ignored_hangup(ignored: bool) -> None:
+    inherited: signal.Handlers = signal.SIG_IGN if ignored else signal.SIG_DFL
+    previous = signal.signal(signal.SIGHUP, inherited)
+    try:
+        expected = signal.SIGTERM if ignored else signal.SIGHUP
+        with pytest.raises(TerminationRequest) as caught, sigterm_guard():
+            # The default disposition would end the test process itself.
+            assert signal.getsignal(signal.SIGHUP) is not signal.SIG_DFL
+            signal.raise_signal(signal.SIGHUP)
+            signal.raise_signal(signal.SIGTERM)
+        assert caught.value.signal_number == expected
+        assert signal.getsignal(signal.SIGHUP) is inherited
+    finally:
+        signal.signal(signal.SIGHUP, previous)

@@ -112,7 +112,13 @@ def instance_operation_lock(
 
 @contextmanager
 def sigterm_guard() -> Iterator[None]:
-    previous = signal.getsignal(signal.SIGTERM)
+    """Turn SIGTERM or a closed terminal into one termination request with cleanup.
+
+    An inherited ignored SIGHUP stays ignored: `nohup` asks to outlive the terminal.
+    """
+    previous = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGHUP)}
+    if previous[signal.SIGHUP] is signal.SIG_IGN:
+        del previous[signal.SIGHUP]
     received = False
 
     def request_termination(
@@ -125,8 +131,10 @@ def sigterm_guard() -> Iterator[None]:
         received = True
         raise TerminationRequest(signal_number)
 
-    signal.signal(signal.SIGTERM, request_termination)
+    for number in previous:
+        signal.signal(number, request_termination)
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for number, handler in previous.items():
+            signal.signal(number, handler)
