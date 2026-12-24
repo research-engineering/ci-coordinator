@@ -63,11 +63,14 @@
   border-bottom: 1px solid var(--border);
 }
 .governance-summary {
-  grid-template-columns: 0.8fr 1fr 1.4fr 2.8fr;
+  grid-template-columns: 0.8fr 1fr 1fr 1.4fr minmax(13.5rem, 1.8fr);
   border: 1px solid var(--border);
   border-top: 0;
   border-radius: 0 0 var(--radius) var(--radius);
   box-shadow: var(--shadow);
+}
+:where(.governance-baseline) .governance-summary {
+  grid-template-columns: 0.8fr 1fr 1.4fr 2.8fr;
 }
 .governance-summary > div,
 .governance-rule-metadata > div {
@@ -93,12 +96,6 @@
   margin: 0;
   overflow-wrap: anywhere;
   font-size: 0.8rem;
-}
-.governance-summary code {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .governance-boundary {
   display: flex;

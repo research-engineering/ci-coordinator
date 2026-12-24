@@ -85,11 +85,6 @@
   color: var(--text-muted);
   font-size: 0.8rem;
 }
-.discovery-coordinate code {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .discovery-warning {
   display: flex;
   align-items: flex-start;

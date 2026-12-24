@@ -10,11 +10,16 @@ import { EconomicsError } from "../src/features/ciEconomics/EconomicsControls";
 import { ReportComparisonPanel } from "../src/features/ciEconomics/ReportComparisonPanel";
 import { EvidenceTabs } from "../src/features/workbench/EvidenceTabs";
 import { GovernanceBaselineApprovalControl } from "../src/features/workbench/GovernanceBaselineApprovalControl";
+import { GovernanceBaselineEvidence } from "../src/features/workbench/GovernanceBaselineEvidence";
 import { WorkbenchEvidence } from "../src/features/workbench/WorkbenchEvidence";
 import { WorkbenchSummary } from "../src/features/workbench/WorkbenchSummary";
+import { WorkflowDiscoveryPanel } from "../src/features/workbench/WorkflowDiscoveryPanel";
 import { economicsReport, economicsSource } from "./economicsConsoleFixture";
-import { workbenchFixture } from "./fixture";
-import { governanceBaselineApprovalFixture } from "./governanceBaselineFixture";
+import { applyStylesheets, workbenchFixture, workflowDiscoveryFixture } from "./fixture";
+import {
+  governanceBaselineApprovalFixture,
+  governanceBaselineRecordFixture,
+} from "./governanceBaselineFixture";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -45,6 +50,43 @@ test("an old clipboard result cannot label a new identity copied", async () => {
   await act(async () => pending.resolve());
   expect(screen.getByRole("status")).toBeEmptyDOMElement();
   expect(screen.getByRole("button", { name: "Copy identifier second-identity" })).toBeEnabled();
+});
+
+test("governance and workflow evidence gives access to every identifier in full", async () => {
+  applyStylesheets("workbench", "governanceObservation", "workflowDiscovery");
+  const baseline = governanceBaselineRecordFixture();
+  const report = workflowDiscoveryFixture();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(report)),
+  );
+  render(
+    <>
+      <GovernanceBaselineEvidence record={baseline} />
+      <WorkflowDiscoveryPanel
+        authorityRevision={0}
+        expectedActive={null}
+        onConfirmed={vi.fn()}
+        onRefreshSnapshot={vi.fn()}
+        scope={{ installationId: 1, repositoryId: 1, limit: 25 }}
+        session={undefined}
+        snapshotLoading={false}
+        snapshotReadRevision={0}
+      />
+    </>,
+  );
+  await userEvent.click(await screen.findByText("Exact source set"));
+  for (const disclosure of screen.getAllByLabelText(/^Inspect identifier /))
+    await userEvent.click(disclosure);
+  for (const value of [
+    baseline.pointer.stateDigest,
+    report.sources[0]?.blobSha ?? "",
+    report.revision,
+  ]) {
+    const shown = screen.getByText(value);
+    expect(shown).toBeVisible();
+    expect(getComputedStyle(shown).textOverflow).not.toBe("ellipsis");
+  }
 });
 
 test("ledger revisions are identifiers, not grouped quantities", () => {

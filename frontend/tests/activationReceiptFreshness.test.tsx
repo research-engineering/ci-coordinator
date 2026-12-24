@@ -1,6 +1,7 @@
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
+import { shortIdentity } from "../src/domain/format";
 import { RepositoryActivationControl } from "../src/features/workbench/RepositoryActivationControl";
 import { useConfigActivation } from "../src/features/workbench/useConfigActivation";
 import { useRepositoryAttestation } from "../src/features/workbench/useRepositoryAttestation";
@@ -304,6 +305,8 @@ test("receipt is historical while the separately observed current configuration 
   );
   expect(screen.getByText("Activation recorded at revision 2")).toBeVisible();
   expect(screen.getByText(/Current observed revision 3/)).toBeVisible();
+  await userEvent.click(screen.getByLabelText(`Inspect identifier ${shortIdentity(C3.epochId)}`));
+  expect(screen.getByText(C3.epochId)).toBeVisible();
   expect(screen.queryByText(/now authoritative/)).not.toBeInTheDocument();
   expect(props.onConfirmed).toHaveBeenCalledWith(T2);
 });

@@ -1,5 +1,6 @@
 import { CheckCircle2, ShieldCheck } from "lucide-react";
 import type { GovernanceBaselineRecord } from "../../api/governanceBaseline/schema";
+import { IdentityDisclosure } from "../../components/IdentityDisclosure";
 import { StatusBadge } from "../../components/StatusBadge";
 import { formatDateTime } from "../../domain/format";
 import { GovernanceRuleEvidence } from "./GovernanceRuleEvidence";
@@ -37,7 +38,12 @@ export function GovernanceBaselineEvidence({
         <Metadata label="Approved by" value={record.actor} />
         <Metadata label="Reason" value={record.reason} />
         <Metadata label="Observed" value={formatDateTime(record.observedAt)} />
-        <Metadata label="State digest" value={record.pointer.stateDigest} code />
+        <div>
+          <dt>State digest</dt>
+          <dd>
+            <IdentityDisclosure value={record.pointer.stateDigest} />
+          </dd>
+        </div>
       </dl>
       <details className="governance-baseline-details">
         <summary>Retained baseline evidence</summary>

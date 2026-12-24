@@ -16,6 +16,7 @@ import type {
 } from "../../api/repositoryAttestation/client";
 import type { WorkbenchScope } from "../../api/workbench/client";
 import type { WorkflowDiscoveryReport } from "../../api/workflowDiscovery/schema";
+import { IdentityDisclosure } from "../../components/IdentityDisclosure";
 import { StatusBadge } from "../../components/StatusBadge";
 import { reviewHint } from "./navigation";
 import { useConfigActivation } from "./useConfigActivation";
@@ -379,18 +380,18 @@ function CurrentConfiguration({
 }) {
   return (
     <div className="proposal-activation-notice" role="status">
-      <span>
+      <div>
         {active === undefined ? (
           "Current configuration is unproved."
         ) : active === null ? (
           "No active configuration was observed."
         ) : (
           <>
-            Current observed revision {active.revision}, epoch{" "}
-            <code title={active.epochId}>{active.epochId.slice(0, 12)}</code>.
+            Current observed revision {active.revision}, epoch
+            <IdentityDisclosure value={active.epochId} />
           </>
         )}
-      </span>
+      </div>
       <button
         type="button"
         className="icon-button"

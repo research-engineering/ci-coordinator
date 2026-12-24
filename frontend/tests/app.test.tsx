@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "../src/App";
+import { shortIdentity } from "../src/domain/format";
 import { ciEconomicsAttemptPageFixture } from "./ciEconomicsFixture";
 import { economicsSourcePage } from "./economicsConsoleFixture";
 import {
@@ -423,6 +424,9 @@ test.each([false, true])(
     expect(screen.getByText("Classic branch protection").nextElementSibling).toHaveTextContent(
       /^Not observed$/,
     );
+    const { stateDigest } = body.observation;
+    await user.click(screen.getByLabelText(`Inspect identifier ${shortIdentity(stateDigest)}`));
+    expect(screen.getByText(stateDigest)).toBeVisible();
     if (empty) {
       expect(screen.getByText("No active ruleset rules reported")).toBeVisible();
       expect(screen.getByText("Branch protection remains unverified.")).toBeVisible();
