@@ -244,7 +244,7 @@ class TransactionalHistoryStore:
 
     @asynccontextmanager
     async def _request_transaction(self) -> AsyncIterator[PostgresHistoryUnitOfWork]:
-        """Report failed storage or contradictory rows; leave any other error to the caller."""
+        """Report failed storage and any ValueError, which marks contradictory stored evidence."""
         try:
             async with self._unit_of_work() as transaction:
                 yield transaction
