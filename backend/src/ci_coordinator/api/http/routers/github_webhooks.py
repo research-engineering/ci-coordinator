@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal, Never
+from typing import Final, Literal, Never
 
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
@@ -30,6 +30,8 @@ from ci_coordinator.github_ingestion import (
 from ci_coordinator.identity_admission import RejectedIdentity, has_canonical_webhook_signature
 
 GITHUB_WEBHOOK_PATH = "/webhooks/github"
+# GitHub stops waiting after 10 seconds. The rest is left for connecting and proxies.
+GITHUB_WEBHOOK_TIMEOUT_SECONDS: Final = 8
 _IDENTITY_HEADER_NAMES = frozenset({"x-github-delivery", "x-github-event", "x-hub-signature-256"})
 
 
@@ -42,6 +44,7 @@ def github_webhook_body_limit() -> BodyLimitPolicy:
         overload_response={"ok": False, "error": "webhook ingestion overloaded"},
         timeout_response={"ok": False, "error": "webhook ingestion unavailable"},
         reject_headers=_reject_unsigned_delivery,
+        timeout_seconds=GITHUB_WEBHOOK_TIMEOUT_SECONDS,
     )
 
 

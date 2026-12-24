@@ -38,6 +38,8 @@ class BodyLimitPolicy:
     methods: frozenset[str] = frozenset({"POST"})
     # Rejects a request whose header lines alone prove that its body cannot be admitted.
     reject_headers: Callable[[RawHeaders], HeaderRejection | None] | None = None
+    # Shortens the runtime request deadline for this route; it can never extend it.
+    timeout_seconds: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.path) is not str or not self.path.startswith("/"):

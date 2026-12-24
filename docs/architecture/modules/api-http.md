@@ -256,6 +256,12 @@ admitted seed was offered to the process-local preparation worker, otherwise
 `downstream: none`. Neither outcome proves durable queuing, completed
 preparation, a reconciliation transition, or a planning decision. `202` is forbidden until a durable inbox owns later processing.
 
+GitHub [stops waiting](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks)
+10 seconds after it sends a delivery. The webhook route therefore has its own
+deadline of 8 seconds, or the configured request timeout when that is shorter. A
+delivery that cannot finish in time is refused with `503` while GitHub still
+listens, instead of being recorded here and marked as failed there.
+
 Every non-liveness HTTP route is inside one runtime-owned absolute deadline.
 Body-bearing routes additionally require an exact method-and-path byte maximum,
 a path-isolated no-queue body lane, and one process-wide weighted retained-body

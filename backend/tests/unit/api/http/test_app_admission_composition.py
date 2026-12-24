@@ -26,6 +26,7 @@ from ci_coordinator.api.http.app import (
 )
 from ci_coordinator.api.http.dependencies import (
     ConfigManagementRouteDependencies,
+    GitHubWebhookRouteDependencies,
     GovernanceBaselineRouteDependencies,
     GovernanceComparisonRouteDependencies,
     GovernanceObservationRouteDependencies,
@@ -36,6 +37,7 @@ from ci_coordinator.api.http.dependencies import (
     ProviderInventoryRouteDependencies,
     WorkbenchRouteDependencies,
 )
+from ci_coordinator.api.http.routers import github_webhooks
 from ci_coordinator.api.http.routers.config_management import (
     CONFIG_EPOCHS_PATH,
     CONFIG_VALIDATIONS_PATH,
@@ -45,6 +47,7 @@ from ci_coordinator.api.http.routers.operator_controls import (
     MAX_OPERATOR_OVERRIDE_BODY_BYTES,
     OPERATOR_OVERRIDE_PATH,
 )
+from ci_coordinator.api.http.webhook_ingress import WebhookIngressCommand, WebhookIngressResult
 from ci_coordinator.observability import ReadinessStatus, RuntimeMetrics
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 
@@ -238,6 +241,34 @@ def test_composed_application_deadline_covers_body_reception() -> None:
     assert work.entered.empty()
 
 
+def test_composed_webhook_deadline_ends_while_github_still_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert github_webhooks.GITHUB_WEBHOOK_TIMEOUT_SECONDS < 10
+    monkeypatch.setattr(github_webhooks, "GITHUB_WEBHOOK_TIMEOUT_SECONDS", 1)
+
+    async def stalled(_: WebhookIngressCommand, /) -> WebhookIngressResult:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    app = create_app(
+        HttpRouteDependencies(webhook=GitHubWebhookRouteDependencies(webhook_ingress=stalled)),
+        request_timeout_seconds=15,
+        include_operator_ui=False,
+    )
+    signature = (b"x-hub-signature-256", b"sha256=" + b"a" * 64)
+
+    async def scenario() -> _Response:
+        return await asyncio.wait_for(
+            _send(app, ("POST", "/webhooks/github", b"{}"), headers=(signature,)), timeout=3
+        )
+
+    assert asyncio.run(scenario()) == (
+        503,
+        {"ok": False, "error": "webhook ingestion unavailable"},
+    )
+
+
 class _FailedProvider:
     """An operator query whose provider-backed repository access cannot be observed."""
 
@@ -319,7 +350,9 @@ async def _request_during_held_work(
     return overflow.result(), [task.result() for task in tasks]
 
 
-async def _send(app: FastAPI, request: _HttpRequest) -> _Response:
+async def _send(
+    app: FastAPI, request: _HttpRequest, *, headers: tuple[tuple[bytes, bytes], ...] = ()
+) -> _Response:
     """Send one ASGI request; a body of None never arrives."""
     method, path, body = request
     status = 0
@@ -350,7 +383,7 @@ async def _send(app: FastAPI, request: _HttpRequest) -> _Response:
         "raw_path": path.encode("ascii"),
         "root_path": "",
         "query_string": b"",
-        "headers": [(b"content-type", b"application/json")],
+        "headers": [(b"content-type", b"application/json"), *headers],
         "client": ("127.0.0.1", 1),
         "server": ("127.0.0.1", 80),
     }

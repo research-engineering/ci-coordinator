@@ -470,6 +470,7 @@ def _request_admission_policies(
             methods=policy.methods,
             overload_response=policy.overload_response,
             timeout_response=policy.timeout_response,
+            timeout_seconds=policy.timeout_seconds,
         )
         for policy in _body_limit_policies(routes)
         if (policy.path, policy.methods) not in config_identities
