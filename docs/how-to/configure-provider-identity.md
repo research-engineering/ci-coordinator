@@ -148,7 +148,10 @@ Provision an independent random 32-byte session key encoded as canonical
 unpadded base64url (43 characters). It, the browser client secret and the GitHub
 OAuth secret must be distinct. Supply the browser client secret exactly as
 Keycloak shows it, without URL-encoding it yourself: Keycloak form-decodes Basic
-credentials, so the coordinator escapes `+`, `%` and non-ASCII characters. Follow the
+credentials, so the coordinator escapes `+`, `%` and non-ASCII characters. An
+earlier coordinator version did not, so a deployment may have stored a URL-encoded
+copy of the secret to make sign-in work. Replace that copy with the exact Keycloak
+value in the same step as the upgrade; the encoded copy no longer matches. Follow the
 [file-secret constraints and mounts](deploy-container.md#mount-secret-files),
 then restart the owned service. Never pass the secret values to the frontend.
 
