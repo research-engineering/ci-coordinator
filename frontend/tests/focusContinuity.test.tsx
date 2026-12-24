@@ -158,6 +158,8 @@ test("a disabled field set does not hold the position of its own control", async
   expect(button("Add")).toHaveFocus();
 });
 
+const key = (name: string) => () =>
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: name });
 const interim: readonly (readonly [string, boolean, () => unknown])[] = [
   ["nothing else", false, () => undefined],
   ["a second of waiting", false, () => act(() => vi.advanceTimersByTimeAsync(1_000))],
@@ -167,7 +169,25 @@ const interim: readonly (readonly [string, boolean, () => unknown])[] = [
     true,
     async () => {
       await act(() => vi.advanceTimersByTimeAsync(1_000));
-      fireEvent.keyDown(document.activeElement ?? document.body, { key: "PageDown" });
+      key("PageDown")();
+    },
+  ],
+  [
+    "repeated and modifier keys",
+    false,
+    async () => {
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      key("Enter")();
+      key("Control")();
+    },
+  ],
+  [
+    "a wheel turn and a repeated key",
+    true,
+    async () => {
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      fireEvent.wheel(document.body);
+      key("Enter")();
     },
   ],
 ];
@@ -190,6 +210,47 @@ test.each(interim)(
     expect(focus).toHaveBeenCalledOnce();
     expect(focus.mock.lastCall?.[0]?.preventScroll ?? false).toBe(preventScroll);
     expect(heading("Panel")).toHaveFocus();
+  },
+);
+
+const controls = {
+  button: <button type="button">Action</button>,
+  link: <a href="#run">Action</a>,
+  field: <input />,
+};
+test.each([
+  ["button", ["PageDown"], true],
+  ["button", ["PageUp"], true],
+  ["button", ["ArrowDown"], true],
+  ["button", ["ArrowUp"], true],
+  ["button", ["Home"], true],
+  ["button", ["End"], true],
+  ["button", ["PageDown", "Control"], true],
+  ["button", ["PageDown", "Enter"], false],
+  ["button", ["PageDown", " "], false],
+  ["button", ["PageDown", "Tab"], false],
+  ["button", ["Control"], false],
+  ["link", [" "], true],
+  ["field", ["ArrowDown"], false],
+  ["field", [" "], false],
+  ["field", ["PageDown"], true],
+] as const)(
+  "an enabled %s removed after the keys %j hands focus to its heading with scrolling prevented: %s",
+  async (name, keys, preventScroll) => {
+    const panel = (control?: ReactNode) => (
+      <section>
+        <h2>Panel</h2>
+        {control}
+      </section>
+    );
+    const view = render(<Shell>{panel(controls[name])}</Shell>);
+    heading("Panel").parentElement?.querySelector<HTMLElement>("button, a, input")?.focus();
+    key("Enter")();
+    for (const next of keys) key(next)();
+    const focus = vi.spyOn(heading("Panel"), "focus");
+    await show(view, panel());
+    expect(focus).toHaveBeenCalledOnce();
+    expect(focus.mock.lastCall?.[0]?.preventScroll ?? false).toBe(preventScroll);
   },
 );
 

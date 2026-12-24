@@ -54,8 +54,6 @@ export function ArchiveRetention({
   if (record === undefined) return null;
   const detail = record.detail;
   const deleted = deletedEarly(detail, page.observedAt);
-  const reviewedState = (reviewed: typeof detail) =>
-    deletedEarly(reviewed, page.observedAt) ? "deleted" : reviewed.state.replaceAll("_", " ");
   const { workflowRunId, runAttempt } = record.header.attempt;
   const authorized = session?.roles.includes("configure") === true;
   async function preview(action: RetentionSelection["action"]) {
@@ -231,14 +229,14 @@ export function ArchiveRetention({
             {state.preview.preview.effects.map((effect) => (
               <li key={`${effect.key.workflowRunId}:${effect.key.runAttempt}`}>
                 Run #{effect.key.workflowRunId} / {effect.key.runAttempt}:{" "}
-                {reviewedState(effect.before)} to {reviewedState(effect.after)};{" "}
+                {reviewedStates(effect, state.command.selection.action, deleted)};{" "}
                 {effect.deletePayload ? (
                   "step details will be deleted now"
                 ) : effect.after.expiresAt === null ? (
                   "expiry none"
                 ) : (
                   <>
-                    {deletedEarly(effect.after, page.observedAt) ? "planned expiry" : "expiry"}{" "}
+                    {deleted ? "planned expiry" : "expiry"}{" "}
                     <time dateTime={effect.after.expiresAt}>
                       {formatDateTime(effect.after.expiresAt)}
                     </time>
@@ -291,6 +289,22 @@ export function ArchiveRetention({
       ) : null}
     </section>
   );
+}
+
+/**
+ * Names the states of a review. It is newer than the page, so an expiry date may have passed since
+ * the page was read: only a deletion that the page already shows, or that the change makes, is early.
+ */
+function reviewedStates(
+  { before, after }: RetentionPreview["preview"]["effects"][number],
+  action: RetentionSelection["action"],
+  deleted: boolean,
+): string {
+  const deletes =
+    before.state === "retained" && (action === "erase_details" || after.expiresAt === null);
+  const name = (state: typeof before.state, early: boolean) =>
+    state === "expired" && early ? "deleted" : state.replaceAll("_", " ");
+  return `${name(before.state, deleted)} to ${name(after.state, deleted || deletes)}`;
 }
 
 /** An expiry date is only planned: details deleted before it never reached it. */

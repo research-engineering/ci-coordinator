@@ -836,6 +836,53 @@ test.each([
   },
 );
 
+const EXPIRED = { state: "expired", content: "expired" } as const;
+test.each([
+  ["its current expiry", "2026-10-12T09:59:00Z", EXPIRED, EXPIRED, "expired to expired"],
+  [
+    "a shorter duration",
+    "2026-10-11T09:59:00Z",
+    {},
+    {
+      ...EXPIRED,
+      expiresAt: "2026-10-11T10:00:00Z",
+      appliedPolicy: { mode: "days", days: 29, anchor: "first_successful_detail_import" },
+    },
+    "retained to expired",
+  ],
+  [
+    "disabled retention",
+    "2026-10-12T09:59:00Z",
+    {},
+    { ...EXPIRED, expiresAt: null, appliedPolicy: { mode: "disabled" } },
+    "retained to deleted",
+  ],
+] as const)(
+  "a review a minute newer than its page names a removal by %s",
+  async (_, observedAt, before, after, states) => {
+    const reviewed = preview();
+    const { detail: retained } = detail();
+    reviewed.preview.effects = [
+      {
+        key: { workflowRunId: 101, runAttempt: 1 },
+        before: { ...retained, ...before },
+        after: { ...retained, ...after },
+        payloadBytes: 128,
+        deletePayload: true,
+      },
+    ];
+    const page = { ...jobs(), observedAt };
+    const review = await reviewRetention("Preview current policy", reviewed, page);
+    const panel = screen.getByRole("region", { name: "Optional detail retention" });
+    expect(within(panel).getByText("Detail content").nextElementSibling).toHaveTextContent(
+      /^retained$/,
+    );
+    expect(within(review).getByRole("listitem")).toHaveTextContent(
+      `Run #101 / 1: ${states}; step details will be deleted now.`,
+    );
+  },
+);
+
 test("a policy review that keeps the content shows its new expiry, not a deletion", async () => {
   const reviewed = preview();
   const before = detail().detail;

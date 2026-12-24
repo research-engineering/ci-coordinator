@@ -487,6 +487,40 @@ test("an answer does not scroll an operator back who scrolled on", async ({ page
   expect(await scrollTop(page)).toBe(position);
 });
 
+test("a repeated read does not scroll an operator back who scrolled on by key", async ({
+  page,
+}) => {
+  await serve(page, () => undefined);
+  const answer = Promise.withResolvers<void>();
+  let reads = 0;
+  await page.route(
+    ({ pathname }) => pathname.endsWith("/history"),
+    async (route) => {
+      reads += 1;
+      if (reads === 2)
+        return route.fulfill({ status: 503, json: { ok: false, error: "unavailable" } });
+      if (reads === 3) await answer.promise;
+      return route.fallback();
+    },
+  );
+  await open(page, `${repository("economics")}&economicsTab=history`);
+  await expect(button(page, /#101/)).toBeVisible();
+  await button(page, "Refresh evidence").first().click();
+  const retry = button(page, "Retry");
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => reads).toBe(3);
+  await expect(retry).toBeFocused();
+  await page.keyboard.press("PageDown");
+  await page.keyboard.press("PageDown");
+  const title = heading(page, "Actions history");
+  await expect(title).not.toBeInViewport();
+  answer.resolve();
+  await expect(retry).toBeHidden();
+  await expect(title).toBeFocused();
+  await expect(title).not.toBeInViewport();
+});
+
 test("an action in place gets its control back after a slow answer", async ({ page }) => {
   await serve(
     page,
