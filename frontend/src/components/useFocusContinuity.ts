@@ -2,6 +2,7 @@ import { type RefObject, useEffect } from "react";
 
 const LANDINGS = ":scope > legend, h1, h2, h3, h4, section[tabindex='-1']";
 const UNAVAILABLE = "[hidden], details:not([open]), .loading-state";
+const FIELDS = "input, select, textarea";
 const PENDING_LIMIT_MS = 1_000;
 
 /**
@@ -72,11 +73,11 @@ export function useFocusContinuity(root: RefObject<HTMLElement | null>) {
     function wheeled() {
       scrolled = true;
     }
-    function pressed() {
+    function pressed({ key }: KeyboardEvent) {
       keyHeld = true;
-      // Outside the Tab order there is no control, so the key can only scroll the page.
       const active = document.activeElement;
-      scrolled = !(active instanceof HTMLElement && active.tabIndex >= 0);
+      if (scrollsPage(key, active)) scrolled = true;
+      else if (startsAction(key, active)) scrolled = false;
     }
     function released() {
       keyHeld = false;
@@ -108,6 +109,19 @@ export function useFocusContinuity(root: RefObject<HTMLElement | null>) {
 function focusIsLost(): boolean {
   const active = document.activeElement;
   return active === null || active === document.body || active.matches(":disabled");
+}
+
+/** The page scrolls by a key that the focused element does not use itself. */
+function scrollsPage(key: string, focused: Element | null): boolean {
+  if (key === " ") return !focused?.matches(`button, summary, ${FIELDS}`);
+  if (key === "ArrowDown" || key === "ArrowUp") return !focused?.matches(FIELDS);
+  return ["End", "Home", "PageDown", "PageUp"].includes(key);
+}
+
+/** Tab moves to a control, Enter and Space use it; any other key, such as Control, does neither. */
+function startsAction(key: string, focused: Element | null): boolean {
+  if (key === "Tab" || key === " ") return true;
+  return key === "Enter" && focused instanceof HTMLElement && focused.tabIndex >= 0;
 }
 
 function landing(container: HTMLElement): HTMLElement | undefined {
