@@ -18,7 +18,7 @@ const INITIAL: ObservationConfiguration = {
   backfillDays: 1,
 };
 type WriteState =
-  | { readonly kind: "idle" }
+  | { readonly kind: "idle"; readonly savedRevision?: number }
   | { readonly kind: "pending" | "uncertain"; readonly command: ObservationCommand }
   | { readonly kind: "rejected"; readonly message: string };
 
@@ -72,7 +72,7 @@ export function ObservationEditor({
         setBase(result.value.snapshot);
         setDraft(result.value.snapshot.configuration);
         setOperationId(crypto.randomUUID());
-        setWrite({ kind: "idle" });
+        setWrite({ kind: "idle", savedRevision: result.value.snapshot.revision });
         onSaved();
       } else if (result.kind === "ready") {
         setWrite({
@@ -170,6 +170,11 @@ export function ObservationEditor({
           Pause stops new discovery; registered runs continue collecting. Retained evidence is not
           deleted.
         </span>
+      </div>
+      <div role="status">
+        {write.kind === "idle" && write.savedRevision !== undefined && !changed && !newer ? (
+          <p className="economics-prompt">Configuration saved as revision {write.savedRevision}.</p>
+        ) : null}
       </div>
       {newer ? (
         <p className="economics-prompt" role="status">

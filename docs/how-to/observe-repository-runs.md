@@ -28,6 +28,8 @@ Observation does not enable selective CI or measure process CPU automatically.
 
 The saved configuration survives closing the browser and service restart.
 The visible enabled view refreshes every 15 seconds after successful reads.
+Only a refresh you request and a confirmed save are announced to assistive
+technology; an automatic refresh changes the text silently.
 An unavailable read retains explicitly stale evidence and stops automatic retry;
 use refresh after resolving access or provider availability.
 

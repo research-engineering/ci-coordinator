@@ -36,7 +36,11 @@ export function HistoryPanel({
       <div className="economics-subheading">
         <h2>Actions history</h2>
         <div className="economics-actions">
-          <span role="status" className="history-refresh-status">
+          <span
+            role="status"
+            aria-live={state.polled ? "off" : "polite"}
+            className="history-refresh-status"
+          >
             {state.refreshing ? (
               <RefreshCw aria-hidden="true" className="history-refreshing" />
             ) : null}
@@ -46,7 +50,7 @@ export function HistoryPanel({
                 ? "Refresh failed"
                 : "Latest recorded status"}
           </span>
-          <EconomicsRefresh onClick={refresh} disabled={state.refreshing} />
+          <EconomicsRefresh onClick={refresh} />
         </div>
       </div>
       {state.failure ? <EconomicsError failure={state.failure} onRetry={refresh} /> : null}

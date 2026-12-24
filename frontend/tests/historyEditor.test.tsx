@@ -119,7 +119,10 @@ test("explicit range, retention, workflow and quota configure once then pause an
   await userEvent.click(screen.getByRole("checkbox", { name: "Collection enabled" }));
   await userEvent.click(screen.getByRole("button", { name: "Save history" }));
   await screen.findByText(/Saved revision 2\./);
+  const saved = screen.getByText("Configuration saved as revision 2.");
+  expect(saved.parentElement).toHaveAttribute("role", "status");
   await userEvent.click(screen.getByRole("checkbox", { name: "Rescan the configured history" }));
+  expect(saved).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Save history" }));
   await screen.findByText(/Saved revision 3\./);
   expect(commands.map((command) => command.expectedRevision)).toEqual([0, 1, 2]);
@@ -290,6 +293,7 @@ test.each([
   await userEvent.click(screen.getByRole("button", { name: "Save history" }));
   expect(await screen.findByRole("alert")).toBeVisible();
   expect(screen.getByText(/Saved revision 1\./)).toBeVisible();
+  expect(screen.queryByText(/^Configuration saved/)).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Save history" })).toBeDisabled();
 });
 test.each(["stale", "role", "erasing", "erased"])("%s state prevents every write", async (kind) => {

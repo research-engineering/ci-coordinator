@@ -22,7 +22,7 @@ const INITIAL: HistoryConfiguration = {
   quota: { attempts: 10_000, jobs: 100_000, gaps: 1000, canonicalBytes: 268_435_456 },
 };
 type WriteState =
-  | { readonly kind: "idle" }
+  | { readonly kind: "idle"; readonly savedRevision?: number }
   | { readonly kind: "pending" | "uncertain"; readonly command: HistoryCommand }
   | { readonly kind: "rejected"; readonly message: string };
 
@@ -125,7 +125,10 @@ export function HistoryEditor({
         setRescan(false);
         setExpandedDate("");
         setOperationId(crypto.randomUUID());
-        setWrite({ kind: "idle" });
+        setWrite({
+          kind: "idle",
+          savedRevision: result.value.snapshot.configurationRevision,
+        });
         onSaved();
       } else if (result.kind === "ready") {
         setWrite({ kind: "rejected", message: rejectionMessage(result.value.outcome) });
@@ -259,6 +262,11 @@ export function HistoryEditor({
           setting changes separately.
         </p>
       ) : null}
+      <div role="status">
+        {write.kind === "idle" && write.savedRevision !== undefined && !changed && !newer ? (
+          <p>Configuration saved as revision {write.savedRevision}.</p>
+        ) : null}
+      </div>
       {newer ? (
         <p role="status">A newer configuration is available. Your draft has not been replaced.</p>
       ) : null}

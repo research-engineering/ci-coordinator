@@ -40,7 +40,10 @@ test("a bounded exact command enables observation, then pauses it without deleti
   await userEvent.selectOptions(screen.getByRole("combobox", { name: "Initial history" }), "6");
   await userEvent.click(screen.getByRole("button", { name: "Save observation" }));
   await screen.findByText("Saved revision 1");
+  const saved = screen.getByText("Configuration saved as revision 1.");
+  expect(saved.parentElement).toHaveAttribute("role", "status");
   await userEvent.click(screen.getByRole("checkbox", { name: "Observation enabled" }));
+  expect(saved).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Save observation" }));
   await screen.findByText("Saved revision 2");
   expect(commands.map((command) => command.expectedRevision)).toEqual([0, 1]);
