@@ -797,7 +797,9 @@ class _DecodedJobs:
     def __init__(self, labels: list[str], name: str) -> None:
         self.labels, self.name = labels, name
 
-    async def load_attempt_identity(self, attempt: AttemptIdentity) -> tuple[ProviderJob, ...]:
+    async def load_attempt_identity(
+        self, attempt: AttemptIdentity, *, require_completed: bool = False
+    ) -> tuple[ProviderJob, ...]:
         unusual = attempt.scope.repository_id == 900
         body = json.dumps(
             {

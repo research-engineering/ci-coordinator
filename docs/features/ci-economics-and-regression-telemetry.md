@@ -113,8 +113,17 @@ commits without an observation instead of failing inside the store.
 
 The GitHub REST adapter already traverses the attempt-specific jobs endpoint
 with finite page, byte, and cardinality limits. It additionally emits a
-content-addressed snapshot only when every decoded job is terminal and two
-consecutive bounded reads have the same canonical digest.
+content-addressed snapshot only when the provider reports the attempt itself as
+completed, every decoded job is terminal and two consecutive bounded reads have
+the same canonical digest.
+
+The attempt state is read first, bound to the exact repository, run, attempt and
+head SHA. Finished jobs do not prove a finished attempt: the provider creates a
+dependent job only after the jobs it needs have finished, so in that gap every
+listed job is terminal and two equal reads can miss the rest. A completed attempt
+gets no new jobs, hence one check before both job reads is sufficient. An open
+attempt is `provider_not_terminal` and its jobs are not read. This costs one more
+request for each collected attempt.
 
 ```text
 CompleteSnapshot(P(A))
@@ -124,6 +133,7 @@ CompleteSnapshot(P(A))
   and unique provider job ids
   and observed count = provider total_count
   and terminal pagination
+  and attempt status = completed, observed before FirstRead
   and every job status = completed
   and Hash(FirstRead.canonicalJobs) = Hash(SecondRead.canonicalJobs)
   and SnapshotDigest = Hash(CanonicalJobs)

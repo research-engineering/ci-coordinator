@@ -45,7 +45,9 @@ class GitHubCiEconomicsProvider:
         except ValueError:
             return ProviderAttemptDeferred("provider_malformed")
         try:
-            first = await self._observer.load_attempt_identity(attempt)
+            # All listed jobs can be finished before the provider creates the jobs that depend on
+            # them. Only a completed attempt has a final list, so both job reads follow that proof.
+            first = await self._observer.load_attempt_identity(attempt, require_completed=True)
             if not first:
                 return ProviderAttemptDeferred("provider_incomplete")
             if not _all_terminal(first):
@@ -132,6 +134,8 @@ def _failure_reason(reason: ObservationFailureReason) -> ProviderCollectionFailu
         ObservationFailureReason.REPOSITORY_MISMATCH,
     }:
         return "provider_binding_mismatch"
+    if reason is ObservationFailureReason.ATTEMPT_NOT_COMPLETED:
+        return "provider_not_terminal"
     if reason is ObservationFailureReason.JOBS_TRUNCATED:
         return "provider_incomplete"
     return "provider_malformed"

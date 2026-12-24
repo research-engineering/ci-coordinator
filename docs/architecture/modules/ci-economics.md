@@ -129,7 +129,8 @@ the independently owned application and metric inventories.
 
 ## 4. Evidence Semantics
 
-A REST snapshot is complete only after two equal bounded terminal reads. Its
+A REST snapshot is complete only after the provider reports the attempt itself as
+completed and two equal bounded terminal reads of its jobs follow. Its
 identity excludes process-local observation time. A retained snapshot contains
 provider-only facts; webhook delivery identity remains in the independently
 owned observation relation.

@@ -101,7 +101,9 @@ def test_retained_read_rejects_inconsistent_database_evidence(
 class _PartialRerun:
     """Real decoding of one executed, one repeated and one skipped job of a second attempt."""
 
-    async def load_attempt_identity(self, attempt: AttemptIdentity) -> tuple[ProviderJob, ...]:
+    async def load_attempt_identity(
+        self, attempt: AttemptIdentity, *, require_completed: bool = False
+    ) -> tuple[ProviderJob, ...]:
         times = (
             ("success", "11:00:00", "11:00:07", "11:01:07"),
             ("success", "11:00:00", "10:00:10", "10:05:00"),

@@ -84,6 +84,35 @@ def decode_repository(body: bytes) -> tuple[int, GitHubRepository] | None:
         return None
 
 
+def decode_attempt_status(
+    body: bytes,
+    *,
+    expected_repository_id: int,
+    expected_run_id: int,
+    expected_run_attempt: int,
+    expected_head_sha: str,
+) -> str | None:
+    """Decode the provider status of one exact run attempt."""
+    value = _json_object(body)
+    repository = _object(value.get("repository")) if value is not None else None
+    if value is None or repository is None:
+        return None
+    identity = (
+        _positive_safe_integer(repository.get("id")),
+        _positive_safe_integer(value.get("id")),
+        _positive_safe_integer(value.get("run_attempt")),
+        value.get("head_sha"),
+    )
+    if identity != (
+        expected_repository_id,
+        expected_run_id,
+        expected_run_attempt,
+        expected_head_sha,
+    ):
+        return None
+    return _non_empty_string(value.get("status"))
+
+
 def decode_job_page(
     body: bytes,
     *,

@@ -60,9 +60,13 @@ PROVIDER_SOURCE = ProviderRunCollectionSource(SOURCE.attempt, NOW, "2026-03-10",
 class _Observer:
     outcomes: list[tuple[ProviderJob, ...] | GitHubReconciliationObservationError]
     attempts: list[AttemptIdentity] = field(default_factory=list)
+    completion_checks: list[bool] = field(default_factory=list)
 
-    async def load_attempt_identity(self, attempt: AttemptIdentity) -> tuple[ProviderJob, ...]:
+    async def load_attempt_identity(
+        self, attempt: AttemptIdentity, *, require_completed: bool = False
+    ) -> tuple[ProviderJob, ...]:
         self.attempts.append(attempt)
+        self.completion_checks.append(require_completed)
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, GitHubReconciliationObservationError):
             raise outcome
@@ -104,6 +108,7 @@ def test_two_equal_complete_reads_promote_one_provider_snapshot(source: Collecti
 
     assert isinstance(outcome, ProviderAttemptSnapshot)
     assert observer.attempts == [source.attempt, source.attempt]
+    assert observer.completion_checks == [True, False]
     assert outcome.subject_id == source.source_id
     assert outcome.attempt == source.attempt
     assert [job.provider_job_id for job in outcome.jobs] == [1, 2]
@@ -285,6 +290,8 @@ def test_partial_rerun_counts_only_the_jobs_it_executed(
         (ObservationFailureReason.PROVIDER_UNAVAILABLE, "provider_unavailable"),
         (ObservationFailureReason.PROVIDER_BINDING_MISMATCH, "provider_binding_mismatch"),
         (ObservationFailureReason.REPOSITORY_MISMATCH, "provider_binding_mismatch"),
+        (ObservationFailureReason.ATTEMPT_NOT_COMPLETED, "provider_not_terminal"),
+        (ObservationFailureReason.ATTEMPT_MALFORMED, "provider_malformed"),
         (ObservationFailureReason.JOBS_TRUNCATED, "provider_incomplete"),
         (ObservationFailureReason.JOBS_MALFORMED, "provider_malformed"),
     ],
