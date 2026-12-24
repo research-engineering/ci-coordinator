@@ -191,9 +191,12 @@ def run_interactive(
     stderr: int | None = None,
     stdout_fd: int | None = None,
     on_interrupt: Callable[[InteractiveResult, BaseException], None] | None = None,
+    keep_residual_on_success: bool = False,
 ) -> InteractiveResult:
     """Supervise inherited stdio; group exit does not establish provider drain.
 
+    keep_residual_on_success leaves the background processes of a command that
+    exited with status 0 running and reports the group as not quiescent.
     on_interrupt observes bounded cleanup before the original exception is
     re-raised, so an owner can retain terminal facts without changing signals.
     """
@@ -262,12 +265,14 @@ def run_interactive(
                             else min(timeout_at, inherited_timeout)
                         )
                     returncode = process.poll()
-                    if returncode is not None and not _is_process_group_alive(process.pid):
-                        return InteractiveResult(
-                            returncode,
-                            True,
-                            "signal" if returncode < 0 else None,
-                        )
+                    if returncode is not None:
+                        quiescent = not _is_process_group_alive(process.pid)
+                        if quiescent or (returncode == 0 and keep_residual_on_success):
+                            return InteractiveResult(
+                                returncode,
+                                quiescent,
+                                "signal" if returncode < 0 else None,
+                            )
                     failure: CommandFailureKind | None = None
                     if stop_requested is not None and stop_requested():
                         failure = "cancelled"

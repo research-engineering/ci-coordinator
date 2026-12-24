@@ -654,6 +654,7 @@ def child_main(root: Path, trigger: str, omit_handler: str, hook: bool) -> int:
         timeout_seconds: float,
         stop_requested: StopPredicate | None,
         graceful_seconds: float,
+        keep_residual_on_success: bool,
     ) -> InteractiveResult:
         return run_interactive(
             command,
@@ -663,6 +664,7 @@ def child_main(root: Path, trigger: str, omit_handler: str, hook: bool) -> int:
             timeout_seconds=_WRAPPER_TIMEOUT if trigger == "timeout" else 40,
             stop_requested=stop_requested,
             graceful_seconds=graceful_seconds,
+            keep_residual_on_success=keep_residual_on_success,
         )
 
     if hook:
