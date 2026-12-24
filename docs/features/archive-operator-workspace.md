@@ -89,6 +89,9 @@ witness remains necessary; a bundler-only pass is insufficient.
   A retention panel names its run attempt and takes focus on opening. Under
   another selected attempt an unsubmitted review is disabled, while a submitted
   or uncertain command keeps its explicit identical retry.
+  Detail content is labelled by its retention state; the compatibility value
+  `unavailable_format` says nothing about retained content. A review that
+  deletes content states that it happens now, not the previous expiry.
 - A chart uses a fixed SVG coordinate space and a semantic table alternative.
   Unknown points break a line rather than connecting across missing evidence.
   Each scrollable table viewport is named and keyboard-focusable, including

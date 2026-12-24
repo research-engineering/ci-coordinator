@@ -13,7 +13,7 @@ import {
   retentionSelectionSchema,
 } from "../../api/ciEconomics/archiveRetentionSchema";
 import type { ControlPlaneSession } from "../../api/controlPlaneIdentity/schema";
-import { formatDateTime } from "../../domain/format";
+import { formatCount, formatDateTime } from "../../domain/format";
 
 type State =
   | { readonly kind: "idle" }
@@ -158,7 +158,7 @@ export function ArchiveRetention({
       </div>
       <dl>
         <dt>Detail content</dt>
-        <dd>{detail.content.replaceAll("_", " ")}</dd>
+        <dd>{detail.state.replaceAll("_", " ")}</dd>
         <dt>First detail import</dt>
         <dd>
           {detail.firstImportedAt === null ? (
@@ -217,20 +217,27 @@ export function ArchiveRetention({
       {"preview" in state ? (
         <section aria-label="Retention change review">
           <p>
-            {state.preview.preview.deletedDetails} detail payloads will be deleted;{" "}
-            {state.preview.preview.releasedBytes} bytes released. Statistics are preserved.
+            {formatCount(state.preview.preview.deletedDetails, "detail payload")} will be deleted;{" "}
+            {formatCount(state.preview.preview.releasedBytes, "byte")} released. Statistics are
+            preserved.
           </p>
           <ul>
             {state.preview.preview.effects.map((effect) => (
               <li key={`${effect.key.workflowRunId}:${effect.key.runAttempt}`}>
-                Run #{effect.key.workflowRunId} / {effect.key.runAttempt}: {effect.before.state} to{" "}
-                {effect.after.state}; expiry{" "}
-                {effect.after.expiresAt === null ? (
-                  "none"
+                Run #{effect.key.workflowRunId} / {effect.key.runAttempt}:{" "}
+                {effect.before.state.replaceAll("_", " ")} to{" "}
+                {effect.after.state.replaceAll("_", " ")};{" "}
+                {effect.deletePayload ? (
+                  "step details will be deleted now"
+                ) : effect.after.expiresAt === null ? (
+                  "expiry none"
                 ) : (
-                  <time dateTime={effect.after.expiresAt}>
-                    {formatDateTime(effect.after.expiresAt)}
-                  </time>
+                  <>
+                    expiry{" "}
+                    <time dateTime={effect.after.expiresAt}>
+                      {formatDateTime(effect.after.expiresAt)}
+                    </time>
+                  </>
                 )}
                 .
               </li>

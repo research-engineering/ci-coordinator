@@ -154,10 +154,18 @@ test.each(["run", "section"])(
 );
 
 test.each([
-  ["retained", "Numbered steps are retained but unavailable in a recognized format."],
-  ["not_imported", "Numbered steps were not imported for this attempt."],
-  ["expired", "Numbered steps expired; retained statistics remain available."],
-] as const)("selected attempt shows honest nullable %s detail", async (state, message) => {
+  [
+    "retained",
+    "Numbered steps are retained but unavailable in a recognized format.",
+    "Retention: retained through 12 Oct 2026, 10:00:00 UTC",
+  ],
+  ["not_imported", "Numbered steps were not imported for this attempt.", "Retention: not imported"],
+  [
+    "expired",
+    "Numbered steps expired; retained statistics remain available.",
+    "Retention: expired",
+  ],
+] as const)("selected attempt shows honest nullable %s detail", async (state, message, label) => {
   const page = archiveDetailPage();
   page.detailPayload = null;
   page.detail =
@@ -179,6 +187,7 @@ test.each([
   render(<ArchiveBrowser {...props()} />);
   await userEvent.click(await screen.findByRole("button", { name: /#101/ }));
   expect(await screen.findByText(message)).toBeVisible();
+  expect(screen.getByText(label)).toBeVisible();
 });
 
 test("late detail response is fenced after a scope replacement", async () => {

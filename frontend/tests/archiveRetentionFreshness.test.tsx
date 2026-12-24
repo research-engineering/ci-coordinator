@@ -98,7 +98,6 @@ test.each([
     ).toEqual([
       ["2026-09-12T10:00:00Z", "12 Sep 2026, 10:00:00 UTC"],
       ["2026-10-12T10:00:00Z", "12 Oct 2026, 10:00:00 UTC"],
-      ["2026-10-12T10:00:00Z", "12 Oct 2026, 10:00:00 UTC"],
     ]);
     await userEvent.click(screen.getByRole("button", { name: "Confirm reviewed change" }));
     await screen.findByText("The retention request was denied. No retention change was admitted.");
@@ -740,4 +739,75 @@ test("an unresolved retention command stays retryable under another run", async 
   await userEvent.click(screen.getByRole("button", { name: "Confirm existing operation" }));
   await screen.findByText(/Recorded operation for run #101, attempt 1/);
   expect(bodies).toEqual([bodies[0], bodies[0]]);
+});
+
+async function reviewRetention(
+  action: "Preview detail deletion" | "Preview current policy",
+  reviewed = preview(),
+) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      reviewed.preview.selection = (await request.json()) as typeof reviewed.preview.selection;
+      return Response.json(reviewed);
+    }),
+  );
+  render(
+    <ArchiveRetention
+      page={jobs()}
+      defaultRevision={1}
+      session={props().session}
+      onChanged={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: action }));
+  return screen.findByRole("region", { name: "Retention change review" });
+}
+
+test("a deletion review reports retained content and its immediate removal", async () => {
+  const review = await reviewRetention("Preview detail deletion");
+  const panel = screen.getByRole("region", { name: "Optional detail retention" });
+  expect(within(panel).getByText("Detail content").nextElementSibling).toHaveTextContent(
+    /^retained$/,
+  );
+  expect(panel).not.toHaveTextContent("unavailable format");
+  expect(review).toHaveTextContent("1 detail payload will be deleted; 128 bytes released.");
+  expect(within(review).getByRole("listitem")).toHaveTextContent(
+    "Run #101 / 1: retained to expired; step details will be deleted now.",
+  );
+  expect(review.querySelectorAll("time")).toHaveLength(0);
+});
+
+test("a policy review that keeps the content shows its new expiry, not a deletion", async () => {
+  const reviewed = preview();
+  const before = detail().detail;
+  reviewed.preview.effects = [
+    {
+      key: { workflowRunId: 101, runAttempt: 1 },
+      before,
+      after: {
+        ...before,
+        expiresAt: "2026-11-11T10:00:00Z",
+        appliedPolicy: { mode: "days", days: 60, anchor: "first_successful_detail_import" },
+      },
+      payloadBytes: 2048,
+      deletePayload: false,
+    },
+  ];
+  reviewed.preview.deletedDetails = 0;
+  reviewed.preview.releasedBytes = 0;
+  const review = await reviewRetention("Preview current policy", reviewed);
+  expect(review).toHaveTextContent("0 detail payloads will be deleted; 0 bytes released.");
+  expect(within(review).getByRole("listitem")).toHaveTextContent(
+    "Run #101 / 1: retained to retained; expiry 11 Nov 2026, 10:00:00 UTC.",
+  );
+});
+
+test("a deletion review without retained content announces no deletion", async () => {
+  const review = await reviewRetention("Preview detail deletion", retentionPreview());
+  expect(within(review).getByRole("listitem")).toHaveTextContent(
+    "Run #101 / 1: not imported to not imported; expiry none.",
+  );
+  expect(review).not.toHaveTextContent("will be deleted now");
 });

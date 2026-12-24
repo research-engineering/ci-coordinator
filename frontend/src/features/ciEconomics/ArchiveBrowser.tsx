@@ -639,7 +639,9 @@ function ArchiveDetailContent({
     <>
       <p>
         Retention: {retentionLabel(retention)}
-        {retention.expiresAt === null ? "" : ` through ${formatDateTime(retention.expiresAt)}`}
+        {retention.state === "retained" && retention.expiresAt !== null
+          ? ` through ${formatDateTime(retention.expiresAt)}`
+          : ""}
       </p>
       {page === null ? (
         <p>
