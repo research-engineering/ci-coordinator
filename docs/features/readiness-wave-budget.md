@@ -34,6 +34,11 @@ wave. Any failure ends this sequence, and the next demand starts again from the
 published checkpoint. A standalone probe and the stateless helper have no
 lifetime owner, so they never start work after their caller returns.
 
+The probe does not start waves itself while it retains an integrity failure. A
+pass over a ledger that is still damaged fails again in the same place, so
+autonomous passes would repeat the complete verification for as long as the damage
+exists. Each demand then costs at most one wave.
+
 ## Protected Model
 
 Reuse the [persistence owner](../architecture/modules/persistence.md): exact
@@ -76,6 +81,15 @@ admission, root must establish the retained ledger length and an acceptable
 recovery time. The first check of `/readyz` or the workbench starts the work;
 container health does not.
 
+A damaged ledger costs one complete pass up to the damaged row after a start, and
+then up to one wave for each demand that arrives after the previous wave ended:
+about one second of verification for each `/readyz` or workbench request. A probe
+interval of 30 seconds thus uses a few percent of one core, but an interval near one
+second keeps the event loop busy. After a repair or a restore, the same process also
+advances by only one wave for each demand and reports the failure until it reaches
+the current head. A new process holds no failure and finishes the pass from one
+demand, so restart the replica to recover quickly.
+
 ## Alternatives And Refutation
 
 - 4096 in a connected runtime: rejected. Autonomous catch-up runs such pages back
@@ -86,6 +100,8 @@ container health does not.
   round trip for each row makes the period without readiness after a restart longer.
 - B64 in non-enforcing mode: a burst/throughput tradeoff. A larger page reduces the
   total work, but holds more rows in memory and decodes them without yielding.
+- Autonomous passes while an integrity failure is retained: rejected. They recover
+  without demand after a repair, but until then repeat the whole ledger without end.
 - One page for each check: rejected. The number of required checks equals the
   number of new events, so a healthy instance stays not ready after a restart
   and whenever two events arrive between two checks.
@@ -107,7 +123,8 @@ all nine independent corruptions and all existing PR53 lifetime/fence tests.
 Actual composed non-enforcing/enforcing scenarios assert 1/64 selection.
 Unit witnesses bind the catch-up budget, a moving, regressed or replaced head,
 the progress of an enforcing page where a whole-ledger page outlasts its wave,
-and autonomous progress that stops on failure and on shutdown. A composed
+autonomous progress that stops on failure and on shutdown, and one wave for each
+demand while an integrity failure is retained. A composed
 non-enforcing scenario stays ready after 31 appended events, becomes ready
 within 16 checks after a restart with 1000 events, and refuses a changed row.
 

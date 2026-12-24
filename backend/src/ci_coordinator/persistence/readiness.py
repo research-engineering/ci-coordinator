@@ -247,8 +247,10 @@ class DatabaseReadinessProbe:
             self._last_record = last_record
             if result.ready:
                 self._integrity_failure = None
-            elif self._managed:
+            elif self._managed and self._integrity_failure is None:
                 # stop() and drain() own a managed probe, so its catch-up needs no further demand.
+                # While a failure is retained, each demand pays for one wave: a pass over a ledger
+                # that is still damaged fails again, so autonomous passes would never settle.
                 self._start_wave()
             if self._integrity_failure is not None:
                 # A new pass is not ordinary catch-up until it verifies the ledger that failed.

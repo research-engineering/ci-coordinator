@@ -373,8 +373,9 @@ compatibility admission. Retention is not admission: the next check admits the
 database again and rejects a head that does not extend the retained checkpoint.
 An observed integrity failure stays the reported result until a later pass
 verifies the ledger up to its current head; progress inside that pass is not
-reported as ordinary catch-up. The stateless `check_database_readiness` entry
-point always starts with complete verification.
+reported as ordinary catch-up, and each demand advances it by one wave only. The
+stateless `check_database_readiness` entry point always starts with complete
+verification.
 
 Each wave captures one monotonic deadline before migration metadata or profile
 loading. Checkpoint advancement and corruption invalidation require the current
@@ -397,8 +398,8 @@ each page before materialization. A wave verifies consecutive pages until the
 current head or its catch-up budget, and keeps time to publish the checkpoint
 before its deadline. The budget does not interrupt a page, so a page that outlasts
 the deadline makes no progress. A managed probe then continues with the next wave
-until the head, a failure or stop. This does not alter worker or lifetime
-authority. See
+until the head, a failure or stop, unless it retains an integrity failure. This
+does not alter worker or lifetime authority. See
 the [readiness wave budget](../../features/readiness-wave-budget.md) for the
 catch-up model and recovery tradeoff. Capacity and worst-case latency are not
 qualified by this lifecycle contract.

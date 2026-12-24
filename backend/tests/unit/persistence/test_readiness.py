@@ -354,6 +354,62 @@ def test_only_a_managed_probe_finishes_catch_up_without_further_demand(
     asyncio.run(scenario())
 
 
+def test_retained_ledger_failure_limits_each_demand_to_one_wave(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        records = _audit_chain(3)
+        damaged = True
+        checkpoints: list[int] = []
+
+        async def check(
+            *_: object, previous_record: AuditEventRecord | None, **__: object
+        ) -> tuple[DatabaseReadiness, AuditEventRecord | None]:
+            verified = 0 if previous_record is None else previous_record.sequence
+            checkpoints.append(verified)
+            await asyncio.sleep(0)
+            if verified == 2 and damaged:
+                return DatabaseReadiness(False, "audit_chain_invalid"), None
+            if verified == 3:
+                return DatabaseReadiness(True, "ready"), previous_record
+            return DatabaseReadiness(False, "audit_verification_in_progress"), records[verified]
+
+        async def demand() -> tuple[DatabaseReadiness, list[int]]:
+            """Return the answer and the checkpoint of every wave that one check started."""
+            checkpoints.clear()
+            result = await probe.check()
+            for _ in range(50):
+                await asyncio.sleep(0)
+            assert probe._inflight is not None and probe._inflight.done()
+            return result, checkpoints.copy()
+
+        monkeypatch.setattr(readiness_module, "_check_database_readiness", check)
+        probe = DatabaseReadinessProbe(
+            cast(AsyncEngine, object()), tmp_path / "alembic.ini", managed=True
+        )
+        probe.activate()
+        in_progress = DatabaseReadiness(False, "audit_verification_in_progress", 1)
+        failure = DatabaseReadiness(False, "audit_chain_invalid")
+        ready = DatabaseReadiness(True, "ready", 3)
+        try:
+            assert await demand() == (in_progress, [0, 1, 2])
+            assert [await demand() for _ in range(4)] == [
+                (failure, [verified]) for verified in (0, 1, 2, 0)
+            ]
+            damaged = False
+            assert [await demand() for _ in range(3)] == [
+                (failure, [1]),
+                (failure, [2]),
+                (ready, [3]),
+            ]
+            probe._last_record = records[0]
+            assert (await demand())[1] == [1, 2, 3]
+        finally:
+            await probe.drain()
+
+    asyncio.run(scenario())
+
+
 def test_stop_ends_autonomous_catch_up_and_keeps_its_published_prefix(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -422,10 +478,11 @@ def test_each_wave_reports_its_reason_without_a_waiter(
         assert (await probe.check()).reason == "audit_verification_in_progress"
         await settle()
         assert observed == ["audit_verification_in_progress", "audit_chain_invalid"]
-        await probe.check()
-        await settle()
         # The known failure stays reported until a pass verifies the whole ledger.
-        assert observed[2:] == ["audit_chain_invalid", "ready"]
+        for reasons in (["audit_chain_invalid"], ["audit_chain_invalid", "ready"]):
+            await probe.check()
+            await settle()
+            assert observed[2:] == reasons
         result = await probe.check()
         assert (result.ready, result.reason) == (True, "ready")
         assert observed[4:] == ["database_capability_unavailable"]
