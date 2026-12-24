@@ -87,9 +87,9 @@ container labels are functions of `InstanceId`. State lives under
 `$CI_COORDINATOR_DEV_STATE_HOME`, then `$XDG_STATE_HOME/ci-coordinator`, or
 `~/.local/state/ci-coordinator` in that order. The canonical candidate is
 rejected when it equals or descends from any Git-registered worktree, including
-through a symlink alias. Two
-worktrees with different canonical roots therefore have independent mutable
-resources. A hash collision is detected by storing and checking the full digest
+through a symlink alias or another spelling that the file system gives to the same
+directory. Two worktrees with different canonical roots therefore have independent
+mutable resources. A hash collision is detected by storing and checking the full digest
 and canonical root in instance metadata; it is not silently accepted.
 
 The [instance-specific proof contract](local-development-environment/toolchain-and-proof.md#instance-specific-proof)

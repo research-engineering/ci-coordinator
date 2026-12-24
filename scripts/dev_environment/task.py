@@ -20,6 +20,7 @@ from scripts.dev_environment.diagnostics import (
     Diagnostic,
     OutputFormat,
     Reason,
+    Remedy,
     write_diagnostic,
     write_json,
 )
@@ -35,7 +36,11 @@ from scripts.dev_environment.environment import (
     managed_task_process_scope,
     prepare_dependencies,
 )
-from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
+from scripts.dev_environment.identity import (
+    InstanceIdentity,
+    StateHomeError,
+    derive_instance_identity,
+)
 from scripts.dev_environment.lifecycle import (
     OperationBlocked,
     OperationBusy,
@@ -239,6 +244,8 @@ def run(
         if cancellation is not None:
             _write_cancellation(stdout, cancellation, output_format, performed=False)
         remedy = error.remedy if isinstance(error, EnvironmentError) else None
+        if isinstance(error, StateHomeError):
+            remedy = Remedy.CHOOSE_STATE_HOME
         write_diagnostic(
             stderr, Diagnostic(reason, task_name, "preparation", remedy=remedy), output_format
         )
@@ -532,6 +539,8 @@ def _reason(error: Exception) -> Reason:
         return Reason.OPERATION_BUSY
     if isinstance(error, OperationBlocked):
         return Reason.WATCH_BLOCKED
+    if isinstance(error, StateHomeError):
+        return Reason.INVALID_ARGUMENT
     return Reason.INVALID_STATE
 
 

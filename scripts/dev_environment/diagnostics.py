@@ -35,6 +35,7 @@ class Remedy(StrEnum):
     PREPARE_FRONTEND = "prepare_frontend"
     REPLACE_BACKEND_ENVIRONMENT = "replace_backend_environment"
     WAIT_FOR_OPERATION = "wait_for_operation"
+    CHOOSE_STATE_HOME = "choose_state_home"
 
 
 _CAUSE_REMEDIES: dict[Remedy, str] = {
@@ -47,6 +48,9 @@ _CAUSE_REMEDIES: dict[Remedy, str] = {
     ),
     Remedy.WAIT_FOR_OPERATION: (
         "Another command is changing this instance. Wait for it to finish, then retry."
+    ),
+    Remedy.CHOOSE_STATE_HOME: (
+        "Set CI_COORDINATOR_DEV_STATE_HOME to an absolute path outside every worktree."
     ),
 }
 _REMEDIES: dict[Reason, tuple[str, str, bool]] = {

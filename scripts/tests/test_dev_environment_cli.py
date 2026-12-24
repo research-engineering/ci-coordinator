@@ -3,11 +3,12 @@ from __future__ import annotations
 import io
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from scripts.dev_environment import cli
+from scripts.dev_environment import cli, task
 from scripts.dev_environment.cli import run
 from scripts.dev_environment.compose import ComposeProject
 from scripts.dev_environment.diagnostics import Diagnostic, Remedy
@@ -195,6 +196,20 @@ def test_foreign_metadata_reports_ownership_without_echoing_its_contents(tmp_pat
     assert "private-customer-root" not in error.getvalue()
 
 
+def _task_failure(root: Path, state_home: Path, operation: str) -> tuple[str, str, str]:
+    reports = []
+    for output_format in ("json", "human"):
+        out, error = io.StringIO(), io.StringIO()
+        arguments = [f"dev:{operation}", "--format", output_format]
+        status = task.run(
+            arguments, repo_root=root, state_home=state_home, stdout=out, stderr=error
+        )
+        assert status == 2
+        reports.append(error.getvalue())
+    diagnostic = json.loads(reports[0])["diagnostic"]
+    return diagnostic["reason"], diagnostic["remedy"], reports[1]
+
+
 def _failure(root: Path, state_home: Path, operation: str) -> tuple[str, str, str]:
     reports = []
     for output_format in ("json", "human"):
@@ -204,6 +219,18 @@ def _failure(root: Path, state_home: Path, operation: str) -> tuple[str, str, st
         reports.append(error.getvalue())
     diagnostic = json.loads(reports[0])["diagnostic"]
     return diagnostic["reason"], diagnostic["remedy"], reports[1]
+
+
+@pytest.mark.parametrize("report", [_failure, _task_failure], ids=["command", "task"])
+def test_an_unusable_state_home_names_the_setting_that_selects_it(
+    tmp_path: Path, report: Callable[[Path, Path, str], tuple[str, str, str]]
+) -> None:
+    reason, remedy, human = report(tmp_path, tmp_path / ".private", "up")
+
+    assert (reason, remedy) == ("invalid_argument", "choose_state_home")
+    assert "CI_COORDINATOR_DEV_STATE_HOME" in human
+    assert str(tmp_path) not in human
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_busy_instance_offers_to_stop_a_watch_only_when_one_exists(tmp_path: Path) -> None:

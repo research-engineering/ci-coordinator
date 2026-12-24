@@ -26,7 +26,11 @@ from scripts.dev_environment.diagnostics import (
     write_diagnostic,
     write_json,
 )
-from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
+from scripts.dev_environment.identity import (
+    InstanceIdentity,
+    StateHomeError,
+    derive_instance_identity,
+)
 from scripts.dev_environment.lifecycle import (
     InstanceMutationLease,
     OperationBlocked,
@@ -143,7 +147,9 @@ def run(
         failed_command = error.failed_command if isinstance(error, ComposeError) else None
         reason = _reason(error)
         remedy = None
-        if (
+        if isinstance(error, StateHomeError):
+            remedy = Remedy.CHOOSE_STATE_HOME
+        elif (
             reason == Reason.OPERATION_BUSY
             and identity is not None
             and inspect_watch(identity).phase == "absent"
