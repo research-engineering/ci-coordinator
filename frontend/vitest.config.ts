@@ -5,34 +5,9 @@ export default defineConfig({
   plugins: [react()],
   test: {
     coverage: {
-<<<<<<< HEAD
       // Measure every source file; only the generated contract and the mount point are exempt.
       exclude: ["src/api/generated.ts", "src/main.tsx"],
       include: ["src/**/*.{ts,tsx}"],
-||||||| 08e4174
-      exclude: ["src/api/generated.ts", "src/domain/**", "src/main.tsx"],
-      include: [
-        "src/api/**/*.ts",
-        "src/features/auth/useControlPlaneSession.ts",
-        "src/features/auth/sessionNavigation.ts",
-        "src/features/ciEconomics/use*.ts",
-        "src/features/ciEconomics/{History,Observation,BudgetPolicy}Editor.tsx",
-        "src/features/workbench/use*.ts",
-        "src/features/workbench/navigation.ts",
-      ],
-=======
-      exclude: ["src/api/generated.ts", "src/domain/**", "src/main.tsx"],
-      include: [
-        "src/api/**/*.ts",
-        "src/features/auth/useControlPlaneSession.ts",
-        "src/features/auth/sessionNavigation.ts",
-        "src/features/ciEconomics/use*.ts",
-        "src/features/ciEconomics/{History,Observation,BudgetPolicy}Editor.tsx",
-        "src/features/ciEconomics/{ArchiveBrowser,ArchiveGapRepair,ArchiveRetention,SourceDiscoveryPanel}.tsx",
-        "src/features/workbench/use*.ts",
-        "src/features/workbench/navigation.ts",
-      ],
->>>>>>> lane/ui-economics
       provider: "v8",
       reporter: ["text", "json-summary"],
       reportsDirectory: "coverage",

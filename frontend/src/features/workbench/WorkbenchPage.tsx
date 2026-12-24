@@ -16,18 +16,8 @@ import { lazy, type MouseEvent, Suspense, useEffect, useRef, useState } from "re
 import type { WorkbenchScope } from "../../api/workbench/client";
 import { ApplicationErrorBoundary } from "../../components/ApplicationErrorBoundary";
 import { LoadingState } from "../../components/LoadingState";
-
-<<<<<<< HEAD
-
-import { formatDateTime } from "../../domain/format";
-
-||||||| 08e4174
-=======
-
 import { useFocusContinuity } from "../../components/useFocusContinuity";
-
->>>>>>> lane/ui-economics
-
+import { formatDateTime } from "../../domain/format";
 import { ControlPlaneIdentityControl } from "../auth/ControlPlaneIdentityControl";
 import { beginSessionLogin, consumeSessionReturn } from "../auth/sessionNavigation";
 import { useControlPlaneSession } from "../auth/useControlPlaneSession";
