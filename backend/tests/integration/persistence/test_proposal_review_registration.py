@@ -1041,6 +1041,8 @@ def test_reviewed_policy_replaces_an_active_epoch_that_admission_now_rejects(
                 await store.load_active(SCOPE)
             with pytest.raises(ConfigEpochInadmissible):
                 await store.load_epoch(SCOPE, retired.epoch_id)
+            status = await store.read_status(SCOPE, after_epoch_id=None, limit=1)
+            assert status.active == retired_pointer
 
             same_content = await accept(
                 replace(
