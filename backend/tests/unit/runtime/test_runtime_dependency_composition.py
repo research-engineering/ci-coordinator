@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import traceback
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 from cryptography.hazmat.primitives.serialization import (
+    BestAvailableEncryption,
     Encoding,
     NoEncryption,
     PrivateFormat,
@@ -392,6 +394,44 @@ def test_non_enforcing_runtime_rejects_invalid_cryptographic_material_without_le
         ("runtime_configuration",),
     )
     assert "github-private-key" not in repr(result)
+
+
+@pytest.mark.parametrize("key_field", ["github_private_key", "plan_signing_private_key"])
+@pytest.mark.parametrize("key_kind", ["encrypted", "unsupported-curve", "wrong-algorithm"])
+def test_unusable_private_keys_are_a_documented_composition_rejection(
+    key_field: str, key_kind: str
+) -> None:
+    signing = key_field == "plan_signing_private_key"
+    own_key: rsa.RSAPrivateKey | ed25519.Ed25519PrivateKey
+    other_key: rsa.RSAPrivateKey | ed25519.Ed25519PrivateKey
+    own_key = (
+        ed25519.Ed25519PrivateKey.generate() if signing else rsa.generate_private_key(65537, 2048)
+    )
+    other_key = (
+        rsa.generate_private_key(65537, 2048) if signing else ed25519.Ed25519PrivateKey.generate()
+    )
+    key_pem = {
+        "encrypted": own_key.private_bytes(
+            Encoding.PEM, PrivateFormat.PKCS8, BestAvailableEncryption(b"passphrase")
+        ).decode("ascii"),
+        "unsupported-curve": _unsupported_curve_private_key_pem(),
+        "wrong-algorithm": _private_key_pem(other_key),
+    }[key_kind]
+    settings = _non_enforcing_settings()
+    settings = (
+        replace(settings, plan_signing_private_key=SecretValue(key_pem))
+        if signing
+        else replace(settings, github_private_key=SecretValue(key_pem))
+    )
+
+    with pytest.raises(runtime_composition.RuntimeDependencyConfigurationError) as captured:
+        runtime_composition.compose_non_enforcing_dependencies(settings)
+
+    assert key_pem.splitlines()[1] not in "".join(traceback.format_exception(captured.value))
+    assert compose_runtime_application(settings) == RuntimeCompositionRejection(
+        "runtime_dependencies_unavailable",
+        ("runtime_configuration",),
+    )
 
 
 def test_invalid_database_dsn_is_rejected_before_network_clients_are_allocated(
@@ -1033,6 +1073,16 @@ def _private_key_pem(key: rsa.RSAPrivateKey | ed25519.Ed25519PrivateKey) -> str:
         PrivateFormat.PKCS8,
         NoEncryption(),
     ).decode("ascii")
+
+
+def _unsupported_curve_private_key_pem() -> str:
+    """Encode a well-formed PKCS#8 key on secp112r1, a curve that cryptography does not load."""
+    document = bytes.fromhex(
+        "302c020100301006072a8648ce3d020106052b8104000604153013020101040e" + "01" * 14
+    )
+    label = "PRIVATE KEY"
+    body = base64.b64encode(document).decode("ascii")
+    return f"-----BEGIN {label}-----\n{body}\n-----END {label}-----\n"
 
 
 def _oidc_plan_request() -> PlanRequest:

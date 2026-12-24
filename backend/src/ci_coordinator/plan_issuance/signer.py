@@ -5,6 +5,7 @@ import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
@@ -40,7 +41,10 @@ class SignedPlanSigner:
             or not 1 <= ttl_seconds <= MAX_SIGNED_PLAN_TTL_SECONDS
         ):
             raise ValueError("signer requires a key id and target-compatible TTL")
-        key = load_pem_private_key(private_key_pem, password=None)
+        try:
+            key = load_pem_private_key(private_key_pem, password=None)
+        except (TypeError, UnsupportedAlgorithm, ValueError):
+            raise ValueError("signed plan private key is invalid") from None
         if not isinstance(key, Ed25519PrivateKey):
             raise ValueError("signed plan key must be Ed25519")
         self._key_id = key_id

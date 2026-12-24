@@ -6,6 +6,7 @@ import asyncio
 import secrets
 from functools import partial
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from fastapi import FastAPI
@@ -1053,7 +1054,7 @@ async def _close_constructed_resources(
 def _validate_github_private_key(value: str) -> None:
     try:
         key = load_pem_private_key(value.encode("utf-8"), password=None)
-    except (TypeError, ValueError):
+    except (TypeError, UnsupportedAlgorithm, ValueError):
         raise ValueError("GitHub App private key is invalid") from None
     if not isinstance(key, RSAPrivateKey):
         raise ValueError("GitHub App private key must be RSA")
