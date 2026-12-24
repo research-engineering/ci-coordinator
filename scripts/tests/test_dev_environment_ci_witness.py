@@ -2,14 +2,20 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import signal
+import subprocess
+import sys
+import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from scripts.bounded_git import run_git
 from scripts.bounded_process import InteractiveResult
 from scripts.dev_environment import ci_witness
 from scripts.dev_environment import watch_session as watch_owner
@@ -31,7 +37,12 @@ from scripts.dev_environment.lifecycle import (
     sigterm_guard,
 )
 from scripts.dev_environment.watch_client_witness import WatchClientWitnessError
-from scripts.mutation.detached_worktree_lifecycle import CleanupResult
+from scripts.mutation.detached_worktree_lifecycle import (
+    CleanupResult,
+    DetachedWorktreeLifecycle,
+)
+from scripts.proofkit_branch_head_quality import _lifecycle_executor
+from scripts.quality_plan import WitnessCommand
 
 
 class FakeProject:
@@ -552,6 +563,91 @@ def test_source_context_cleans_after_ordinary_failure_with_no_unproved_provider(
         raise RuntimeError("ordinary assertion")
     assert lifecycle.cleanup_calls == 1
     assert not lifecycle.temp_root.exists()
+
+
+def test_a_killed_witness_names_the_commands_that_remove_its_instance(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repository, temporary, ready = tmp_path / "repo sitory", tmp_path / "tmp", tmp_path / "ready"
+    providers = tmp_path / "providers"
+    for directory in (repository, temporary, providers):
+        directory.mkdir()
+    (repository / "source.txt").write_text("fixture\n")
+    (providers / "docker").write_text('#!/bin/sh\nprintf "%s " "$@"\n')
+    (providers / "docker").chmod(0o755)
+    run_git(repository, ("init", "--quiet"))
+    run_git(repository, ("add", "--all"))
+    author = ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid")
+    run_git(repository, (*author, "commit", "--quiet", "--message", "fixture"))
+    program = (
+        "import signal, sys, time\n"
+        "from pathlib import Path\n"
+        "from scripts.dev_environment.ci_witness import isolated_source_checkout\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "with isolated_source_checkout(Path(sys.argv[1])) as (_source, state):\n"
+        "    state.mkdir()\n"
+        "    (state / 'credential').write_text('synthetic')\n"
+        "    Path(sys.argv[2]).touch()\n"
+        "    time.sleep(60)\n"
+    )
+    checkout = Path(__file__).resolve().parents[2]
+    command = WitnessCommand(
+        argv=(sys.executable, "-c", program, str(repository), str(ready)),
+        cache_policy="none",
+        command_id="development.stack",
+        credential_class="none",
+        cwd=repository,
+        environment_allowlist=("PATH", "PYTHONPATH", "TMPDIR"),
+        environment_classes=("fixture",),
+        environment_inherit="allowlist",
+        network_policy="none",
+        timeout_ms=30_000,
+    )
+    environment = {
+        "PATH": os.environ["PATH"],
+        "PYTHONPATH": os.pathsep.join((str(checkout), str(checkout / "backend/src"))),
+        "TMPDIR": str(temporary),
+    }
+    lifecycle = DetachedWorktreeLifecycle(repo_root=repository, temp_prefix="unused-")
+
+    def interrupt() -> None:
+        deadline = time.monotonic() + 20
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        lifecycle.request_stop(signal.SIGINT)
+
+    interruption = threading.Thread(target=interrupt, daemon=True)
+    interruption.start()
+    with pytest.raises(RuntimeError, match=r"development\.stack failed"):
+        _lifecycle_executor(lifecycle, environment)(command)
+    interruption.join()
+
+    [line] = capsys.readouterr().err.splitlines()
+    record = json.loads(line)
+    source, state = Path(record["sourceRoot"]), Path(record["stateHome"])
+    assert record["event"] == "instance_recovery"
+    assert source.is_dir()
+    assert record["projectName"] == derive_instance_identity(source, state_home=state).project_name
+    assert (state / "credential").is_file()
+    outputs = [
+        subprocess.run(
+            ("sh", "-c", recovery),
+            cwd=tmp_path,
+            env={"PATH": f"{providers}{os.pathsep}{os.environ['PATH']}"},
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=30,
+        ).stdout
+        for recovery in record["commands"]
+    ]
+    assert outputs[0].split() == [
+        *("compose", "--project-name", record["projectName"]),
+        *("down", "--volumes", "--remove-orphans"),
+    ]
+    assert list(temporary.iterdir()) == []
+    registered = run_git(repository, ("worktree", "list", "--porcelain")).stdout
+    assert registered.count("worktree ") == 1
 
 
 class _FixtureLifecycle:

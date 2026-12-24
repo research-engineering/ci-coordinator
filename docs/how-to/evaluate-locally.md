@@ -197,6 +197,11 @@ current commit. `CI=true` is an explicit acknowledgement that this gate may
 create and remove isolated Docker resources; it is neither an execution-policy
 exception nor a readiness claim.
 
+If you interrupt this command while `development.stack` runs, the witness can be
+killed before it removes its containers, database volume, detached worktree and
+generated credentials. Find each `instance_recovery` line in the output and run
+its `commands` in order.
+
 ## Direct Command Fallback
 
 When mise cannot be installed, invoke the same owners directly; do not create a
