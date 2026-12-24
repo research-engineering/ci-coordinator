@@ -4,6 +4,7 @@ from base64 import b64encode
 from hashlib import sha256
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
 from config_epoch_support import CONFIG_SOURCE, admitted_config_epoch
@@ -35,6 +36,7 @@ from ci_coordinator.app import (
 )
 from ci_coordinator.app.config_admission import (
     ConfigAdmissionAccepted,
+    ConfigAdmissionInvalid,
     ConfigAdmissionResult,
     ConfigAdmissionService,
     ConfigAdmissionUnavailable,
@@ -53,6 +55,7 @@ from ci_coordinator.config_control import (
     PolicySourceFormat,
     RepositoryScope,
     ValidatedEpochDraft,
+    admit_policy_document,
 )
 from ci_coordinator.config_control.limits import MAX_POLICY_SOURCE_BYTES
 from ci_coordinator.config_epochs import (
@@ -634,10 +637,62 @@ def test_invalid_config_diagnostics_are_redacted_to_stable_identifiers() -> None
                 "phase": "structure",
                 "ruleId": "schema:required",
                 "instancePointer": "/repository",
+                "line": None,
+                "column": None,
             }
         ],
     }
     assert "must-not-escape" not in response.text
+
+
+@pytest.mark.parametrize("operation", ["validations", "epochs"])
+@pytest.mark.parametrize(
+    ("source_format", "source", "line", "column"),
+    [
+        ("json", '{\n  "repository": ]\n}', 2, 17),
+        ("yaml-1.2", "repository:\n  - a\n  b: 1\n", 3, 3),
+    ],
+)
+def test_syntax_error_names_its_source_position(
+    operation: str, source_format: PolicySourceFormat, source: str, line: int, column: int
+) -> None:
+    rejected = admit_policy_document(source.encode(), source_format)
+    assert isinstance(rejected, tuple)
+    admission = AsyncMock(spec=ConfigAdmissionUseCase)
+    admission.admit.return_value = ConfigAdmissionInvalid(rejected)
+    client = _client(
+        "operator",
+        _UseCase(
+            ConfigRegistrationOutcome("invalid", diagnostics=rejected),
+            ConfigActivationOutcome("target_unavailable"),
+        ),
+        admission=admission,
+    )
+
+    response = client.post(
+        f"/api/v1/config/{operation}",
+        json={
+            "schemaVersion": {
+                "validations": "ci-config-epoch-validation/v1",
+                "epochs": "ci-config-epoch-registration/v1",
+            }[operation],
+            "sourceFormat": source_format,
+            "source": source,
+            **({"operationId": "register-invalid"} if operation == "epochs" else {}),
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["diagnostics"] == [
+        {
+            "code": "parse.invalid_syntax",
+            "phase": "parse",
+            "ruleId": "parse.syntax",
+            "instancePointer": "",
+            "line": line,
+            "column": column,
+        }
+    ]
 
 
 def test_unauthenticated_config_requests_do_not_reach_the_use_case() -> None:

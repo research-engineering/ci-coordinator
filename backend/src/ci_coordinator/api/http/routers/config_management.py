@@ -18,10 +18,10 @@ from ci_coordinator.api.http.config_lifecycle_contracts import (
     ConfigEpochRegistrationBody,
     ConfigEpochRollbackBody,
     ExplicitConfigEpochActivationBody,
-    PolicyDiagnosticBody,
     admit_config_request,
     config_admission_error,
     config_error,
+    policy_diagnostic_bodies,
 )
 from ci_coordinator.api.http.contracts import ErrorBody
 from ci_coordinator.api.http.dependencies import ConfigManagementRouteDependencies
@@ -164,19 +164,10 @@ def build_config_management_router(
                 headers=CONFIG_NO_STORE_HEADER,
             )
         if result.state == "invalid":
-            diagnostics = tuple(
-                PolicyDiagnosticBody(
-                    code=item.code,
-                    phase=item.phase,
-                    rule_id=item.rule_id,
-                    instance_pointer=item.instance_pointer,
-                )
-                for item in result.diagnostics
-            )
             return config_error(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "invalid_config",
-                diagnostics=diagnostics,
+                diagnostics=policy_diagnostic_bodies(result.diagnostics),
             )
         if result.state == "forbidden":
             return config_error(status.HTTP_403_FORBIDDEN, "forbidden")

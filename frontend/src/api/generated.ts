@@ -3604,8 +3604,10 @@ export interface components {
         readonly PolicyDiagnosticBody: {
             /** Code */
             readonly code: string;
+            readonly column: components["schemas"]["JsonSafePositiveInteger"] | null;
             /** Instancepointer */
             readonly instancePointer: string;
+            readonly line: components["schemas"]["JsonSafePositiveInteger"] | null;
             readonly phase: components["schemas"]["PolicyPhase"];
             /** Ruleid */
             readonly ruleId: string;

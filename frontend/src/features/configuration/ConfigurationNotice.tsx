@@ -1,5 +1,12 @@
 import type { LifecycleFailure } from "../../api/configLifecycle/transport";
 
+type Diagnostic = NonNullable<LifecycleFailure["diagnostics"]>[number];
+
+function sourceLocation({ line, column, instancePointer }: Diagnostic): string {
+  if (line !== null && column !== null) return `line ${line}, column ${column}`;
+  return instancePointer || "/";
+}
+
 export function ConfigurationNotice({ failure }: { readonly failure: LifecycleFailure }) {
   const messages: Record<LifecycleFailure["kind"], string> = {
     unauthenticated: "Administrator session expired.",
@@ -27,7 +34,7 @@ export function ConfigurationNotice({ failure }: { readonly failure: LifecycleFa
             {failure.diagnostics
               .map(
                 (diagnostic) =>
-                  `${diagnostic.code} (${diagnostic.phase})\n${diagnostic.instancePointer || "/"} - ${diagnostic.ruleId}`,
+                  `${diagnostic.code} (${diagnostic.phase})\n${sourceLocation(diagnostic)} - ${diagnostic.ruleId}`,
               )
               .join("\n\n")}
           </pre>

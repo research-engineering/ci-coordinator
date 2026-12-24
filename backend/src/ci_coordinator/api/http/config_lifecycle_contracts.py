@@ -17,7 +17,7 @@ from ci_coordinator.api.http.dependencies import (
 )
 from ci_coordinator.api.http.model_contracts import RequestModel, ResponseModel
 from ci_coordinator.api.http.security import WWW_AUTHENTICATE_HEADER
-from ci_coordinator.config_control import PolicyPhase
+from ci_coordinator.config_control import PolicyDiagnostic, PolicyPhase
 from ci_coordinator.config_control.limits import (
     MAX_CONFIG_CONTRACT_ID_UTF8_BYTES,
     MAX_POLICY_SOURCE_BYTES,
@@ -232,6 +232,8 @@ class PolicyDiagnosticBody(ResponseModel):
     phase: PolicyPhase
     rule_id: str
     instance_pointer: str
+    line: JsonSafePositiveInteger | None
+    column: JsonSafePositiveInteger | None
 
 
 class ConfigEpochValidationAcceptedBody(ResponseModel):
@@ -324,6 +326,25 @@ type ConfigRequestAdmission = (
     | ForbiddenIdentity
     | AuthenticationDependencyUnavailable
 )
+
+
+def policy_diagnostic_bodies(
+    diagnostics: tuple[PolicyDiagnostic, ...],
+) -> tuple[PolicyDiagnosticBody, ...]:
+    """Project stable identities and the source position; no other parameter is public."""
+    return tuple(
+        PolicyDiagnosticBody.model_validate(
+            {
+                "code": item.code,
+                "phase": item.phase,
+                "rule_id": item.rule_id,
+                "instance_pointer": item.instance_pointer,
+                "line": item.parameters.get("line"),
+                "column": item.parameters.get("column"),
+            }
+        )
+        for item in diagnostics
+    )
 
 
 async def admit_config_request(

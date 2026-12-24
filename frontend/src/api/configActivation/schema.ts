@@ -12,11 +12,15 @@ export const configActivationSchema: z.ZodType<ConfigActivation> = z.strictObjec
   schemaVersion: z.literal("ci-config-epoch-activation-result/v1"),
 });
 
+const sourcePosition = z.number().int().safe().positive().nullable();
+
 export const configControlErrorSchema: z.ZodType<ConfigControlError> = z.strictObject({
   diagnostics: z.array(
     z.strictObject({
       code: z.string(),
+      column: sourcePosition,
       instancePointer: z.string(),
+      line: sourcePosition,
       phase: z.enum([
         "compile",
         "decode",

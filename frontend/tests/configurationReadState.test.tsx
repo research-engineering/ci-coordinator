@@ -49,6 +49,8 @@ test("BOM is sent unchanged for the backend's forbidden-BOM diagnostic, never si
               phase: "decode",
               ruleId: "decode.byte-order-mark",
               instancePointer: "",
+              line: null,
+              column: null,
             },
           ],
         },
@@ -65,6 +67,46 @@ test("BOM is sent unchanged for the backend's forbidden-BOM diagnostic, never si
   expect(requests).toHaveLength(1);
 });
 
+test.each([
+  [2, 17, "", "line 2, column 17 - parse.syntax"],
+  [null, null, "", "/ - parse.syntax"],
+  [null, null, "/repository", "/repository - parse.syntax"],
+] as const)(
+  "a diagnostic names line %s, column %s and pointer '%s'",
+  async (line, column, pointer, text) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        configJson(
+          {
+            ok: false,
+            error: "invalid_config",
+            diagnostics: [
+              {
+                code: "parse.invalid_syntax",
+                phase: "parse",
+                ruleId: "parse.syntax",
+                instancePointer: pointer,
+                line,
+                column,
+              },
+            ],
+          },
+          422,
+        ),
+      ),
+    );
+    render(<ConfigurationPage {...props()} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
+      target: { value: configurationSource },
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Validate source" }));
+    expect((await screen.findByLabelText("Validation diagnostics")).textContent).toBe(
+      `parse.invalid_syntax (parse)\n${text}`,
+    );
+  },
+);
+
 test("provider-shaped diagnostic markup remains plain text", async () => {
   const markup = '<img src="x" alt="" onerror="alert(1)">';
   vi.stubGlobal(
@@ -75,7 +117,14 @@ test("provider-shaped diagnostic markup remains plain text", async () => {
           ok: false,
           error: "invalid_config",
           diagnostics: [
-            { code: markup, phase: "semantics", ruleId: markup, instancePointer: markup },
+            {
+              code: markup,
+              phase: "semantics",
+              ruleId: markup,
+              instancePointer: markup,
+              line: null,
+              column: null,
+            },
           ],
         },
         422,
