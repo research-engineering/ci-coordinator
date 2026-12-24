@@ -14,7 +14,6 @@ import type {
 } from "../../api/ciEconomics/archiveRecordSchema";
 import type { RetentionResult } from "../../api/ciEconomics/archiveRetentionSchema";
 import type { HistoryStatus } from "../../api/ciEconomics/historyStatusSchema";
-import { observationInstant } from "../../api/ciEconomics/observationSchema";
 import { type CiEconomicsAttemptIdentity, sameAttemptIdentity } from "../../api/ciEconomics/schema";
 import { sameScope } from "../../api/ciEconomics/sourceSchema";
 import type { ControlPlaneSession } from "../../api/controlPlaneIdentity/schema";
@@ -24,7 +23,7 @@ import { ScrollableRegion } from "../../components/ScrollableRegion";
 import { formatCount, formatDateTime, formatInteger } from "../../domain/format";
 import { ArchiveGapRepair, type GapRepairSelection } from "./ArchiveGapRepair";
 import { ArchiveGaps } from "./ArchiveGaps";
-import { ArchiveRetention } from "./ArchiveRetention";
+import { ArchiveRetention, deletedEarly } from "./ArchiveRetention";
 import {
   ANALYSIS_OUTDATED,
   EconomicsPagination,
@@ -667,18 +666,16 @@ function ArchiveDetailContent({
   readonly retention: ArchiveRecord["detail"];
   readonly observedAt: string;
 }) {
-  const due =
-    retention.expiresAt !== null &&
-    (observationInstant(retention.expiresAt) ?? "") <= (observationInstant(observedAt) ?? "");
+  const deleted = deletedEarly(retention, observedAt);
   return (
     <>
-      <p>Retention: {retentionLabel(retention, due)}</p>
+      <p>Retention: {retentionLabel(retention, deleted)}</p>
       {page === null ? (
         <p>
           {retention.state === "not_imported"
             ? "Numbered steps were not imported for this attempt."
             : retention.state === "expired"
-              ? `Numbered steps ${due ? "expired" : "were deleted"}; retained statistics remain available.`
+              ? `Numbered steps ${deleted ? "were deleted" : "expired"}; retained statistics remain available.`
               : "Numbered steps are retained but unavailable in a recognized format."}
         </p>
       ) : (
@@ -712,12 +709,11 @@ function jobEvidenceLabel({ header, jobCount, hasConflict }: ArchiveRecord): str
     : `${state}; ${formatInteger(jobCount)} of ${formatCount(header.providerJobTotal, "job")} retained`;
 }
 
-/** An expiry date is only planned: details deleted before it never reached it. */
-function retentionLabel(detail: ArchiveRecord["detail"], due: boolean): string {
+function retentionLabel(detail: ArchiveRecord["detail"], deleted: boolean): string {
   if (detail.state === "not_imported") return "not imported";
   const expiry = detail.expiresAt === null ? null : formatDateTime(detail.expiresAt);
   if (detail.state === "retained")
     return expiry === null ? "retained" : `retained through ${expiry}`;
-  if (due) return `expired on ${expiry}`;
+  if (!deleted) return `expired on ${expiry}`;
   return `deleted by a retention change${expiry === null ? "" : ` before the planned expiry on ${expiry}`}`;
 }

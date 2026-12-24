@@ -1,6 +1,7 @@
 import { Eye, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ArchiveRead } from "../../api/ciEconomics/archiveReadSchema";
+import type { ArchiveRecord } from "../../api/ciEconomics/archiveRecordSchema";
 import {
   applyArchiveRetention,
   previewArchiveRetention,
@@ -12,6 +13,7 @@ import {
   type RetentionSelection,
   retentionSelectionSchema,
 } from "../../api/ciEconomics/archiveRetentionSchema";
+import { observationInstant } from "../../api/ciEconomics/observationSchema";
 import type { ControlPlaneSession } from "../../api/controlPlaneIdentity/schema";
 import { formatCount, formatDateTime } from "../../domain/format";
 
@@ -51,6 +53,9 @@ export function ArchiveRetention({
   }, []);
   if (record === undefined) return null;
   const detail = record.detail;
+  const deleted = deletedEarly(detail, page.observedAt);
+  const reviewedState = (reviewed: typeof detail) =>
+    deletedEarly(reviewed, page.observedAt) ? "deleted" : reviewed.state.replaceAll("_", " ");
   const { workflowRunId, runAttempt } = record.header.attempt;
   const authorized = session?.roles.includes("configure") === true;
   async function preview(action: RetentionSelection["action"]) {
@@ -158,7 +163,7 @@ export function ArchiveRetention({
       </div>
       <dl>
         <dt>Detail content</dt>
-        <dd>{detail.state.replaceAll("_", " ")}</dd>
+        <dd>{deleted ? "deleted by a retention change" : detail.state.replaceAll("_", " ")}</dd>
         <dt>First detail import</dt>
         <dd>
           {detail.firstImportedAt === null ? (
@@ -167,7 +172,7 @@ export function ArchiveRetention({
             <time dateTime={detail.firstImportedAt}>{formatDateTime(detail.firstImportedAt)}</time>
           )}
         </dd>
-        <dt>Expiry</dt>
+        <dt>{deleted ? "Planned expiry" : "Expiry"}</dt>
         <dd>
           {detail.expiresAt === null ? (
             "No finite expiry"
@@ -226,15 +231,14 @@ export function ArchiveRetention({
             {state.preview.preview.effects.map((effect) => (
               <li key={`${effect.key.workflowRunId}:${effect.key.runAttempt}`}>
                 Run #{effect.key.workflowRunId} / {effect.key.runAttempt}:{" "}
-                {effect.before.state.replaceAll("_", " ")} to{" "}
-                {effect.after.state.replaceAll("_", " ")};{" "}
+                {reviewedState(effect.before)} to {reviewedState(effect.after)};{" "}
                 {effect.deletePayload ? (
                   "step details will be deleted now"
                 ) : effect.after.expiresAt === null ? (
                   "expiry none"
                 ) : (
                   <>
-                    expiry{" "}
+                    {deletedEarly(effect.after, page.observedAt) ? "planned expiry" : "expiry"}{" "}
                     <time dateTime={effect.after.expiresAt}>
                       {formatDateTime(effect.after.expiresAt)}
                     </time>
@@ -286,5 +290,14 @@ export function ArchiveRetention({
         <p role="status">{state.message}</p>
       ) : null}
     </section>
+  );
+}
+
+/** An expiry date is only planned: details deleted before it never reached it. */
+export function deletedEarly(detail: ArchiveRecord["detail"], observedAt: string): boolean {
+  return (
+    detail.state === "expired" &&
+    (detail.expiresAt === null ||
+      (observationInstant(detail.expiresAt) ?? "") > (observationInstant(observedAt) ?? ""))
   );
 }

@@ -107,9 +107,10 @@ witness remains necessary; a bundler-only pass is insufficient.
   or uncertain command keeps its explicit identical retry.
   Detail content is labelled by its retention state; the compatibility value
   `unavailable_format` says nothing about retained content. Details count as
-  expired only when their expiry date has passed; an earlier deletion is shown
-  as one by a retention change. A review that deletes content states that it
-  happens now, not the previous expiry.
+  expired only when their expiry date has passed; the attempt view and the
+  retention panel show an earlier deletion as one by a retention change and call
+  its date planned. A review that deletes content states that it happens now, not
+  the previous expiry.
 - A chart uses a fixed SVG coordinate space and a semantic table alternative.
   Unknown points break a line rather than connecting across missing evidence.
   The middle date stands under its own point and disappears when it does not fit

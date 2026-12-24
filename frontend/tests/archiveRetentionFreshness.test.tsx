@@ -744,6 +744,7 @@ test("an unresolved retention command stays retryable under another run", async 
 async function reviewRetention(
   action: "Preview detail deletion" | "Preview current policy",
   reviewed = preview(),
+  page = jobs(),
 ) {
   vi.stubGlobal(
     "fetch",
@@ -754,7 +755,7 @@ async function reviewRetention(
   );
   render(
     <ArchiveRetention
-      page={jobs()}
+      page={page}
       defaultRevision={1}
       session={props().session}
       onChanged={vi.fn()}
@@ -792,10 +793,48 @@ test("a deletion review reports retained content and its immediate removal", asy
   expect(panel).not.toHaveTextContent("unavailable format");
   expect(review).toHaveTextContent("1 detail payload will be deleted; 128 bytes released.");
   expect(within(review).getByRole("listitem")).toHaveTextContent(
-    "Run #101 / 1: retained to expired; step details will be deleted now.",
+    "Run #101 / 1: retained to deleted; step details will be deleted now.",
   );
   expect(review.querySelectorAll("time")).toHaveLength(0);
 });
+
+test.each([
+  ["2026-10-12T09:59:59.999999Z", "deleted by a retention change", "Planned expiry", "deleted"],
+  ["2026-10-12T10:00:00Z", "expired", "Expiry", "expired"],
+] as const)(
+  "details removed by %s are reported as %s before and in a review",
+  async (observedAt, content, expiry, reviewedState) => {
+    const page = { ...jobs(5, true), observedAt };
+    const reviewed = preview();
+    const removed = detail(5, true).detail;
+    reviewed.preview.effects = [
+      {
+        key: { workflowRunId: 101, runAttempt: 1 },
+        before: removed,
+        after: removed,
+        payloadBytes: 0,
+        deletePayload: false,
+      },
+    ];
+    reviewed.preview.deletedDetails = 0;
+    reviewed.preview.releasedBytes = 0;
+    const review = await reviewRetention("Preview current policy", reviewed, page);
+    const panel = screen.getByRole("region", { name: "Optional detail retention" });
+    expect(
+      Array.from(panel.querySelectorAll("dt"), (term) => [
+        term.textContent,
+        term.nextElementSibling?.textContent,
+      ]),
+    ).toEqual([
+      ["Detail content", content],
+      ["First detail import", "12 Sep 2026, 10:00:00 UTC"],
+      [expiry, "12 Oct 2026, 10:00:00 UTC"],
+    ]);
+    expect(within(review).getByRole("listitem")).toHaveTextContent(
+      `Run #101 / 1: ${reviewedState} to ${reviewedState}; ${expiry.toLowerCase()} 12 Oct 2026, 10:00:00 UTC.`,
+    );
+  },
+);
 
 test("a policy review that keeps the content shows its new expiry, not a deletion", async () => {
   const reviewed = preview();
