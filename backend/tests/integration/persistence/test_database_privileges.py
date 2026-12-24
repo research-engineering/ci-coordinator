@@ -27,6 +27,10 @@ from ci_coordinator.persistence.schema_attestation import (
 from ci_coordinator.persistence.schema_capabilities import (
     audit_ledger_requirements,
     config_epoch_lifecycle_requirements,
+    config_epoch_registration_requirements,
+    control_plane_identity_state_requirements,
+    governance_baseline_state_requirements,
+    proposal_review_registration_requirements,
 )
 
 from .conftest import RUNTIME_ROLE
@@ -301,6 +305,67 @@ def test_admission_rejects_a_same_name_immutability_replacement(
             async with engine.connect() as connection:
                 assert await _runtime_rejection(connection, requirements) is None
                 assert message in (await _runtime_rejection(connection, requirements, damage) or "")
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("damage", ["column-list", "foreign-function"])
+@pytest.mark.parametrize(
+    ("relation", "requirements"),
+    [
+        ("config_epochs", config_epoch_lifecycle_requirements),
+        ("config_epoch_activations", config_epoch_lifecycle_requirements),
+        ("config_epoch_registrations", config_epoch_registration_requirements),
+        ("control_plane_sessions", control_plane_identity_state_requirements),
+        ("database_compatibility_capabilities", audit_ledger_requirements),
+        ("database_compatibility_declarations", audit_ledger_requirements),
+        ("governance_baseline_operations", governance_baseline_state_requirements),
+        ("governance_baselines", governance_baseline_state_requirements),
+        ("workflow_proposal_reviews", proposal_review_registration_requirements),
+    ],
+)
+def test_admission_rejects_a_narrowed_or_redirected_immutability_trigger(
+    postgres_database_url: str, relation: str, requirements: Requirements, damage: str
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(postgres_database_url)
+        try:
+            async with engine.connect() as connection:
+                name, definition, routine, column = (
+                    await connection.execute(
+                        text(
+                            "SELECT tgname, pg_get_triggerdef(pg_trigger.oid), proname, attname "
+                            "FROM pg_trigger JOIN pg_proc ON pg_proc.oid = tgfoid "
+                            "JOIN pg_attribute ON attrelid = tgrelid AND attnum = 1 "
+                            "WHERE tgrelid = to_regclass(:relation) AND NOT tgisinternal"
+                        ),
+                        {"relation": f"ci_coordinator.{relation}"},
+                    )
+                ).one()
+                replaced = (
+                    definition.replace(" UPDATE ON ", f" UPDATE OF {column} ON ")
+                    if damage == "column-list"
+                    else definition.replace(f"ci_coordinator.{routine}", f"public.{routine}")
+                )
+                assert replaced != definition
+                drop = f"DROP TRIGGER {name} ON ci_coordinator.{relation}"
+                redefined = (
+                    f"CREATE FUNCTION public.{routine}() RETURNS trigger LANGUAGE plpgsql "
+                    "AS $$ BEGIN RETURN NEW; END; $$"
+                )
+                assert (
+                    await _runtime_rejection(
+                        connection, requirements, f"{redefined}\n{drop}\n{definition}"
+                    )
+                    is None
+                )
+                rejection = await _runtime_rejection(
+                    connection, requirements, f"{redefined}\n{drop}\n{replaced}"
+                )
+                assert rejection is not None
+                assert "schema facts do not match" in rejection
         finally:
             await engine.dispose()
 

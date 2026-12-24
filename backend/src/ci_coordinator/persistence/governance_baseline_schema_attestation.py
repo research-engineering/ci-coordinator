@@ -10,11 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ci_coordinator.governance_observation import MAX_GOVERNANCE_STATE_BYTES
 from ci_coordinator.persistence.catalog_definitions import definition_rows
+from ci_coordinator.persistence.catalog_observation import row_trigger_fact, trigger_rows
 from ci_coordinator.persistence.catalog_statements import (
     OWNED_RELATION_SQL,
     RELATION_COLUMNS_SQL,
     RELATION_CONSTRAINTS_SQL,
-    RELATION_TRIGGERS_SQL,
 )
 from ci_coordinator.persistence.governance_baseline_operation_schema_attestation import (
     governance_baseline_operation_schema_matches_contract_sync,
@@ -166,10 +166,6 @@ def _governance_baseline_relation_matches_contract_sync(connection: Connection) 
         ),
         {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
     ).scalar_one_or_none()
-    trigger = connection.execute(
-        text(RELATION_TRIGGERS_SQL),
-        {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
-    ).one_or_none()
     routine = connection.execute(
         text(
             "SELECT routine.proname, pg_get_function_identity_arguments(routine.oid), "
@@ -213,14 +209,14 @@ def _governance_baseline_relation_matches_contract_sync(connection: Connection) 
         )
         and table == ("r", "p", False, False, True, True)
         and storage == "x"
-        and trigger
+        and trigger_rows(connection, (_RELATION,))
         == (
-            "tr_governance_baselines_immutable",
-            "reject_governance_baseline_mutation",
-            False,
-            "O",
-            27,
-            True,
+            row_trigger_fact(
+                _RELATION,
+                "tr_governance_baselines_immutable",
+                "reject_governance_baseline_mutation",
+                27,
+            ),
         )
         and routine == _EXPECTED_ROUTINE
         and unexpected == 0

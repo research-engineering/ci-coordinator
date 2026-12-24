@@ -298,6 +298,10 @@ and in another after a logical restore parses the dumped text: the cast to
 comparison, so a restored database keeps its capabilities, while a changed
 value, order, column, or operator still fails.
 
+A capability attestation compares the whole trigger: events, timing, column
+list, arguments, and the schema of its function. A trigger that keeps its name
+but fires for one column, or calls a function of another schema, is rejected.
+
 Capability attestations cover only their own relations, so one more query
 covers the enforcement that all of them assume. Admission and migration-result
 attestation reject the application schema when a table or routine is not owned

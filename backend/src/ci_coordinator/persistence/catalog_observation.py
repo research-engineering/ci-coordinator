@@ -80,6 +80,28 @@ def trigger_rows(connection: Connection, relations: tuple[str, ...]) -> CatalogR
     )
 
 
+def row_trigger_fact(relation: str, name: str, routine: str, events: int) -> tuple[object, ...]:
+    """The `trigger_rows` fact of an enabled trigger without condition, column list or argument."""
+    return (
+        relation,
+        name,
+        routine,
+        APPLICATION_SCHEMA,
+        False,
+        "O",
+        events,
+        True,
+        True,
+        0,
+        0,
+        "",
+        True,
+        True,
+        False,
+        False,
+    )
+
+
 def routine_rows(connection: Connection, names: tuple[str, ...]) -> CatalogRows:
     return catalog_rows(
         connection,
