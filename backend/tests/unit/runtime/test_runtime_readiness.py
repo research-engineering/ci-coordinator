@@ -123,6 +123,39 @@ def test_readiness_requires_active_resources_database_and_healthy_background() -
     assert after == before
 
 
+def test_background_metrics_follow_the_owner_without_a_readiness_request() -> None:
+    background = _Background()
+    resources = _resources(background)
+    metrics = RuntimeMetrics()
+    _readiness(
+        resources,
+        metrics=metrics,
+        database_probe=_DatabaseProbe(DatabaseReadiness(True, "ready")),
+    )
+
+    def exposed() -> tuple[float, float, float]:
+        samples = prometheus_samples(metrics)
+        return (
+            samples[("ci_coordinator_reconciliation_background_healthy", ())],
+            samples[("ci_coordinator_reconciliation_background_terminal_failure", ())],
+            samples[("ci_coordinator_reconciliation_background_terminal_failures_total", ())],
+        )
+
+    async def scenario() -> None:
+        assert exposed() == (0, 0, 0)
+        async with resources.lifespan(FastAPI()):
+            assert exposed() == (1, 0, 0)
+            background.state = BackgroundHealthState.DEGRADED
+            assert exposed() == (0, 0, 0)
+            background.state = BackgroundHealthState.HEALTHY
+            assert exposed() == (1, 0, 0)
+            background.state = BackgroundHealthState.TERMINAL_FAILURE
+            assert exposed() == exposed() == (0, 1, 1)
+        assert exposed() == (0, 0, 1)
+
+    asyncio.run(scenario())
+
+
 def test_missing_runtime_capability_blocks_readiness_although_the_ledger_is_verified() -> None:
     resources = _resources(_Background())
     metrics = RuntimeMetrics()

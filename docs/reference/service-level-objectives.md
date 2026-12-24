@@ -112,6 +112,7 @@ does. The minimum-volume guards prevent division by tiny samples.
 | `CIAuditLedgerIntegrityFailure`   | Any failed audit-ledger verification in 5m                      | Safety escalation |
 | `CIReconciliationTerminalFailure` | Terminal background state                                       | Page              |
 | `CICoordinatorNotReady`           | One instance remains not ready for 5m                           | Investigate       |
+| `CIReconciliationUnhealthy`       | One reachable instance has no healthy reconciliation for 5m     | Investigate       |
 
 ## 6. Deployment Obligations
 
@@ -123,6 +124,15 @@ Production admission additionally requires:
 4. Alertmanager routing, receiver ownership, retention, and access control are configured outside this repository.
 5. The metrics endpoint is reachable from the scraper but not exposed as a public internet API.
 6. At least one synthetic alert is delivered and acknowledged before rollout.
+7. A monitor requests `/readyz` on every serving replica at an interval no greater
+   than 30 seconds, from the start of the replica.
+
+Obligation 7 is part of the readiness signal. `ci_coordinator_ready` and
+`ci_coordinator_dependency_ready` change only with a `/readyz` request or at shutdown.
+Without this monitor they keep their last value during a failure, and a replica
+that nobody has asked reports zero although it is healthy.
+`CIReconciliationUnhealthy` does not depend on the monitor, because every metrics
+scrape reads the current reconciliation state.
 
 Without those external facts, the repository proves rule shape and runtime
 signals, not production observability or SLO attainment.

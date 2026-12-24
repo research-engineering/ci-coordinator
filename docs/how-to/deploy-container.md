@@ -302,8 +302,10 @@ and activation without process restart.
 The container health probe intentionally also accepts a pre-ASGI `503` as a
 responsive process, avoiding overload-driven restart amplification. Container
 `healthy` therefore proves neither readiness nor available request capacity.
-Retain separate readiness and edge admission/saturation observations; do not
-change this liveness contract to treat every overload as a restart condition.
+Request `/readyz` on each replica at least once every 30 seconds: the readiness
+metrics and their alert change only with these requests. Retain separate edge
+admission/saturation observations; do not change this liveness contract to treat
+every overload as a restart condition.
 
 ## 6. Promote To Receipt-Gated Enforcement
 

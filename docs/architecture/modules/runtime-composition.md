@@ -144,7 +144,9 @@ sixteen database waiters. Cancelling an individual waiter leaves shared work
 alive; shutdown cancels and joins it. A waiter rechecks lifetime after shielding.
 Completed dependency facts are distinct from unresolved slots; overload and
 caller cancellation do not create dependency observations. No sampler, response
-cache, zero-demand freshness or restart guarantee is introduced.
+cache, zero-demand freshness or restart guarantee is introduced. Background
+health is the exception: every metrics exposition reads its current in-memory
+state.
 
 The admitted shutdown timeout partitions the server's graceful drain, runtime
 cleanup and orchestration reserve. With an admitted total of 30 seconds, these

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from math import isfinite
 from threading import Lock
@@ -556,10 +556,22 @@ class RuntimeMetrics:
         self._instrumentation_failure_count = 0
         self._instrumentation_failure_lock = Lock()
         self._terminal_failure_observed = False
+        self._background_health_source: Callable[[], BackgroundHealth] | None = None
         self._initialize_bounded_series()
 
     def snapshot(self) -> PrometheusSnapshot:
+        if self._background_health_source is not None:
+            try:
+                health = self._background_health_source()
+            except Exception:
+                self._record_instrumentation_failure("background")
+            else:
+                self.background_health(health)
         return self._registry.snapshot()
+
+    def bind_background_health(self, source: Callable[[], BackgroundHealth]) -> None:
+        """Read the in-memory state at every exposition, so it needs no readiness request."""
+        self._background_health_source = source
 
     @property
     def instrumentation_failure_count(self) -> int:

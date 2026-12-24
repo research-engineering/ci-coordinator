@@ -882,6 +882,19 @@ def test_background_metrics_are_label_free_and_count_one_terminal_transition() -
     assert samples[("ci_coordinator_reconciliation_background_terminal_failures_total", ())] == 1
 
 
+def test_failed_background_health_source_does_not_prevent_exposition() -> None:
+    def source() -> BackgroundHealth:
+        raise RuntimeError("background owner is unavailable")
+
+    metrics = RuntimeMetrics()
+    metrics.bind_background_health(source)
+
+    samples = prometheus_samples(metrics)
+
+    assert samples[("ci_coordinator_reconciliation_background_healthy", ())] == 0
+    assert metrics.instrumentation_failure_count == 1
+
+
 def test_ci_economics_metrics_bound_outcomes_and_reject_invalid_rounds() -> None:
     metrics = RuntimeMetrics()
     admitted_outcomes = cast(

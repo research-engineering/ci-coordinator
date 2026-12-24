@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -481,6 +482,133 @@ def test_composed_ledger_corruption_has_its_own_private_signal(
         ]
         assert (corrupted_counts["ready"], corrupted_counts["audit_chain_invalid"]) == (0, 1)
         assert healthy_body == corrupted_body == {"ok": False, "status": "not_ready"}
+
+    asyncio.run(scenario())
+
+
+class _DatabaseProxy:
+    """Forward database connections and disturb the established ones on demand."""
+
+    def __init__(self, database_url: str) -> None:
+        self._target = make_url(database_url)
+        self._port = 0
+        self._server: asyncio.Server | None = None
+        self._links: set[asyncio.Task[object]] = set()
+        self._writers: set[asyncio.StreamWriter] = set()
+        self._flowing = asyncio.Event()
+
+    async def start(self) -> str:
+        self._flowing = asyncio.Event()
+        self._flowing.set()
+        self._server = await asyncio.start_server(self._forward, "127.0.0.1", self._port)
+        self._port = self._server.sockets[0].getsockname()[1]
+        return self._target.set(host="127.0.0.1", port=self._port).render_as_string(
+            hide_password=False
+        )
+
+    async def interrupt(self) -> None:
+        """Reset every open connection and refuse new ones until the next start."""
+        if self._server is not None:
+            self._server.close()
+        for writer in self._writers:
+            writer.transport.abort()
+        for link in self._links:
+            link.cancel()
+        await asyncio.gather(*self._links, return_exceptions=True)
+
+    async def _forward(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        link = asyncio.current_task()
+        assert link is not None
+        flowing = self._flowing
+        host, port = self._target.host, self._target.port
+        self._links.add(link)
+        self._writers.add(writer)
+        try:
+            server_reader, server_writer = await asyncio.open_connection(host, port)
+            self._writers.add(server_writer)
+            try:
+                async with asyncio.TaskGroup() as group:
+                    group.create_task(_pump(reader, server_writer, flowing))
+                    group.create_task(_pump(server_reader, writer, flowing))
+            finally:
+                server_writer.transport.abort()
+                self._writers.discard(server_writer)
+        except* OSError:
+            pass
+        finally:
+            writer.transport.abort()
+            self._writers.discard(writer)
+            self._links.discard(link)
+
+
+async def _pump(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, flowing: asyncio.Event
+) -> None:
+    while data := await reader.read(65_536):
+        await flowing.wait()
+        writer.write(data)
+        await writer.drain()
+    writer.close()
+
+
+async def _metrics_until(
+    client: AsyncClient, reached: Callable[[dict[str, float]], bool], *, seconds: float
+) -> dict[str, float]:
+    """Read only the metrics endpoint until the state is reached or its bound ends."""
+    deadline = asyncio.get_running_loop().time() + seconds
+    while True:
+        response = await client.get("/metrics", headers={"authorization": f"Bearer {'m' * 32}"})
+        samples = {
+            name: float(value)
+            for name, _, value in (
+                line.rpartition(" ")
+                for line in response.text.splitlines()
+                if not line.startswith("#")
+            )
+        }
+        if reached(samples) or asyncio.get_running_loop().time() >= deadline:
+            return samples
+        await asyncio.sleep(0.05)
+
+
+_HEALTHY = "ci_coordinator_reconciliation_background_healthy"
+_FAILED_ROUNDS = 'ci_coordinator_reconciliation_rounds_total{result="failed"}'
+
+
+def test_composed_reconciliation_health_follows_database_loss_without_readiness_requests(
+    runtime_postgres_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+
+    async def scenario() -> None:
+        proxy = _DatabaseProxy(runtime_postgres_database_url)
+        settings = replace(_settings(await proxy.start()), reconciliation_interval_seconds=1)
+        app, resources = await asyncio.to_thread(
+            runtime_composition.compose_non_enforcing_dependencies, settings
+        )
+        try:
+            async with (
+                resources.lifespan(app),
+                AsyncClient(
+                    transport=ASGITransport(app=app), base_url="https://example.test"
+                ) as client,
+            ):
+                assert (await client.get("/readyz")).status_code == 200
+                before = await _metrics_until(client, lambda _: True, seconds=0)
+                assert (before[_HEALTHY], before["ci_coordinator_ready"]) == (1, 1)
+
+                await proxy.interrupt()
+                lost = await _metrics_until(client, lambda now: now[_HEALTHY] == 0, seconds=15)
+                assert lost[_HEALTHY] == 0 and lost[_FAILED_ROUNDS] >= 1
+                # The overall gauge describes the last readiness request, so a monitor must poll.
+                assert lost["ci_coordinator_ready"] == 1
+
+                await proxy.start()
+                restored = await _metrics_until(client, lambda now: now[_HEALTHY] == 1, seconds=15)
+                assert restored[_HEALTHY] == 1
+        finally:
+            await proxy.interrupt()
 
     asyncio.run(scenario())
 

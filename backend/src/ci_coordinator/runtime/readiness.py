@@ -78,6 +78,8 @@ class RuntimeReadiness:
         self._active = False
         self._stopped = False
         self._resources.bind_readiness(self)
+        if metrics is not None:
+            metrics.bind_background_health(resources.background_health)
 
     def activate(self) -> None:
         if self._stopped:
@@ -158,8 +160,6 @@ class RuntimeReadiness:
         if not self._active or facts is not self._facts:
             return self._inactive_status()
         background = self._resources.background_health()
-        if self._metrics is not None:
-            self._metrics.background_health(background)
         dependencies = (
             DependencyReadiness(
                 "runtime_resources",
@@ -219,8 +219,6 @@ class RuntimeReadiness:
 
     def _inactive_status(self, *, publish: bool = False) -> ReadinessStatus:
         background = self._resources.background_health()
-        if publish and self._metrics is not None:
-            self._metrics.background_health(background)
         dependencies = (
             DependencyReadiness(
                 "runtime_resources",

@@ -114,6 +114,18 @@ groups:
         annotations:
           summary: A CI Coordinator replica is not ready
           runbook: docs/how-to/operate-production-observability.md
+      - alert: CIReconciliationUnhealthy
+        expr: |
+          (ci_coordinator_reconciliation_background_healthy{job="ci-coordinator"} == 0)
+          and on(job, instance) (up{job="ci-coordinator"} == 1)
+        for: 5m
+        keep_firing_for: 5m
+        labels:
+          service: ci-coordinator
+          severity: warning
+        annotations:
+          summary: A CI Coordinator replica completes no healthy reconciliation round
+          runbook: docs/how-to/operate-production-observability.md
 
   - name: ci-coordinator.telemetry
     interval: 30s

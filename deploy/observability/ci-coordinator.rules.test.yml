@@ -581,6 +581,87 @@ tests:
         alertname: CICoordinatorNotReady
         exp_alerts: []
 
+  - name: a replica polled from its start is not reported while it catches up
+    interval: 30s
+    input_series:
+      - series: 'up{job="ci-coordinator",instance="a:3000"}'
+        values: '1+0x40'
+      - series: 'ci_coordinator_ready{job="ci-coordinator",instance="a:3000"}'
+        values: '0+0x3 1+0x36'
+      - series: 'ci_coordinator_reconciliation_background_healthy{job="ci-coordinator",instance="a:3000"}'
+        values: '1+0x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CICoordinatorNotReady
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: CICoordinatorNotReady
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: CIReconciliationUnhealthy
+        exp_alerts: []
+
+  - name: unhealthy reconciliation is reported although an unpolled readiness gauge stays one
+    interval: 30s
+    input_series:
+      - series: 'up{job="ci-coordinator",instance="a:3000"}'
+        values: '1+0x40'
+      - series: 'ci_coordinator_ready{job="ci-coordinator",instance="a:3000"}'
+        values: '1+0x40'
+      - series: 'ci_coordinator_reconciliation_background_healthy{job="ci-coordinator",instance="a:3000"}'
+        values: '1+0x5 0+0x11 1+0x22'
+      - series: 'up{job="ci-coordinator",instance="b:3000"}'
+        values: '1+0x40'
+      - series: 'ci_coordinator_reconciliation_background_healthy{job="ci-coordinator",instance="b:3000"}'
+        values: '1+0x40'
+    alert_rule_test:
+      - eval_time: 7m30s
+        alertname: CIReconciliationUnhealthy
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: CIReconciliationUnhealthy
+        exp_alerts: &reconciliation_unhealthy_alert
+          - exp_labels:
+              instance: a:3000
+              job: ci-coordinator
+              service: ci-coordinator
+              severity: warning
+            exp_annotations:
+              summary: A CI Coordinator replica completes no healthy reconciliation round
+              runbook: docs/how-to/operate-production-observability.md
+      - eval_time: 13m
+        alertname: CIReconciliationUnhealthy
+        exp_alerts: *reconciliation_unhealthy_alert
+      - eval_time: 15m
+        alertname: CIReconciliationUnhealthy
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: CICoordinatorNotReady
+        exp_alerts: []
+
+  - name: single failed rounds unreachable targets and foreign jobs are not unhealthy reconciliation
+    interval: 30s
+    input_series:
+      - series: 'up{job="ci-coordinator",instance="a:3000"}'
+        values: '1+0x40'
+      - series: 'ci_coordinator_reconciliation_background_healthy{job="ci-coordinator",instance="a:3000"}'
+        values: '1 0 0 1 0 0 1 0 0 1 0 0 1 0 0 1 0 0 1 0 0 1'
+      - series: 'up{job="ci-coordinator",instance="b:3000"}'
+        values: '0+0x40'
+      - series: 'ci_coordinator_reconciliation_background_healthy{job="ci-coordinator",instance="b:3000"}'
+        values: '0+0x40'
+      - series: 'up{job="foreign",instance="c:3000"}'
+        values: '1+0x40'
+      - series: 'ci_coordinator_reconciliation_background_healthy{job="foreign",instance="c:3000"}'
+        values: '0+0x40'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CIReconciliationUnhealthy
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CIReconciliationUnhealthy
+        exp_alerts: []
+
   - name: availability dependency failures cross both windows and exact pending periods
     interval: 1m
     input_series:
