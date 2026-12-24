@@ -22,7 +22,7 @@ jobs:
   qualify:
     name: Qualify exact runtime candidate
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 75
     env:
       IMAGE: ci-coordinator:runtime-candidate
       POSTGRES: postgres:18.6-trixie@sha256:86c951e05bf56c93d95d397747fb8820ac76cc3bedb78f43abd83eedbe3666ae
@@ -174,6 +174,15 @@ jobs:
           root="${RUNNER_TEMP}/qualification"
           tls="${root}/tls"
           mkdir -p "${tls}"
+          bounded() {
+            local name="$1" limit="$2" started="${SECONDS}" status=0
+            shift 2
+            timeout "${limit}" "$@" || status=$?
+            printf '{"command":"%s","limitSeconds":%s,"elapsedSeconds":%s,"status":%s}\n' \
+              "${name}" "${limit}" "$((SECONDS - started))" "${status}" \
+              >> "${root}/command-durations.jsonl"
+            return "${status}"
+          }
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
             -subj /CN=database -addext subjectAltName=DNS:database \
             -keyout "${tls}/server.key" -out "${tls}/server.crt" 2>/dev/null
@@ -226,18 +235,18 @@ jobs:
             docker logs runtime-candidate
             exit 1
           fi
-          timeout 60 docker exec -i runtime-candidate python -I -B - \
+          bounded runtime-verify 60 docker exec -i runtime-candidate python -I -B - \
             < docker/runtime/verify.py > "${root}/runtime.json"
-          timeout 120 docker exec \
+          bounded migration-upgrade 120 docker exec \
             -e "CI_COORDINATOR_MIGRATION_DATABASE_DSN=${dsn/postgresql:/postgresql+psycopg:}" \
             runtime-candidate alembic upgrade head
-          timeout 20 docker exec \
+          bounded migration-current 90 docker exec \
             -e "CI_COORDINATOR_MIGRATION_DATABASE_DSN=${dsn/postgresql:/postgresql+psycopg:}" \
             runtime-candidate alembic current > "${root}/migration.txt"
           grep -Fx '20260926_0017 (head)' "${root}/migration.txt"
           container_id="$(docker inspect runtime-candidate --format '{{.Id}}')"
-          timeout 5 docker kill --signal TERM "${container_id}"
-          timeout 15 docker wait "${container_id}"
+          bounded shutdown-signal 5 docker kill --signal TERM "${container_id}"
+          bounded shutdown-wait 15 docker wait "${container_id}"
           docker inspect runtime-candidate --format '{{json .State}}' \
             | jq '{ExitCode,OOMKilled,Error,StartedAt,FinishedAt}' > "${root}/shutdown.json"
           docker logs runtime-candidate > "${root}/shutdown.log" 2>&1
@@ -359,6 +368,7 @@ jobs:
           name: runtime-image-qualification-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/qualification/image.json
+            ${{ runner.temp }}/qualification/command-durations.jsonl
             ${{ runner.temp }}/qualification/runtime.json
             ${{ runner.temp }}/qualification/repair-evidence.json
             ${{ runner.temp }}/qualification/migration.txt

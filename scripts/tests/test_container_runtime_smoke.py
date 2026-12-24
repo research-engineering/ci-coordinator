@@ -46,6 +46,8 @@ EXPECTED_SUCCESS_STDOUT = (
     '  "pythonVersion": "Python 3.13.15",\n'
     '  "runtimeUserId": "10001",\n'
     '  "runtimeBuildTools": "absent",\n'
+    '  "imageBuildElapsedMs": 0,\n'
+    '  "imageBuildLimitMs": 1500000,\n'
     '  "nonClaims": [\n'
     '    "This smoke proves one local disabled-mode Python image build, startup, '
     "liveness response, admitted operator UI bundle, and self-contained "
@@ -180,6 +182,12 @@ def _run_smoke(
     )
 
 
+def _without_measured_time(report: str) -> str:
+    normalized, count = re.subn(r'("imageBuildElapsedMs": )\d+', r"\g<1>0", report)
+    assert count == 1
+    return normalized
+
+
 def _normalize(invocations: tuple[Invocation, ...]) -> tuple[Invocation, ...]:
     return tuple(
         Invocation(
@@ -219,7 +227,7 @@ def test_python_entrypoint_preserves_admitted_outcomes(tmp_path: Path, scenario:
 
     assert run.process.stderr == EXPECTED_STDERR[scenario]
     if scenario == "success":
-        assert run.process.stdout == EXPECTED_SUCCESS_STDOUT
+        assert _without_measured_time(run.process.stdout) == EXPECTED_SUCCESS_STDOUT
         assert run.process.returncode == 0
     else:
         assert run.process.stdout == ""
@@ -333,7 +341,7 @@ def test_python_entrypoint_preserves_docker_and_http_argv(tmp_path: Path) -> Non
 
     assert tuple(call.args for call in calls) == expected_args
     assert all(call.cwd == str(REPO_ROOT) for call in calls)
-    assert result.process.stdout == EXPECTED_SUCCESS_STDOUT
+    assert _without_measured_time(result.process.stdout) == EXPECTED_SUCCESS_STDOUT
     assert result.process.stderr == ""
     assert result.process.returncode == 0
 

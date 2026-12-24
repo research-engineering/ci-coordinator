@@ -82,6 +82,18 @@ def test_spawn_enforces_byte_buffer_limit() -> None:
     assert result.stderr == ""
 
 
+def test_spawn_applies_the_selected_limit() -> None:
+    result = runner._spawn(
+        sys.executable,
+        ["-c", "import time; time.sleep(30)"],
+        max_buffer=1_024,
+        timeout_seconds=1,
+    )
+
+    assert result.status is None
+    assert result.failure_kind == "timeout"
+
+
 def test_spawn_start_error_reports_errno(tmp_path: Path) -> None:
     missing = tmp_path / "missing-docker"
 
@@ -98,6 +110,7 @@ def test_runner_rejects_missing_inspection_result_and_still_cleans_up(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     calls: list[tuple[str, tuple[str, ...], int]] = []
+    limits: list[int] = []
     results = iter(
         (
             CommandResult(0, "", ""),
@@ -113,8 +126,10 @@ def test_runner_rejects_missing_inspection_result_and_still_cleans_up(
         args: Sequence[str],
         *,
         max_buffer: int,
+        timeout_seconds: int = 600,
     ) -> CommandResult:
         calls.append((command, tuple(args), max_buffer))
+        limits.append(timeout_seconds)
         return next(results)
 
     monkeypatch.setattr(runner, "_spawn", spawn)
@@ -141,3 +156,4 @@ def test_runner_rejects_missing_inspection_result_and_still_cleans_up(
     assert calls[0][2] == 10_000_000
     assert calls[3][2:] == (1_048_576,)
     assert calls[4][2:] == (1_048_576,)
+    assert limits == [1_500, 600, 600, 600, 600]

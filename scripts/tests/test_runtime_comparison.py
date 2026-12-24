@@ -75,6 +75,7 @@ def test_baseline_uses_whole_committed_tree_and_cleans_it(
         assert (context / "Dockerfile").read_text() == "FROM scratch\n"
         assert "CI_COORDINATOR_SOURCE_COMMIT=" + commit in argv
         assert original.read_text() == "candidate = True\n"
+        assert kwargs["timeout"] == comparison.BASELINE_BUILD_LIMIT_SECONDS
         if failure:
             raise subprocess.CalledProcessError(1, argv)
         return subprocess.CompletedProcess(argv, 0)
@@ -85,7 +86,7 @@ def test_baseline_uses_whole_committed_tree_and_cleans_it(
         with pytest.raises(subprocess.CalledProcessError):
             comparison.build_baseline(commit, "baseline")
     else:
-        comparison.build_baseline(commit, "baseline")
+        assert comparison.build_baseline(commit, "baseline") >= 0
     assert len(contexts) == 1 and not contexts[0].exists()
     assert original.read_text() == "candidate = True\n"
 
@@ -127,7 +128,7 @@ def test_comparison_binds_alternating_samples_and_rejects_incomparable_results(
         role = "candidate" if argv[-4] == identities["candidate"] else "baseline"
         calls.append(role)
         assert kwargs["input"] == script
-        assert kwargs["timeout"] == 30
+        assert kwargs["timeout"] == comparison.SAMPLE_LIMIT_SECONDS
         assert "--read-only" in argv and "--cap-drop" in argv
         assert argv[argv.index("--network") + 1] == "none"
         value = 10 if role == "candidate" else 20
@@ -157,6 +158,11 @@ def test_comparison_binds_alternating_samples_and_rejects_incomparable_results(
         assert result["candidate"]["medianElapsedNs"] == {"validation": 10}
         assert result["baseline"]["medianCpuNs"] == {"validation": 10}
         assert result["candidate"]["imageId"] == identities["candidate"]
+        assert all(
+            type(row["containerElapsedNs"]) is int and row["containerElapsedNs"] >= 0
+            for role in ("candidate", "baseline")
+            for row in result[role]["samples"]
+        )
     assert calls == [
         role
         for sample in range(5)

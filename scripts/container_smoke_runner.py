@@ -18,6 +18,8 @@ _REPO_ROOT: Final = Path(__file__).resolve().parent.parent
 _RUN_MAX_BUFFER: Final = 10_000_000
 _LOG_MAX_BUFFER: Final = 1_000_000
 _DEFAULT_MAX_BUFFER: Final = 1_048_576
+_COMMAND_TIMEOUT_SECONDS: Final = 600
+_IMAGE_BUILD_TIMEOUT_SECONDS: Final = 1500
 _HEALTH_DEADLINE_MS: Final = 60_000
 
 
@@ -62,8 +64,15 @@ class _DockerCommands:
     def __init__(self, docker: str) -> None:
         self._docker = docker
 
-    def run(self, args: Sequence[str], label: str) -> CommandResult:
-        result = _spawn(self._docker, args, max_buffer=_RUN_MAX_BUFFER)
+    def run(
+        self,
+        args: Sequence[str],
+        label: str,
+        timeout_seconds: int = _COMMAND_TIMEOUT_SECONDS,
+    ) -> CommandResult:
+        result = _spawn(
+            self._docker, args, max_buffer=_RUN_MAX_BUFFER, timeout_seconds=timeout_seconds
+        )
         if result.error is not None:
             raise RuntimeError(f"{label} could not start: {result.error}")
         if result.status != 0:
@@ -111,9 +120,16 @@ def run_container_smoke(profile: ContainerSmokeProfile) -> bool:
     container_created = False
     failure: str | None = None
     success: Mapping[str, JsonValue] | None = None
+    build_elapsed_ms = 0
 
     try:
-        commands.run(profile.build_args(image), f"{profile.label} image build")
+        build_started_at = _monotonic_ms()
+        commands.run(
+            profile.build_args(image),
+            f"{profile.label} image build",
+            _IMAGE_BUILD_TIMEOUT_SECONDS,
+        )
+        build_elapsed_ms = _monotonic_ms() - build_started_at
         image_created = True
         commands.run(
             profile.run_args(
@@ -165,6 +181,8 @@ def run_container_smoke(profile: ContainerSmokeProfile) -> bool:
     report: dict[str, JsonValue] = dict(success)
     report.update(
         {
+            "imageBuildElapsedMs": build_elapsed_ms,
+            "imageBuildLimitMs": _IMAGE_BUILD_TIMEOUT_SECONDS * 1000,
             "nonClaims": list(profile.non_claims),
             "reportId": profile.report_id,
             "reportKind": profile.report_id,
@@ -204,8 +222,15 @@ def _spawn(
     args: Sequence[str],
     *,
     max_buffer: int,
+    timeout_seconds: int = _COMMAND_TIMEOUT_SECONDS,
 ) -> CommandResult:
-    return spawn(command, args, cwd=_REPO_ROOT, max_buffer=max_buffer)
+    return spawn(
+        command,
+        args,
+        cwd=_REPO_ROOT,
+        max_buffer=max_buffer,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 def _monotonic_ms() -> int:

@@ -22,7 +22,9 @@ preserves the accepted macOS support contract and is not a skipped Linux job.
 ## Protected Observations
 
 - Preserve native test identities, independent oracles, aggregate operands,
-  coverage and mutation floors, time bounds, permissions and secret boundaries.
+  coverage and mutation floors, permissions and secret boundaries. Time bounds
+  of native commands stay; [emulated commands](#emulated-command-bounds) have
+  bounds derived from their emulated duration.
 - Download the already pinned utility versions for ARM and verify their exact
   release checksums. Source/history scanning still consumes all admitted inputs.
 - Admit the observed hosted runner through actionlint's exact additional-label
@@ -75,6 +77,36 @@ shutdown, layer-reuse and release identity checks. Cross-build and execution
 may be slower. A successful ARM-hosted test cannot establish native amd64
 production performance; record the actual environment with every comparison.
 
+## Emulated Command Bounds
+
+An amd64 process under QEMU needs about five times its native time on the ARM
+runner. Bounds chosen for native amd64 therefore expired without a defect in
+the image. A bound must stay at least three times the slowest known emulated
+duration of its command:
+
+| Command | Slowest known | Bound |
+| --- | --- | --- |
+| `runtime-verify` | 18 s | 60 s |
+| `migration-upgrade` | 23 s | 120 s |
+| `migration-current` | 20 s | 90 s |
+| `shutdown-wait` | 3 s | 15 s |
+| `benchmark-sample` | 31 s | 120 s |
+
+These first values are not per-command CI records, because earlier runs kept
+only step totals. The `migration-current` value is the former bound that
+expired. The benchmark value is the slowest comparison step divided by its ten
+samples. The others were timed with the same pinned emulator on a developer
+host and scaled to the 98-113 s step total. Each qualification run now records
+every bounded command, passed or failed, in `command-durations.jsonl`, and each
+sample and the baseline build in `performance.json`. When a run records a longer
+duration, update its row and then the bound.
+
+Uncached emulated image builds took 487-1192 s. The container smoke and the
+baseline comparison allow 1500 s for one build; the smoke report states the
+elapsed time and the limit. The enclosing `container.smoke` command allows
+1800 s, its job 45 minutes, and the qualification job 75 minutes, because two
+runs were cancelled at the former 30 minutes before their scan finished.
+
 ## Acceptance And Revision Conditions
 
 Scanner execution and severity admission are separate predicates. The pinned
@@ -92,7 +124,8 @@ and do not qualify a new version 3 execution.
 2. Independently compare native inventories: every prior node remains present,
    and additions require real assertions. Existing gate failures remain failures.
 3. Qualify all Linux jobs on ARM, the retained macOS job, and exact amd64 image
-   execution in GitHub within existing budgets. Local checks remain static.
+   execution in GitHub within native budgets and the emulated bounds above.
+   Local checks remain static.
 4. Review changes using the current repository reviewer policy; repair material
    counterexamples and rerun evidence invalidated by a source change.
 5. Publish the exact chosen source only after its required source/image checks;

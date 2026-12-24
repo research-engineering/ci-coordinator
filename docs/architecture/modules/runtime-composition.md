@@ -279,10 +279,10 @@ Source counterguards for uv are not adversarial native qualification; this
 witness does not implement a package installer, trust registry or general
 reproducibility/secret scanner. The standalone qualification has a 570s internal
 total under a separate 600s catalog budget; it does not consume container.smoke's
-existing 600s. Work reserves 60s for Docker/host cleanup and child termination.
-Late completion or uncertain cleanup cannot produce a qualification receipt;
+own 1800s, of which one emulated image build may use 1500s. Work reserves 60s for
+Docker/host cleanup and child termination. Late completion or uncertain cleanup cannot produce a qualification receipt;
 the first failure or cancellation remains primary. The CI command catalog owns
-independent wiring in the same 25-minute job. No absolute OS-kill guarantee is implied.
+independent wiring in the same 45-minute job. No absolute OS-kill guarantee is implied.
 
 ## 6. Failure Algebra
 

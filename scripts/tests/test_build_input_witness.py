@@ -84,7 +84,7 @@ def test_native_job_runs_bounded_build_inputs_before_unchanged_smoke() -> None:
 
     assert set(job) == {"name", "runs-on", "timeout-minutes", "steps"}
     assert job["runs-on"] == "ubuntu-26.04-arm"
-    assert job["timeout-minutes"] == 25
+    assert job["timeout-minutes"] == 45
     steps = job["steps"]
     assert len(steps) == 5
     assert steps[1]["name"] == "Set up Python"

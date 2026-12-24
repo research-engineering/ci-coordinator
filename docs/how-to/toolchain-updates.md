@@ -210,7 +210,7 @@ controls, and Docker context exclusions with required-resource positives.
 Run `python3 -m scripts.build_input_witness` independently of
 `python3 -m scripts.container_runtime_smoke` in the same owned container job.
 Qualification reserves cleanup/termination inside its 570s internal total and
-has its own 600s catalog timeout; it cannot borrow the old smoke's 600s budget.
+has its own 600s catalog timeout; it cannot borrow the smoke's own 1800s budget.
 The old smoke retains its image build and finite forbidden-tool checks.
 See [build input admission](../features/build-input-admission.md).
 No signed same-version tamper, arbitrary hostile-cache or byte-identical image
