@@ -65,6 +65,7 @@
   justify-content: center;
 }
 .usage-grid,
+.usage-cutoff,
 .usage-observed,
 .usage-estimate,
 .usage-error-bar {
@@ -73,6 +74,10 @@
 }
 .usage-grid {
   stroke: var(--border);
+  stroke-width: 1;
+}
+.usage-cutoff {
+  stroke: var(--text);
   stroke-width: 1;
 }
 .usage-observed,
@@ -111,6 +116,9 @@
 }
 .usage-estimate-point {
   fill: var(--text-muted);
+  stroke: var(--text-muted);
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
 }
 .usage-error-bar {
   stroke: var(--text-muted);
@@ -136,6 +144,12 @@
 .usage-legend .usage-estimate-key {
   border-color: var(--text-muted);
   border-top-style: dashed;
+}
+.usage-legend .usage-cutoff-key {
+  width: 0;
+  height: 16px;
+  border: 0;
+  border-left: 1px solid var(--text);
 }
 .usage-legend .usage-incomplete-key {
   width: 11px;

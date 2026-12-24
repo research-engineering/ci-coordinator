@@ -85,7 +85,10 @@ export function UsageChart({
   const x = (index: number) =>
     points.length < 2 ? WIDTH / 2 : (index * WIDTH) / (points.length - 1);
   const y = (value: number) => HEIGHT - (value / maximum) * HEIGHT;
-  const hasEstimate = points.some((point) => point.estimate != null);
+  const firstEstimate = points.findIndex((point) => point.estimate != null);
+  const hasEstimate = firstEstimate >= 0;
+  // Between the last period without an estimate and the first one with it.
+  const cutoff = firstEstimate > 0 ? (x(firstEstimate - 1) + x(firstEstimate)) / 2 : undefined;
   const hasSupport = points.some((point) => point.sampleCount !== undefined);
   const hasCoverage = points.some((point) => point.attempts !== undefined);
   const hasIncomplete = points.some((point) => point.observed != null && isIncomplete(point));
@@ -166,7 +169,8 @@ export function UsageChart({
               preserveAspectRatio="none"
             >
               <title id={`${id}-description`}>
-                Observed values{hasEstimate ? " and informational estimates" : ""}. Missing
+                Observed values{hasEstimate ? " and informational estimates" : ""}
+                {cutoff === undefined ? "" : ", separated by a vertical cutoff line"}. Missing
                 measurements are gaps.
                 {hasIncomplete ? " Square markers have incomplete job evidence." : ""} Exact values
                 follow in the data table.
@@ -174,6 +178,9 @@ export function UsageChart({
               {[0, HEIGHT / 2, HEIGHT].map((height) => (
                 <path key={height} className="usage-grid" d={`M0,${height} H${WIDTH}`} />
               ))}
+              {cutoff === undefined ? null : (
+                <path className="usage-cutoff" d={`M${cutoff},0 V${HEIGHT}`} />
+              )}
               <path className="usage-interval" d={interval()} />
               {points.map((point, index) =>
                 point.estimate != null && point.lower != null && point.upper != null ? (
@@ -253,6 +260,12 @@ export function UsageChart({
                 Estimate and uncertainty
               </span>
             ) : null}
+            {cutoff === undefined ? null : (
+              <span>
+                <i className="usage-cutoff-key" aria-hidden="true" />
+                Forecast cutoff
+              </span>
+            )}
           </div>
         </>
       ) : (

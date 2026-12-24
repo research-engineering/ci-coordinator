@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import { analyticsQuerySchema } from "../../src/api/ciEconomics/analyticsSchema";
 import { archiveQuerySchema } from "../../src/api/ciEconomics/archiveReadSchema";
-import { analyticsReport } from "../analyticsFixture";
+import { analyticsReport, forecastReport } from "../analyticsFixture";
 import { archivePage } from "../archiveFixture";
 import { economicsSourcePage } from "../economicsConsoleFixture";
 import {
@@ -343,4 +343,82 @@ test("archive and analytics remain readable, scoped and accessible in the produc
     path: test.info().outputPath("archive-gap-recovery.png"),
     fullPage: true,
   });
+});
+
+test("the forecast marker and its cutoff stay visible in a stretched plot", async ({ page }) => {
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ json: controlPlaneSessionFixture({ roles: ["audit", "read"] }) }),
+  );
+  await page.route("**/api/v1/workbench/installations?*", (route) =>
+    route.fulfill({ json: installationCatalogFixture() }),
+  );
+  await page.route("**/api/v1/workbench/installations/1/repositories?*", (route) =>
+    route.fulfill({ json: repositoryPageFixture() }),
+  );
+  await page.route("**/api/v1/workbench/repositories/1/1?*", (route) =>
+    route.fulfill({ json: workbenchFixture() }),
+  );
+  await page.route("**/api/v2/economics/**", (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/history")) return route.fulfill({ json: historyStatus() });
+    if (url.pathname.endsWith("/analytics/settings"))
+      return route.fulfill({
+        json: { outcome: "available", snapshot: purposeSnapshot(), unavailable: null },
+      });
+    if (!url.pathname.endsWith("/history/analytics"))
+      return route.fulfill({ json: economicsSourcePage() });
+    const jobName = url.searchParams.get("jobName");
+    const query = analyticsQuerySchema.parse({
+      installationId: 1,
+      repositoryId: 1,
+      generation: 1,
+      createdFrom: url.searchParams.get("createdFrom"),
+      createdUntil: url.searchParams.get("createdUntil"),
+      workflowId: jobName === null ? null : Number(url.searchParams.get("workflowId")),
+      jobName,
+    });
+    const report = jobName === null ? analyticsReport(query) : { ...forecastReport(), query };
+    if (report.forecast.status === "available")
+      report.forecast = { ...report.forecast, lowerRunnerMs: 600_000, upperRunnerMs: 1_800_000 };
+    return route.fulfill({ json: { outcome: "available", report, unavailable: null } });
+  });
+  const base = process.env["CI_COORDINATOR_PLAYWRIGHT_BASE_URL"];
+  if (!base) throw new Error("Browser server unavailable");
+  await page.goto(
+    new URL("/workbench?installationId=1&repositoryId=1&limit=10&view=economics", base).href,
+  );
+  await page.getByRole("tab", { name: "Analytics", exact: true }).click();
+  await page.getByLabel("From (UTC)", { exact: true }).fill("2026-07-01");
+  await page.getByLabel("Until, exclusive (UTC)", { exact: true }).fill("2026-09-09");
+  await page.getByLabel("Workflow ID", { exact: true }).fill("17");
+  await page.getByLabel("Exact job name", { exact: true }).fill("Ruff");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  const chart = page.getByRole("figure", { name: "7-day usage forecast", exact: true });
+  await expect(chart.getByText("Forecast cutoff", { exact: true })).toBeVisible();
+  const marks = await chart.evaluate((figure) => {
+    const mark = (name: string) => {
+      const element = Array.from(figure.querySelectorAll(name)).at(-1);
+      if (!element) throw new Error(`Missing forecast mark: ${name}`);
+      const { left, right } = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return {
+        center: (left + right) / 2,
+        stroke: style.stroke,
+        width: style.strokeWidth,
+        scaling: style.vectorEffect,
+      };
+    };
+    return {
+      observed: mark(".usage-observed-point"),
+      cutoff: mark(".usage-cutoff"),
+      estimate: mark(".usage-estimate-point"),
+    };
+  });
+  expect(marks.estimate).toMatchObject({ width: "3px", scaling: "non-scaling-stroke" });
+  expect(marks.estimate.stroke).not.toBe("none");
+  expect(marks.cutoff).toMatchObject({ width: "1px", scaling: "non-scaling-stroke" });
+  expect(marks.cutoff.stroke).not.toBe("none");
+  expect(marks.cutoff.center).toBeCloseTo((marks.observed.center + marks.estimate.center) / 2, 0);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.screenshot({ path: test.info().outputPath("forecast-cutoff.png"), fullPage: true });
 });
