@@ -22,6 +22,7 @@ from ci_coordinator.runtime_settings.contracts import (
     is_authentication_secret_text,
     is_break_glass_bearer_token,
     is_metrics_bearer_token,
+    is_plan_signing_key_id,
     is_repository_scope,
     is_secret_text,
     is_workflow_path_identity,
@@ -369,7 +370,7 @@ def _admit_signing_pair(mapping: Mapping[str, str]) -> tuple[str, str] | None:
         ) from None
     if key_id is None or private_key is None:
         return None
-    if len(key_id) > 255:
+    if not is_plan_signing_key_id(key_id):
         raise SettingsRejected(
             RuntimeSettingsRejection("invalid_setting_value", _PLAN_SIGNING_KEY_ID)
         ) from None

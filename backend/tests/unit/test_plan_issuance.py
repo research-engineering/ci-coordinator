@@ -69,6 +69,7 @@ from ci_coordinator.production_admission import (
 )
 from ci_coordinator.reconciliation import ReconciliationSubject
 from ci_coordinator.repo_context import DiffFileChangeInput
+from ci_coordinator.target_artifacts.trust_root import render_plan_trust_root
 from ci_coordinator.verification_core import VerifiedPlan, verify
 
 NOW = datetime(2026, 7, 14, tzinfo=UTC)
@@ -617,6 +618,42 @@ def test_signer_rejects_target_incompatible_ttl(ttl_seconds: int) -> None:
             ttl_seconds=ttl_seconds,
             clock=FixedClock(NOW),
         )
+
+
+@pytest.mark.parametrize(
+    ("key_id", "admitted"),
+    [
+        ("a" * 128, True),
+        ("Plan_key.2026-12", True),
+        ("", False),
+        ("a" * 129, False),
+        ("team/plan-key", False),
+        ("plan:key", False),
+        ("plan key", False),
+        ("plan-key\n", False),
+        ("\u00e9", False),
+    ],
+)
+def test_signer_admits_exactly_the_key_ids_of_a_target_trust_root(
+    key_id: str, admitted: bool
+) -> None:
+    key = Ed25519PrivateKey.generate()
+    private_key = key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+    public_key = key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+
+    def construct() -> SignedPlanSigner:
+        return SignedPlanSigner(
+            key_id=key_id, private_key_pem=private_key, ttl_seconds=60, clock=FixedClock(NOW)
+        )
+
+    if admitted:
+        assert construct().sign(_vector_payload()).key_id == key_id
+        assert render_plan_trust_root(key_id=key_id, public_key_pem=public_key)
+        return
+    with pytest.raises(ValueError, match="trust-root key id"):
+        construct()
+    with pytest.raises(ValueError, match="trust-root key id"):
+        render_plan_trust_root(key_id=key_id, public_key_pem=public_key)
 
 
 @pytest.mark.parametrize(("change", "reason"), _IDENTITY_MISMATCH_CASES)

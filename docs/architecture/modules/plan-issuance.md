@@ -65,7 +65,9 @@ must be verified for the exact deployment, not inferred from source history.
 The exported Python helper requires an independently admitted expected key ID
 and public key. Under the pre-first-release support reset, calls without
 `expected_key_id` reject; there is no compatibility or candidate-derived default.
-Expected IDs use the target trust-root grammar `[A-Za-z0-9._-]{1,128}`.
+Expected IDs use the target trust-root grammar `[A-Za-z0-9._-]{1,128}`. Runtime
+settings and the signer constructor admit only the same grammar, so the service
+cannot sign with an ID that no target trust root can hold.
 Signature admission reuses the kernel Ed25519 primitive: exactly 86 unpadded
 base64url characters, 64 decoded bytes and exact canonical re-encoding.
 

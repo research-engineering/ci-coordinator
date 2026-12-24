@@ -974,6 +974,28 @@ def test_existing_metrics_reuse_rejection_precedes_new_break_glass_pairs(
         )
 
 
+@pytest.mark.parametrize("key_id", ["a" * 128, "Plan_key.2026-12"])
+def test_plan_signing_key_id_admits_the_target_trust_root_grammar(key_id: str) -> None:
+    mapping = _non_enforcing_mapping()
+    mapping["CI_COORDINATOR_PLAN_SIGNING_KEY_ID"] = key_id
+    settings = admit_runtime_settings(mapping)
+    assert isinstance(settings, NonEnforcingRuntimeSettings)
+    assert settings.plan_signing_key_id == key_id
+
+
+@pytest.mark.parametrize("key_id", ["a" * 129, "team/key", "plan:key", "plan key", "\u00e9"])
+def test_plan_signing_key_id_rejects_ids_that_no_target_can_trust(key_id: str) -> None:
+    mapping = _non_enforcing_mapping()
+    baseline = admit_runtime_settings(mapping)
+    assert isinstance(baseline, NonEnforcingRuntimeSettings)
+    mapping["CI_COORDINATOR_PLAN_SIGNING_KEY_ID"] = key_id
+    assert admit_runtime_settings(mapping) == RuntimeSettingsRejection(
+        "invalid_setting_value", "CI_COORDINATOR_PLAN_SIGNING_KEY_ID"
+    )
+    with pytest.raises(ValueError, match="plan signing key id"):
+        replace(baseline, plan_signing_key_id=key_id)
+
+
 @pytest.mark.parametrize("enforcing", [False, True])
 @pytest.mark.parametrize(
     "database_dsn",

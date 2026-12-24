@@ -23,6 +23,7 @@ _MAX_BREAK_GLASS_BEARER_TOKEN_UTF8_BYTES = 4_096
 _MAX_METRICS_BEARER_TOKEN_UTF8_BYTES = 4_096
 _BREAK_GLASS_BEARER_TOKEN = re.compile(r"[A-Za-z0-9_-]{32,4096}")
 _METRICS_BEARER_TOKEN = re.compile(r"[A-Za-z0-9._~-]{32,4096}")
+_PLAN_SIGNING_KEY_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _DATABASE_DSN_USER_PASSWORD = re.compile(r"[\w+]+://[^:/]*:([^@]*)@")
 
 
@@ -394,13 +395,8 @@ def _require_github_identity(settings: ConnectedRuntimeSettings) -> None:
 
 
 def _require_plan_signing_identity(settings: ConnectedRuntimeSettings) -> None:
-    if (
-        type(settings.plan_signing_key_id) is not str
-        or not settings.plan_signing_key_id
-        or len(settings.plan_signing_key_id) > 255
-        or _utf8_length(settings.plan_signing_key_id) is None
-    ):
-        raise ValueError("plan signing key id must be bounded non-empty text")
+    if not is_plan_signing_key_id(settings.plan_signing_key_id):
+        raise ValueError("plan signing key id must satisfy the target trust-root grammar")
 
 
 def _require_oidc_identity(settings: ConnectedRuntimeSettings) -> None:
@@ -614,6 +610,10 @@ def is_metrics_bearer_token(value: object) -> bool:
             maximum_utf8_bytes=_MAX_METRICS_BEARER_TOKEN_UTF8_BYTES,
         )
     )
+
+
+def is_plan_signing_key_id(value: object) -> bool:
+    return type(value) is str and _PLAN_SIGNING_KEY_ID.fullmatch(value) is not None
 
 
 def _break_glass_secrets_are_distinct(

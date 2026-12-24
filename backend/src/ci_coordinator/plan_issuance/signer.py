@@ -24,6 +24,7 @@ from ci_coordinator.plan_issuance.model import (
 
 MAX_SIGNED_PLAN_TTL_SECONDS = 300
 MAX_SIGNED_PLAN_CLOCK_SKEW_SECONDS = 300
+_TRUST_ROOT_KEY_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
 
 
 class SignedPlanSigner:
@@ -36,11 +37,11 @@ class SignedPlanSigner:
         clock: Clock,
     ) -> None:
         if (
-            not key_id
+            not _is_trust_root_key_id(key_id)
             or type(ttl_seconds) is not int
             or not 1 <= ttl_seconds <= MAX_SIGNED_PLAN_TTL_SECONDS
         ):
-            raise ValueError("signer requires a key id and target-compatible TTL")
+            raise ValueError("signer requires a trust-root key id and target-compatible TTL")
         try:
             key = load_pem_private_key(private_key_pem, password=None)
         except (TypeError, UnsupportedAlgorithm, ValueError):
@@ -101,11 +102,7 @@ def verify_signed_plan(
         return "signed_plan_schema_unsupported"
     if envelope.algorithm != SIGNED_PLAN_ALGORITHM:
         return "signed_plan_algorithm_unsupported"
-    if (
-        type(expected_key_id) is not str
-        or re.fullmatch(r"[A-Za-z0-9._-]{1,128}", expected_key_id) is None
-        or envelope.key_id != expected_key_id
-    ):
+    if not _is_trust_root_key_id(expected_key_id) or envelope.key_id != expected_key_id:
         return "signed_plan_key_id_mismatch"
     if type(envelope.signature) is not str or len(envelope.signature) != 86:
         return "signed_plan_signature_invalid"
@@ -142,6 +139,10 @@ def verify_signed_plan(
     except (ValueError, TypeError):
         return "signed_plan_signature_invalid"
     return None if valid else "signed_plan_signature_invalid"
+
+
+def _is_trust_root_key_id(value: object) -> bool:
+    return type(value) is str and _TRUST_ROOT_KEY_ID.fullmatch(value) is not None
 
 
 def _encode(value: bytes) -> str:

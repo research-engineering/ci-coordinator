@@ -89,7 +89,7 @@ database_dsn: secret-bearing value, never serializable as a public projection
 webhook_secret: secret-bearing value, never serializable as a public projection
 github_app_id: non-empty text
 github_private_key: secret-bearing value, never serializable as a public projection
-plan_signing_key_id: non-empty text
+plan_signing_key_id: [A-Za-z0-9._-]{1,128}, the target trust-root key id grammar
 plan_signing_private_key: secret-bearing value paired with key id
 oidc_audience: non-empty bounded text
 oidc_allowed_workflow_refs: unique bounded set for workflow_ref
