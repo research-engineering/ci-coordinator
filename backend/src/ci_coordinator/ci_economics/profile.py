@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from functools import cache
 from hashlib import sha256
 from importlib.resources import files
 from typing import Final, cast
@@ -167,6 +168,7 @@ class CiEconomicsProfile:
             raise ValueError("collection concurrency cannot exceed the per-round claim bound")
 
 
+@cache
 def load_bundled_ci_economics_profile() -> CiEconomicsProfile:
     raw = (
         files("ci_coordinator.ci_economics.resources")

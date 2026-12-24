@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from functools import cache
 from hashlib import sha256
 from importlib.resources import files
 from typing import cast
@@ -56,6 +57,7 @@ class ShadowReconciliationStateProfile:
             raise ValueError("reconciliation observation id bound is too small")
 
 
+@cache
 def load_bundled_shadow_reconciliation_state_profile() -> ShadowReconciliationStateProfile:
     profile_bytes = (
         files("ci_coordinator.persistence.resources").joinpath(PROFILE_RESOURCE_NAME).read_bytes()
