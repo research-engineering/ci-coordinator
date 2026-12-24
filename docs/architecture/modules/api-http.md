@@ -426,6 +426,7 @@ diagnostic metadata and never participates in authentication or planning.
 ```text
 sqlalchemy
 integrations and provider clients
+runtime composition
 known concrete service implementations
 planning_core internals
 verification_core internals

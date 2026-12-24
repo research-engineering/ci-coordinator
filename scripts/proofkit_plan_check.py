@@ -4,7 +4,7 @@ import hashlib
 import os
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,6 +32,7 @@ from scripts.proofkit_pending_review import (
     capture_review_snapshot,
     pending_review,
 )
+from scripts.proofkit_retirements import applied_requirement_replacements
 from scripts.proofkit_route_sources import load_route_authority
 from scripts.proofkit_selective_contract import (
     assert_admitted_plan,
@@ -187,6 +188,7 @@ def plan_check_report(
         command_catalog,
         repo_root=repo_root,
     )
+    assert_governed_paths_are_bound(expectations, repo_root=repo_root)
     routing_input = selective_gate_plan_input(
         base_ref=context.base_ref,
         paths=[*context.paths, *expectations],
@@ -259,6 +261,11 @@ def plan_check_report(
             "changedPathCount": len(_array_or_empty(actual_report.get("changedPaths"))),
             "ignoredRemovedProofPathCount": len(
                 _array_or_empty(actual_input.get("ignoredProofLikePaths"))
+            ),
+            "appliedRequirementReplacements": applied_requirement_replacements(
+                base_bindings=base_bindings,
+                head_bindings=bindings,
+                manifest=read_json_object(repo_root / "proofkit/proof-owner-retirements.json"),
             ),
             "documentationGraphProbeCount": len(DOCUMENTATION_GRAPH_PROBE_PATHS),
             "documentationDiagramProbeCount": len(DOCUMENTATION_DIAGRAM_PROBE_PATHS)
@@ -385,16 +392,7 @@ def assert_documentation_diagram_routes(
 def assert_bindings_classified_by_current_profile(
     bindings: Mapping[str, object], *, repo_root: Path = REPO_ROOT
 ) -> None:
-    profile = read_json_object(repo_root / "proofkit/repo-profile.json")
-    proofs = as_object(profile.get("proofs"), "repo profile proofs")
-    raw_patterns = proofs.get("proofLikePaths")
-    if (
-        not isinstance(raw_patterns, list)
-        or not raw_patterns
-        or any(not isinstance(pattern, str) or not pattern for pattern in raw_patterns)
-    ):
-        raise ValueError("current repo profile has no valid proof-owner patterns")
-    patterns = [pattern for pattern in raw_patterns if isinstance(pattern, str)]
+    patterns = _current_proof_owner_patterns(repo_root)
     uncovered_paths = sorted(
         {
             path
@@ -404,12 +402,51 @@ def assert_bindings_classified_by_current_profile(
         }
     )
     if uncovered_paths:
-        visible = ", ".join(uncovered_paths[:10])
-        omitted = max(0, len(uncovered_paths) - 10)
-        suffix = f"; {omitted} more" if omitted > 0 else ""
         raise ValueError(
-            f"current repo profile does not classify bound witnesses: {visible}{suffix}"
+            "current repo profile does not classify bound witnesses: "
+            + _bounded_path_list(uncovered_paths)
         )
+
+
+def assert_governed_paths_are_bound(
+    bound_paths: Collection[str], *, repo_root: Path = REPO_ROOT
+) -> None:
+    """Reject a tracked governed file without an owner, whether or not the range changes it.
+
+    A changed-path plan alone would admit removing the last binding of an unchanged
+    file, which a later range could then delete as an unowned one.
+    """
+    patterns = _current_proof_owner_patterns(repo_root)
+    unbound_paths = sorted(
+        path
+        for path in ProofkitGitRange(repo_root).git_paths(("ls-files", "-z"))
+        if path not in bound_paths
+        and path_matches_any(patterns, path)
+        and os.path.lexists(repo_root / path)
+    )
+    if unbound_paths:
+        raise ValueError(
+            "governed repository paths have no requirement binding: "
+            + _bounded_path_list(unbound_paths)
+        )
+
+
+def _current_proof_owner_patterns(repo_root: Path) -> list[str]:
+    profile = read_json_object(repo_root / "proofkit/repo-profile.json")
+    proofs = as_object(profile.get("proofs"), "repo profile proofs")
+    raw_patterns = proofs.get("proofLikePaths")
+    if (
+        not isinstance(raw_patterns, list)
+        or not raw_patterns
+        or any(not isinstance(pattern, str) or not pattern for pattern in raw_patterns)
+    ):
+        raise ValueError("current repo profile has no valid proof-owner patterns")
+    return [pattern for pattern in raw_patterns if isinstance(pattern, str)]
+
+
+def _bounded_path_list(paths: Sequence[str]) -> str:
+    omitted = max(0, len(paths) - 10)
+    return ", ".join(paths[:10]) + (f"; {omitted} more" if omitted > 0 else "")
 
 
 def assert_critical_requirement_owners(report: Mapping[str, object]) -> None:

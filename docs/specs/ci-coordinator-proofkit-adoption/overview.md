@@ -59,7 +59,9 @@ All seven consumed command records, their fourteen referenced input/output root
 definitions and the common process contract equal the corresponding 0.14.12
 records: `repo-profile-admission`, `requirement-source-admission`,
 `requirement-source-transition`, `requirement-bindings`, `selective-gate-plan`,
-`text-policy` and `witness-plan`. This is a contract comparison, not whole-binary
+`text-policy` and `witness-plan`. The [CLI contract witness](../../../scripts/tests/test_proofkit_cli.py)
+pins the fourteen root-definition digests and recomputes each one from the
+definition in the installed carrier. This is a contract comparison, not whole-binary
 or runtime equivalence. Complete nested schemas remain explicitly outside those
 root definitions.
 

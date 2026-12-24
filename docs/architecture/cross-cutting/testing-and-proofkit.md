@@ -74,6 +74,17 @@ in-memory projection is submitted to Proofkit and is never tracked. Proofkit
 owns final structural admission and selective command routing. It MUST fail
 closed when a governed path is unbound, a binding references an absent path or
 command, a requirement has no witness, or a proof-like change cannot be routed.
+The plan check applies the first condition to every tracked path that the head
+repo profile governs, not only to the changed paths. Removing the last binding
+of an unchanged file is therefore rejected before a later range could delete
+that file as an unowned one.
+Repository requirement admission additionally rejects a blocking requirement
+whose head bindings contain no executable test. An executable test is a
+non-`contract` binding to a file that a native runner collects: `test_*.py`,
+`*_test.py`, `*.test.ts`, `*.test.tsx`, `*.spec.ts`, or `*_test.go`. A document,
+implementation file, fixture, or support module does not satisfy this rule under
+any witness kind. The rule applies only to the head: a historical base remains
+readable even when it predates the rule.
 It MUST NOT claim witness freshness, provider execution, credential authority,
 safe CI omission, merge admission, rollout approval, or production readiness.
 
@@ -132,7 +143,8 @@ FreshBranchEvidence(B, H) :=
 
 Worktree checks prove the current filesystem only. A branch-head receipt proves
 the committed range only when every predicate above remains true before and
-after execution. Mutation evidence is bounded to the declared mutant manifest;
+after execution. `WorktreeClean` rejects an `assume-unchanged` or `skip-worktree`
+index entry, because Git status omits the changed bytes behind it. Mutation evidence is bounded to the declared mutant manifest;
 it does not imply mutation adequacy outside that set.
 
 ### Derived Proof Refresh

@@ -4,6 +4,7 @@ import importlib.metadata
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -148,6 +149,20 @@ def _read_invocations(path: Path) -> tuple[Invocation, ...]:
     return tuple(records)
 
 
+def _configured_fake_docker(state_dir: Path, scenario: str) -> Path:
+    """Bind the fake to its scenario: a Docker child receives only PATH from the smoke."""
+    command = (
+        "env",
+        f"FAKE_DOCKER_SCENARIO={scenario}",
+        f"FAKE_DOCKER_STATE_DIR={state_dir}",
+        str(FAKE_DOCKER),
+    )
+    executable = state_dir / "docker"
+    executable.write_text(f'#!/bin/sh\nexec {shlex.join(command)} "$@"\n', encoding="utf-8")
+    executable.chmod(0o700)
+    return executable
+
+
 def _run_smoke(
     command: list[str],
     *,
@@ -158,9 +173,7 @@ def _run_smoke(
     environment = os.environ.copy()
     environment.update(
         {
-            "CI_COORDINATOR_DOCKER_BIN": str(FAKE_DOCKER),
-            "FAKE_DOCKER_SCENARIO": scenario,
-            "FAKE_DOCKER_STATE_DIR": str(state_dir),
+            "CI_COORDINATOR_DOCKER_BIN": str(_configured_fake_docker(state_dir, scenario)),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
     )

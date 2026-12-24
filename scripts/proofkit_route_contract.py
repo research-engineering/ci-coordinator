@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from pathlib import PurePosixPath
 
 from scripts.proofkit_common import (
     JsonObject,
@@ -29,6 +29,9 @@ ROUTE_SOURCE_BINDING_COLUMNS = (
 SCENARIO_ID_PREFIX = "ci-coordinator.binding.scenario."
 WITNESS_ID_PREFIX = "ci-coordinator.binding.witness."
 
+_EXECUTABLE_TEST_NAME = re.compile(
+    r"(?:test_.+|.+_test)\.py|.+\.test\.tsx?|.+\.spec\.ts|.+_test\.go"
+)
 _REQUIREMENT_PREFIX = re.compile(r"REQ-CI-[A-Z0-9]+(?:-[A-Z0-9]+)*-")
 _LEGACY_ROOT_NON_CLAIMS = (
     "Requirement proof bindings do not execute native witnesses.",
@@ -46,15 +49,6 @@ _ROUTE_SOURCE_KEYS = {
     "bindings",
     "nonClaims",
 }
-
-
-@dataclass(frozen=True, slots=True)
-class RouteParity:
-    binding_count: int
-    canonicalized_requirement_non_claim_count: int
-    command_count: int
-    extra_binding_count: int
-    requirement_count: int
 
 
 def legacy_binding_projection(
@@ -91,49 +85,16 @@ def legacy_binding_projection(
     }
 
 
-def assert_legacy_relation_preserved(
-    baseline: Mapping[str, object],
-    candidate: Mapping[str, object],
-    *,
-    allowed_added_paths: Sequence[str],
-) -> RouteParity:
-    baseline_requirements = _requirement_relation(baseline)
-    candidate_requirements = _requirement_relation(candidate)
-    if baseline_requirements != candidate_requirements:
-        raise ValueError("compact route migration changed the requirement relation")
-    baseline_non_claims = _requirement_non_claim_relation(baseline)
-    candidate_non_claims = _requirement_non_claim_relation(candidate)
-    canonicalized_non_claim_count = sum(
-        baseline_non_claims[requirement_id] != candidate_non_claims[requirement_id]
-        for requirement_id in baseline_non_claims
-    )
+def binds_executable_test(binding: Mapping[str, object]) -> bool:
+    """Recognize a falsifier by a name that a native test runner collects.
 
-    baseline_commands = _command_relation(baseline)
-    candidate_commands = _command_relation(candidate)
-    if baseline_commands != candidate_commands:
-        raise ValueError("compact route migration changed the witness command relation")
-
-    baseline_bindings = _binding_relation(baseline)
-    candidate_bindings = _binding_relation(candidate)
-    missing = sorted(baseline_bindings - candidate_bindings)
-    if missing:
-        raise ValueError(
-            "compact route migration removed legacy routes: " + js_json_dumps(missing[:10])
-        )
-    allowed = {safe_repo_path(path) for path in allowed_added_paths}
-    extras = candidate_bindings - baseline_bindings
-    unexpected = sorted(row for row in extras if row[4] not in allowed)
-    if unexpected:
-        raise ValueError(
-            "compact route migration introduced undeclared routes: "
-            + js_json_dumps(unexpected[:10])
-        )
-    return RouteParity(
-        binding_count=len(candidate_bindings),
-        canonicalized_requirement_non_claim_count=canonicalized_non_claim_count,
-        command_count=len(candidate_commands),
-        extra_binding_count=len(extras),
-        requirement_count=len(candidate_requirements),
+    The witness kind alone is insufficient: technical and falsification routes also
+    name implementations, fixtures and support modules that cannot reject anything.
+    """
+    name = PurePosixPath(safe_repo_path(binding.get("witnessPath"))).name
+    return (
+        binding.get("witnessKind") != "contract"
+        and _EXECUTABLE_TEST_NAME.fullmatch(name) is not None
     )
 
 
@@ -317,17 +278,6 @@ def _command_relation(document: Mapping[str, object]) -> set[tuple[str, ...]]:
             _text(row, "environmentClass"),
         )
         for row in _object_rows(document, "witnessCommands")
-    }
-
-
-def _requirement_non_claim_relation(
-    document: Mapping[str, object],
-) -> dict[str, tuple[str, ...]]:
-    return {
-        _text(row, "requirementId"): tuple(
-            _string_array(row.get("nonClaims"), "requirement nonClaims")
-        )
-        for row in _object_rows(document, "requirements")
     }
 
 

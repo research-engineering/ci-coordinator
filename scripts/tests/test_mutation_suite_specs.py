@@ -714,7 +714,21 @@ def test_owner_class_coverage_must_be_unique_and_exhaustive() -> None:
         validate_inventory(InventoryPolicy.CONFIG_POLICY, mutated)
 
 
-def test_proofkit_mutants_own_explicit_provider_independent_path_context() -> None:
+def test_governed_mutants_do_not_edit_digest_closed_route_sources() -> None:
+    """Every edit of a route source fails its digest first and proves no other guard."""
+    edited = [
+        (name, mutant["id"])
+        for name, spec in SUITES.items()
+        for mutant in cast(
+            list[JsonObject],
+            _load_json_object(REPO_ROOT / spec.config.manifest_relative_path)["mutants"],
+        )
+        if str(mutant["file"]).startswith("proofkit/routes/")
+    ]
+    assert edited == []
+
+
+def test_proofkit_mutant_owns_explicit_provider_independent_path_context() -> None:
     spec = SUITES["audit-json-resource-limits"]
     manifest = _load_json_object(REPO_ROOT / spec.config.manifest_relative_path)
     mutants = manifest["mutants"]
@@ -726,22 +740,18 @@ def test_proofkit_mutants_own_explicit_provider_independent_path_context() -> No
         for mutant in [cast(JsonObject, value)]
     }
 
-    for mutant_id, changed_path in (
-        ("M15-proof-owner-completeness", "proofkit/repo-profile.json"),
-        ("M16-profile-compatibility-routing", "proofkit/routes/core.v2.json"),
-    ):
-        mutant = mutants_by_id[mutant_id]
-        assert mutant["command"] == [
-            "backend/.venv/bin/python",
-            "-m",
-            "scripts.proofkit_plan_check",
-            "--changed-path",
-            changed_path,
-        ]
-        assert mutant["environment"] == {
-            "PROOFKIT_BASE_REF": "",
-            "PROOFKIT_HEAD_REF": "",
-        }
+    mutant = mutants_by_id["M15-proof-owner-completeness"]
+    assert mutant["command"] == [
+        "backend/.venv/bin/python",
+        "-m",
+        "scripts.proofkit_plan_check",
+        "--changed-path",
+        "proofkit/repo-profile.json",
+    ]
+    assert mutant["environment"] == {
+        "PROOFKIT_BASE_REF": "",
+        "PROOFKIT_HEAD_REF": "",
+    }
 
 
 def test_invalid_inventory_member_requires_reason() -> None:

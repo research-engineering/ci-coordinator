@@ -1363,6 +1363,7 @@ def test_run_scopes_residual_cleanup_to_the_devcontainer_up_operation(
         args: Sequence[str],
         *,
         cwd: Path,
+        env: dict[str, str],
         max_buffer: int,
         timeout_seconds: float,
         residual_process_group_policy: ResidualProcessGroupPolicy = "reject",
@@ -1372,6 +1373,7 @@ def test_run_scopes_residual_cleanup_to_the_devcontainer_up_operation(
         assert tuple(inherited_fds) == ()
         assert tuple(args) == argv[1:]
         assert cwd == _REPOSITORY_ROOT
+        assert set(env) == {"PATH"}
         assert max_buffer == devcontainer_witness._MAX_OUTPUT_BYTES
         assert timeout_seconds == 1
         observed_policies.append(residual_process_group_policy)

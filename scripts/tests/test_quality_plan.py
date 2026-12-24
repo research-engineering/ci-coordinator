@@ -590,8 +590,9 @@ def test_portable_quality_plan_is_provider_free() -> None:
     assert all(command.network_policy == "none" for command in plan.portable_commands())
 
 
-def test_selective_plan_receives_only_the_exact_branch_range_inputs() -> None:
-    command = load_quality_plan().commands["selective.plan"]
+@pytest.mark.parametrize("command_id", ["requirements.admission", "selective.plan"])
+def test_range_commands_receive_only_the_exact_branch_range_inputs(command_id: str) -> None:
+    command = load_quality_plan().commands[command_id]
 
     assert project_command_environment(
         command,

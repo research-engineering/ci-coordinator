@@ -135,21 +135,25 @@
     {
       "id": "M16-profile-compatibility-routing",
       "requirementIds": ["REQ-CI-CORE-010", "REQ-CI-CORE-011"],
-      "file": "proofkit/routes/core.v2.json",
-      "operator": "remove-profile-compatibility-binding",
-      "original": "    [\"010\",\"182\",\"182\",\"contract\",\"docs/specs/ci-coordinator-core/audit-json-resource-profile.v1.json\",[\"proofkit.verify\",\"requirements.admission\",\"text.policy\"],[\"local-python\"]],\n",
-      "replacement": "",
+      "file": "scripts/proofkit_plan_check.py",
+      "operator": "remove-critical-owner-guard",
+      "original": "        assert_set_contains(requirements_by_path.get(path, set()), expected, f\"{path} owners\")",
+      "replacement": "        continue",
       "witnessId": "proofkit-profile-dual-requirement-routing",
       "command": [
         "backend/.venv/bin/python",
         "-m",
-        "scripts.proofkit_plan_check",
-        "--changed-path",
-        "proofkit/routes/core.v2.json"
+        "pytest",
+        "-c",
+        "backend/pyproject.toml",
+        "-q",
+        "--rootdir=.",
+        "scripts/tests/test_proofkit_selective_plan.py",
+        "-k",
+        "route_that_loses_a_critical_requirement"
       ],
       "environment": {
-        "PROOFKIT_BASE_REF": "",
-        "PROOFKIT_HEAD_REF": ""
+        "PYTHONPATH": "backend/src"
       }
     },
     {

@@ -48,6 +48,7 @@ def main() -> int:
             docker,
             docker_arguments(repo_root, operation),
             cwd=repo_root,
+            env={"PATH": os.environ.get("PATH", os.defpath)},
             max_buffer=_MAX_OUTPUT_BYTES,
             timeout_seconds=300,
         )

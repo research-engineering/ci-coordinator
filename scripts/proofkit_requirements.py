@@ -28,10 +28,11 @@ from scripts.proofkit_retirements import (
     requirement_replacement_pairs,
     retired_proof_owner_paths,
 )
-from scripts.proofkit_route_contract import assert_legacy_relation_preserved
-from scripts.proofkit_route_sources import RouteAuthority, load_route_authority
+from scripts.proofkit_route_contract import binds_executable_test
+from scripts.proofkit_route_sources import load_route_authority
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+_REQUIRED_TUPLES_PATH = "proofkit/required-binding-tuples.v1.json"
 _PROOFKIT_REPORT_KEYS = frozenset(
     {
         "diagnostics",
@@ -58,13 +59,6 @@ class ForwardedProofkitFailure(Exception):
     stderr: str
 
 
-@dataclass(frozen=True, slots=True)
-class RouteStorageTransition:
-    added_route_count: int
-    added_required_tuple_count: int
-    canonicalized_requirement_non_claim_count: int
-
-
 def requirements_report(
     *,
     repo_root: Path = REPO_ROOT,
@@ -75,6 +69,7 @@ def requirements_report(
     executable = resolve_proofkit_executable(proofkit_executable)
     route_authority = load_route_authority(repo_root=repo_root)
     bindings = route_authority.binding_projection
+    assert_blocking_requirements_have_executable_tests(bindings)
     feedback_summary = validate_proofkit_feedback_ledger(
         read_json_object(repo_root / "proofkit/adoption-feedback.v1.json"),
         PACKAGE_SPEC,
@@ -111,10 +106,10 @@ def requirements_report(
         transition_base_ref,
         repo_root=repo_root,
     )
-    route_storage_transition = validate_route_storage_transition(
-        route_authority,
+    removed_binding_tuples = removed_required_binding_tuples(
         transition_base_ref,
         repo_root=repo_root,
+        bindings=bindings,
     )
     reports = [
         *[
@@ -155,22 +150,19 @@ def requirements_report(
             "architectureTracePremiseRouteCount": architecture_summary["premiseRouteCount"],
             "architectureTraceRequirementCount": architecture_summary["requirementCount"],
             "bindingAdmission": "passed",
-            "bindingMigrationAddedRouteCount": route_storage_transition.added_route_count,
-            "bindingMigrationCanonicalizedRequirementNonClaimCount": (
-                route_storage_transition.canonicalized_requirement_non_claim_count
-            ),
             "bindingSourceCount": route_authority.source_count,
-            "bindingStorage": "compact" if route_authority.compact else "legacy",
             "feedbackRecordCount": feedback_summary.record_count,
             "requirementSourceCount": len(requirement_files),
             "sourceReplacementCount": source_replacement_count,
             "requirementTransitionCount": len(transition_reports),
             "requiredBindingTupleCount": required_binding_tuple_count,
-            "requiredBindingTupleMigrationAddedCount": (
-                route_storage_transition.added_required_tuple_count
-            ),
+            "removedRequiredBindingTupleCount": len(removed_binding_tuples),
+            "transitionBaseCommit": transition_base_ref,
             "witnessCommandCatalogCount": witness_command_catalog_count,
         },
+        "removedRequiredBindingTuples": [
+            " | ".join(binding_tuple) for binding_tuple in removed_binding_tuples
+        ],
         "reports": [
             {
                 "command": report["command"],
@@ -294,6 +286,24 @@ def assert_witness_command_catalogs_agree(
     return len(binding_ids)
 
 
+def assert_blocking_requirements_have_executable_tests(bindings: Mapping[str, object]) -> None:
+    tested = {
+        _required_string(binding, "requirementId")
+        for binding in _rows(bindings, "bindings")
+        if binds_executable_test(binding)
+    }
+    untested = sorted(
+        requirement_id
+        for requirement in _rows(bindings, "requirements")
+        if requirement.get("claimLevel") == "blocking"
+        and (requirement_id := _required_string(requirement, "requirementId")) not in tested
+    )
+    if untested:
+        raise ValueError(
+            "blocking requirements lack a bound executable test: " + ", ".join(untested)
+        )
+
+
 def assert_required_binding_tuples(
     repo_root: Path = REPO_ROOT,
     *,
@@ -301,12 +311,56 @@ def assert_required_binding_tuples(
 ) -> int:
     if bindings is None:
         bindings = load_route_authority(repo_root=repo_root).binding_projection
-    manifest = read_json_object(repo_root / "proofkit/required-binding-tuples.v1.json")
-    if manifest.get("schemaVersion") != 1:
+    manifest = read_json_object(repo_root / _REQUIRED_TUPLES_PATH)
+    return validate_required_binding_tuples(
+        _rows(bindings, "bindings"), _required_tuple_owners(manifest)
+    )
+
+
+def removed_required_binding_tuples(
+    previous_ref: str | None,
+    *,
+    repo_root: Path,
+    bindings: Mapping[str, object],
+) -> tuple[tuple[str, str, str], ...]:
+    """Return tuples that left the manifest since the base; reject one whose route remains.
+
+    No other source names these rows, so a silent omission would end the protection of
+    a route that still exists.
+    """
+    if previous_ref is None:
+        return ()
+    previous = _parse_json_object(
+        _git(repo_root, ("show", f"{previous_ref}:{_REQUIRED_TUPLES_PATH}")), _REQUIRED_TUPLES_PATH
+    )
+    current = read_json_object(repo_root / _REQUIRED_TUPLES_PATH)
+    retained = set(required_binding_tuple_relation(_required_tuple_owners(current)))
+    removed = tuple(
+        binding_tuple
+        for binding_tuple in required_binding_tuple_relation(_required_tuple_owners(previous))
+        if binding_tuple not in retained
+    )
+    routed = _binding_tuples(_rows(bindings, "bindings"))
+    still_routed = [binding_tuple for binding_tuple in removed if binding_tuple in routed]
+    if still_routed:
+        raise ValueError(
+            "required tuples were removed while their routes remain:\n"
+            + "\n".join(" | ".join(binding_tuple) for binding_tuple in still_routed)
+        )
+    return removed
+
+
+def _required_tuple_owners(manifest: Mapping[str, object]) -> list[JsonObject]:
+    if set(manifest) != {"contractId", "owners", "schemaVersion"}:
+        raise ValueError("required binding tuple manifest fields are not exact")
+    if type(manifest["schemaVersion"]) is not int or manifest["schemaVersion"] != 1:
         raise ValueError("required binding tuple schemaVersion must be 1")
-    if manifest.get("contractId") != "ci-coordinator.required-binding-tuples":
+    if manifest["contractId"] != "ci-coordinator.required-binding-tuples":
         raise ValueError("required binding tuple contractId is invalid")
-    return validate_required_binding_tuples(_rows(bindings, "bindings"), _rows(manifest, "owners"))
+    owners = _rows(manifest, "owners")
+    if not owners:
+        raise ValueError("required binding tuple owners must not be empty")
+    return owners
 
 
 def validate_required_binding_tuples(
@@ -314,8 +368,18 @@ def validate_required_binding_tuples(
     owners: Sequence[Mapping[str, object]],
 ) -> int:
     required = required_binding_tuple_relation(owners)
+    admitted = _binding_tuples(bindings)
+    missing = [binding_tuple for binding_tuple in required if binding_tuple not in admitted]
+    if missing:
+        raise ValueError(
+            "required requirement-path-command tuples are missing:\n"
+            + "\n".join(" | ".join(binding_tuple) for binding_tuple in missing)
+        )
+    return len(required)
 
-    admitted = {
+
+def _binding_tuples(bindings: Sequence[Mapping[str, object]]) -> set[tuple[str, str, str]]:
+    return {
         (
             _required_string(binding, "requirementId"),
             _required_string(binding, "witnessPath"),
@@ -326,13 +390,6 @@ def validate_required_binding_tuples(
             binding.get("commandIds"), "requirement binding command ids"
         )
     }
-    missing = [binding_tuple for binding_tuple in required if binding_tuple not in admitted]
-    if missing:
-        raise ValueError(
-            "required requirement-path-command tuples are missing:\n"
-            + "\n".join(" | ".join(binding_tuple) for binding_tuple in missing)
-        )
-    return len(required)
 
 
 def required_binding_tuple_relation(
@@ -361,34 +418,6 @@ def required_binding_tuple_relation(
     if owner_keys != sorted(set(owner_keys)):
         raise ValueError("required binding tuple owners must be unique and sorted")
     return tuple(required)
-
-
-def assert_required_tuple_relation_preserved(
-    previous_owners: Sequence[Mapping[str, object]],
-    current_owners: Sequence[Mapping[str, object]],
-    *,
-    allowed_added_paths: Sequence[str],
-) -> int:
-    previous = set(required_binding_tuple_relation(previous_owners))
-    current = set(required_binding_tuple_relation(current_owners))
-    removed = sorted(previous - current)
-    if removed:
-        raise ValueError(
-            "compact required tuple storage removed legacy tuples:\n"
-            + "\n".join(" | ".join(binding_tuple) for binding_tuple in removed)
-        )
-    allowed_paths = set(allowed_added_paths)
-    undeclared = sorted(
-        binding_tuple
-        for binding_tuple in current - previous
-        if binding_tuple[1] not in allowed_paths
-    )
-    if undeclared:
-        raise ValueError(
-            "compact required tuple storage introduced tuples for undeclared paths:\n"
-            + "\n".join(" | ".join(binding_tuple) for binding_tuple in undeclared)
-        )
-    return len(current - previous)
 
 
 def assert_binding_witness_paths_exist(
@@ -500,49 +529,6 @@ def requirement_transition_base_ref(
         repo_root, ("rev-parse", "HEAD^")
     )
     return None if candidate is None else _resolve_commit(repo_root, candidate)
-
-
-def validate_route_storage_transition(
-    current: RouteAuthority,
-    previous_ref: str | None,
-    *,
-    repo_root: Path = REPO_ROOT,
-) -> RouteStorageTransition:
-    if not current.compact or previous_ref is None:
-        return RouteStorageTransition(0, 0, 0)
-    previous = load_route_authority(repo_root=repo_root, ref=previous_ref)
-    if previous.compact:
-        return RouteStorageTransition(0, 0, 0)
-    added_paths = {
-        *_git_lines(
-            repo_root,
-            ("diff", "--diff-filter=A", "--name-only", previous_ref, "--"),
-        ),
-        *_git_lines(
-            repo_root,
-            ("ls-files", "--others", "--exclude-standard"),
-        ),
-    }
-    parity = assert_legacy_relation_preserved(
-        previous.binding_projection,
-        current.binding_projection,
-        allowed_added_paths=sorted(added_paths),
-    )
-    tuple_path = "proofkit/required-binding-tuples.v1.json"
-    previous_tuple_manifest = _parse_json_object(
-        _git(repo_root, ("show", f"{previous_ref}:{tuple_path}")), tuple_path
-    )
-    current_tuple_manifest = read_json_object(repo_root / tuple_path)
-    added_required_tuple_count = assert_required_tuple_relation_preserved(
-        _rows(previous_tuple_manifest, "owners"),
-        _rows(current_tuple_manifest, "owners"),
-        allowed_added_paths=sorted(added_paths),
-    )
-    return RouteStorageTransition(
-        parity.extra_binding_count,
-        added_required_tuple_count,
-        parity.canonicalized_requirement_non_claim_count,
-    )
 
 
 def requirement_files_at_ref(ref: str, *, repo_root: Path = REPO_ROOT) -> list[str]:

@@ -55,6 +55,7 @@ def invoke_proofkit(
         executable,
         (command, *args),
         cwd=cwd,
+        env={"PATH": os.environ.get("PATH", os.defpath)},
         input_text=input_text,
         max_buffer=output_limit,
         timeout_seconds=timeout_seconds,

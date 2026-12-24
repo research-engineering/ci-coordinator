@@ -20,7 +20,7 @@ class CommandRunner(Protocol):
         argv: Sequence[str],
         *,
         cwd: Path,
-        env: Environment | None = None,
+        env: Environment,
     ) -> int: ...
 
 
@@ -33,7 +33,7 @@ class Command:
 def run_commands(
     commands: Iterable[Command],
     *,
-    env: Environment | None = None,
+    env: Environment,
     runner: CommandRunner | None = None,
 ) -> int:
     execute = _run if runner is None else runner
@@ -44,7 +44,7 @@ def run_commands(
     return 0
 
 
-def _run(argv: Sequence[str], *, cwd: Path, env: Environment | None = None) -> int:
+def _run(argv: Sequence[str], *, cwd: Path, env: Environment) -> int:
     if not argv:
         raise ValueError("command argv must not be empty")
     result = spawn(

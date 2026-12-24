@@ -34,7 +34,9 @@ sessions such as Compose Watch, target-repository workflow jobs, provider
 runners, or deployment isolation.
 
 Supported hosts are Linux and macOS. Windows and musl remain outside the
-tooling support contract.
+tooling support contract. The branch-head sequence also needs GNU `timeout`,
+which macOS does not include. Its owner admits that program before the first
+command, so a host without it is rejected before the plan starts.
 
 ## 3. Model
 
@@ -102,7 +104,8 @@ after cleanup.
 inherit(c) = allowlist => Environment(c) = ChildEnvironment(c, sourceEnvironment)
 inherit(c) = none => Environment(c) = empty
 credentialClass(c) = none => no credential-shaped allowlist name
-id(c) = selective.plan => allowlist(c) includes the exact base/head range pair
+id(c) in {requirements.admission, selective.plan}
+  => allowlist(c) includes the exact base/head range pair
 orchestrates(parent, child) => allowlist(child) subset-of allowlist(parent)
 input(c) = undeclared => stdin(c) = DEVNULL
 CapturedBytes(c) > L => failure and terminate(processGroup(c))

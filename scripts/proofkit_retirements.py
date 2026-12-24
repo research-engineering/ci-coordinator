@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from scripts.proofkit_common import JsonObject, as_object, js_json_dumps, safe_repo_path
+from scripts.proofkit_route_contract import binds_executable_test
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,7 +25,6 @@ class _Transition:
 @dataclass(frozen=True, slots=True)
 class _ParsedManifest:
     replacement_pairs: tuple[JsonObject, ...]
-    replacements: Mapping[str, str]
     transitions: tuple[_Transition, ...]
 
 
@@ -49,6 +49,12 @@ def admitted_proof_owner_retirements(
 ) -> set[str]:
     deleted = set(_normalized_string_set(deleted_proof_like_paths, "deleted proof-like paths"))
     parsed_manifest = _parse_retirement_manifest(manifest)
+    replacements = {
+        str(pair["previousRequirementId"]): str(pair["nextRequirementId"])
+        for pair in applied_requirement_replacements(
+            base_bindings=base_bindings, head_bindings=head_bindings, manifest=manifest
+        )
+    }
     admitted: set[str] = set()
     declared_paths: set[str] = set()
 
@@ -109,7 +115,7 @@ def admitted_proof_owner_retirements(
                 base_bindings,
                 requirement_id,
                 head_bindings,
-                parsed_manifest.replacements.get(requirement_id, requirement_id),
+                replacements.get(requirement_id, requirement_id),
                 head_path_exists,
             )
         ]
@@ -120,6 +126,25 @@ def admitted_proof_owner_retirements(
             )
         admitted.update(transition.paths)
     return admitted
+
+
+def applied_requirement_replacements(
+    *,
+    base_bindings: Mapping[str, object],
+    head_bindings: Mapping[str, object],
+    manifest: Mapping[str, object],
+) -> list[JsonObject]:
+    """Select the pairs whose previous requirement left the head in this range.
+
+    A requirement that remains at head answers for its own witness; a retained
+    historical pair or one naming a live requirement therefore has no effect.
+    """
+    departed = _requirement_ids(base_bindings) - _requirement_ids(head_bindings)
+    return [
+        pair
+        for pair in requirement_replacement_pairs(manifest)
+        if pair["previousRequirementId"] in departed
+    ]
 
 
 def requirement_replacement_pairs(manifest: Mapping[str, object]) -> list[JsonObject]:
@@ -206,7 +231,6 @@ def _parse_retirement_manifest(manifest: Mapping[str, object]) -> _ParsedManifes
         raise ValueError("proof owner retirement previous requirement ids must be unique")
     if len(set(next_ids)) != len(next_ids):
         raise ValueError("proof owner retirement next requirement ids must be unique")
-    replacements = dict(zip(previous_ids, next_ids, strict=True))
 
     transitions: list[_Transition] = []
     for raw_transition in raw_transitions:
@@ -249,7 +273,6 @@ def _parse_retirement_manifest(manifest: Mapping[str, object]) -> _ParsedManifes
         )
     return _ParsedManifest(
         replacement_pairs=tuple(replacement_pairs),
-        replacements=replacements,
         transitions=tuple(transitions),
     )
 
@@ -293,21 +316,27 @@ def _requirement_has_live_head_witness(
     head_requirement_id: str,
     head_path_exists: Callable[[str], bool],
 ) -> bool:
-    requirement_exists = any(
-        requirement.get("requirementId") == head_requirement_id
-        for requirement in _document_rows(head_bindings, "requirements")
-    )
-    base_requires_non_contract = any(
-        binding.get("requirementId") == base_requirement_id
-        and binding.get("witnessKind") != "contract"
+    requirement_exists = head_requirement_id in _requirement_ids(head_bindings)
+    base_rows = [
+        binding
         for binding in _document_rows(base_bindings, "bindings")
+        if binding.get("requirementId") == base_requirement_id
+    ]
+    base_requires_test = any(binds_executable_test(binding) for binding in base_rows)
+    base_requires_non_contract = any(
+        binding.get("witnessKind") != "contract" for binding in base_rows
     )
     return requirement_exists and any(
         binding.get("requirementId") == head_requirement_id
+        and (not base_requires_test or binds_executable_test(binding))
         and (not base_requires_non_contract or binding.get("witnessKind") != "contract")
         and head_path_exists(safe_repo_path(binding.get("witnessPath")))
         for binding in _document_rows(head_bindings, "bindings")
     )
+
+
+def _requirement_ids(bindings: Mapping[str, object]) -> set[object]:
+    return {row.get("requirementId") for row in _document_rows(bindings, "requirements")}
 
 
 def _document_rows(document: Mapping[str, object], field: str) -> list[JsonObject]:

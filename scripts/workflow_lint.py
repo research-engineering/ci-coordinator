@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shlex
 from collections.abc import Sequence
 from pathlib import Path
@@ -176,7 +177,7 @@ def shell_source_paths(repo_root: Path, tracked_paths: Sequence[str]) -> tuple[s
 
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    return run_commands(commands(repo_root))
+    return run_commands(commands(repo_root), env={"PATH": os.environ.get("PATH", os.defpath)})
 
 
 if __name__ == "__main__":
