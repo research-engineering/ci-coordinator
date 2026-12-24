@@ -1,11 +1,13 @@
 import { webcrypto } from "node:crypto";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { HistoryPanel } from "../src/features/ciEconomics/HistoryPanel";
 import { ObservationGaps } from "../src/features/ciEconomics/ObservationGaps";
 import { ObservationPanel } from "../src/features/ciEconomics/ObservationPanel";
 import { ObservationProgress } from "../src/features/ciEconomics/ObservationProgress";
 import { controlPlaneSessionFixture } from "./fixture";
+import { historyStatus } from "./historyFixture";
 import {
   OBSERVATION_CONFIG,
   OBSERVATION_SCOPE,
@@ -17,7 +19,10 @@ import {
 } from "./observationFixture";
 
 beforeEach(() => vi.stubGlobal("crypto", webcrypto));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 const session = controlPlaneSessionFixture({ roles: ["audit", "configure", "read"] });
 
 test("observation counts use the shared explicit locale, not ambient number formatting", () => {
@@ -150,3 +155,48 @@ test("scan claims, recorded pages and historical failures are not a fabricated c
   expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
   expect(screen.queryByText(/100%/)).not.toBeInTheDocument();
 });
+
+test.each([
+  ["Observation", ObservationPanel, () => observationStatus()],
+  ["History", HistoryPanel, () => historyStatus()],
+] as const)(
+  "%s polls silently, keeps its refresh control and announces an explicit refresh",
+  async (_, Panel, status) => {
+    let held: PromiseWithResolvers<void> | undefined;
+    let reads = 0;
+    const fetch = vi.fn(async (request: Request) => {
+      if (!/\/(history|observation)$/.test(new URL(request.url).pathname))
+        return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
+      reads += 1;
+      await held?.promise;
+      return Response.json(status());
+    });
+    vi.stubGlobal("fetch", fetch);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    render(<Panel scope={OBSERVATION_SCOPE} session={session} />);
+    const announced = await screen.findByText("Latest recorded status");
+    expect(announced).toHaveAttribute("role", "status");
+    const refresh = screen.getAllByRole("button", { name: "Refresh evidence" })[0];
+    if (!refresh) throw new Error("Status panel has no refresh control");
+    expect(reads).toBe(1);
+
+    held = Promise.withResolvers<void>();
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(reads).toBe(2);
+    expect(announced).toHaveTextContent("Refreshing");
+    expect(announced).toHaveAttribute("aria-live", "off");
+    expect(refresh).toBeEnabled();
+    held.resolve();
+    await waitFor(() => expect(announced).toHaveTextContent("Latest recorded status"));
+    expect(announced).toHaveAttribute("aria-live", "off");
+
+    held = Promise.withResolvers<void>();
+    await userEvent.click(refresh);
+    expect(reads).toBe(3);
+    expect(announced).toHaveTextContent("Refreshing");
+    expect(announced).toHaveAttribute("aria-live", "polite");
+    held.resolve();
+    await waitFor(() => expect(announced).toHaveTextContent("Latest recorded status"));
+    expect(announced).toHaveAttribute("aria-live", "polite");
+  },
+);

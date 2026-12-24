@@ -10,6 +10,7 @@ export interface UsagePoint {
   readonly upper?: number | null;
   readonly sampleCount?: number;
   readonly populationCount?: number;
+  readonly attempts?: { readonly complete: number; readonly retained: number };
   readonly onInspect?: () => void;
 }
 
@@ -22,6 +23,16 @@ const compactNumbers = new Intl.NumberFormat("en-US", {
   notation: "compact",
   maximumFractionDigits: 1,
 });
+
+function isIncomplete({ attempts }: UsagePoint) {
+  return attempts !== undefined && attempts.complete < attempts.retained;
+}
+
+function coverage({ attempts }: UsagePoint) {
+  if (attempts === undefined) return "Unavailable";
+  if (attempts.retained === 0) return "No retained attempts";
+  return `${numbers.format(attempts.complete)} of ${numbers.format(attempts.retained)} attempts complete`;
+}
 
 export function UsageChart({
   title,
@@ -54,7 +65,8 @@ export function UsageChart({
           (!Number.isSafeInteger(point.sampleCount) ||
             !Number.isSafeInteger(point.populationCount) ||
             point.sampleCount < 0 ||
-            point.sampleCount > point.populationCount)),
+            point.sampleCount > point.populationCount)) ||
+        (point.attempts !== undefined && point.attempts.complete > point.attempts.retained),
     ) ||
     points.some(
       (point) =>
@@ -73,10 +85,25 @@ export function UsageChart({
   const x = (index: number) =>
     points.length < 2 ? WIDTH / 2 : (index * WIDTH) / (points.length - 1);
   const y = (value: number) => HEIGHT - (value / maximum) * HEIGHT;
-  const hasEstimate = points.some((point) => point.estimate != null);
+  const firstEstimate = points.findIndex((point) => point.estimate != null);
+  const hasEstimate = firstEstimate >= 0;
+  // Between the last period without an estimate and the first one with it.
+  const cutoff = firstEstimate > 0 ? (x(firstEstimate - 1) + x(firstEstimate)) / 2 : undefined;
   const hasSupport = points.some((point) => point.sampleCount !== undefined);
+  const hasCoverage = points.some((point) => point.attempts !== undefined);
+  const hasIncomplete = points.some((point) => point.observed != null && isIncomplete(point));
   const hasInspection = points.some((point) => point.onInspect !== undefined);
   const tickIndexes = [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])];
+  /** Center the label under its point; it collapses unless an outer label fits beside it. */
+  function middleTick(index: number) {
+    const share = x(index) / WIDTH;
+    const length = Math.max(...tickIndexes.map((tick) => points[tick]?.label.length ?? 0));
+    const room = `${Math.min(share, 1 - share) * 100}% - ${1.5 * length + 1}ch`;
+    return {
+      className: "usage-x-middle",
+      style: { left: `${share * 100}%`, maxWidth: `clamp(0px, (${room}) * 9999, ${length}ch)` },
+    };
+  }
   const lastPage = Math.max(0, Math.ceil(points.length / PAGE_SIZE) - 1);
   const currentPage = Math.min(page, lastPage);
   const offset = currentPage * PAGE_SIZE;
@@ -142,12 +169,18 @@ export function UsageChart({
               preserveAspectRatio="none"
             >
               <title id={`${id}-description`}>
-                Observed values{hasEstimate ? " and informational estimates" : ""}. Missing
-                measurements are gaps. Exact values follow in the data table.
+                Observed values{hasEstimate ? " and informational estimates" : ""}
+                {cutoff === undefined ? "" : ", separated by a vertical cutoff line"}. Missing
+                measurements are gaps.
+                {hasIncomplete ? " Square markers have incomplete job evidence." : ""} Exact values
+                follow in the data table.
               </title>
               {[0, HEIGHT / 2, HEIGHT].map((height) => (
                 <path key={height} className="usage-grid" d={`M0,${height} H${WIDTH}`} />
               ))}
+              {cutoff === undefined ? null : (
+                <path className="usage-cutoff" d={`M${cutoff},0 V${HEIGHT}`} />
+              )}
               <path className="usage-interval" d={interval()} />
               {points.map((point, index) =>
                 point.estimate != null && point.lower != null && point.upper != null ? (
@@ -167,7 +200,22 @@ export function UsageChart({
               )}
               <path className="usage-observed" d={line("observed")} />
               {points.map((point, index) =>
-                point.observed == null ? null : (
+                point.observed == null ? null : isIncomplete(point) ? (
+                  <g key={point.label} className="usage-incomplete-point">
+                    <title>
+                      {point.label}: {numbers.format(point.observed)} {unit}; incomplete job
+                      evidence, {coverage(point)}
+                    </title>
+                    {/* Square caps of zero-length strokes keep their shape in the stretched viewBox. */}
+                    {["usage-incomplete-edge", "usage-incomplete-center"].map((part) => (
+                      <path
+                        key={part}
+                        className={part}
+                        d={`M${x(index)},${y(point.observed ?? 0)} l0.01,0`}
+                      />
+                    ))}
+                  </g>
+                ) : (
                   <circle
                     key={point.label}
                     className="usage-observed-point"
@@ -184,8 +232,12 @@ export function UsageChart({
               {hasEstimate ? <path className="usage-estimate" d={line("estimate")} /> : null}
             </svg>
             <div className="usage-x-axis" aria-hidden="true">
-              {tickIndexes.map((index) => (
-                <span key={index} title={points[index]?.label}>
+              {tickIndexes.map((index, position) => (
+                <span
+                  key={index}
+                  title={points[index]?.label}
+                  {...(position === 1 && tickIndexes.length === 3 ? middleTick(index) : {})}
+                >
                   {points[index]?.label}
                 </span>
               ))}
@@ -196,12 +248,24 @@ export function UsageChart({
               <i className="usage-observed-key" aria-hidden="true" />
               Observed
             </span>
+            {hasIncomplete ? (
+              <span>
+                <i className="usage-incomplete-key" aria-hidden="true" />
+                Incomplete job evidence
+              </span>
+            ) : null}
             {hasEstimate ? (
               <span>
                 <i className="usage-estimate-key" aria-hidden="true" />
                 Estimate and uncertainty
               </span>
             ) : null}
+            {cutoff === undefined ? null : (
+              <span>
+                <i className="usage-cutoff-key" aria-hidden="true" />
+                Forecast cutoff
+              </span>
+            )}
           </div>
         </>
       ) : (
@@ -220,6 +284,11 @@ export function UsageChart({
                   <th scope="col">Period</th>
                   <th scope="col">Observed</th>
                   {hasSupport ? <th scope="col">{supportLabel}</th> : null}
+                  {hasCoverage ? (
+                    <th scope="col">
+                      Job evidence (retained attempts, before job or category filter)
+                    </th>
+                  ) : null}
                   {hasEstimate ? (
                     <>
                       <th scope="col">Estimate</th>
@@ -243,6 +312,7 @@ export function UsageChart({
                           : `${numbers.format(point.sampleCount)} / ${numbers.format(point.populationCount ?? 0)}`}
                       </td>
                     ) : null}
+                    {hasCoverage ? <td>{coverage(point)}</td> : null}
                     {hasEstimate ? (
                       <>
                         <td>

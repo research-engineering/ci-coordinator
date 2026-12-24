@@ -10,12 +10,16 @@ export function AnalyticsSources({
   history,
   report,
   day,
+  active = true,
+  refreshEpoch = 0,
   onBack,
 }: {
   readonly scope: WorkbenchScope;
   readonly history: HistoryStatus;
   readonly report: AnalyticsReport;
   readonly day: string | undefined;
+  readonly active?: boolean;
+  readonly refreshEpoch?: number;
   readonly onBack: () => void;
 }) {
   const validDay =
@@ -62,6 +66,8 @@ export function AnalyticsSources({
           status={history}
           session={undefined}
           onChanged={() => {}}
+          active={active}
+          refreshEpoch={refreshEpoch}
           inspection={{
             query: query.data,
             configurationRevision: report.configurationRevision,

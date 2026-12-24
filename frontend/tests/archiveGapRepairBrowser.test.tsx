@@ -129,6 +129,33 @@ test.each([
   expect(input.onChanged).not.toHaveBeenCalled();
 });
 
+test("gap selection names the reason it is unavailable", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(archiveGapPage())),
+  );
+  const input = props();
+  const view = render(
+    <ArchiveBrowser
+      {...input}
+      session={controlPlaneSessionFixture({ roles: ["read", "audit"] })}
+    />,
+  );
+  const all = { name: "Select retryable gaps on this page" };
+  expect(await screen.findByText("Configuration access required.")).toBeVisible();
+  expect(screen.getByRole("checkbox", all)).toBeDisabled();
+  view.rerender(<ArchiveBrowser {...input} />);
+  expect(await screen.findByRole("checkbox", all)).toBeEnabled();
+  expect(screen.queryByText("Configuration access required.")).not.toBeInTheDocument();
+  await select();
+  expect(
+    screen.getByText("Finish and close the open retry before selecting other gaps."),
+  ).toBeVisible();
+  expect(screen.getByRole("checkbox", all)).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "Close retry selection" }));
+  expect(screen.queryByText(/^Finish and close the open retry/)).not.toBeInTheDocument();
+});
+
 test.each([false, true])(
   "gap window instants preserve originals and null meaning: window=%s",
   async (hasWindow) => {
@@ -174,7 +201,13 @@ test.each([false, true])(
         ["2026-09-11T09:00:00Z", "11 Sep 2026, 09:00:00 UTC"],
       ]);
       expect(screen.getByRole("button", { name: "Retry selected gaps" })).toBeDisabled();
+      const reason = "No targeted retry: run metadata unavailable. Use a full rescan.";
+      expect(screen.getByText(reason)).toBeVisible();
+      const choice = screen.getByRole("checkbox", { name: `Select gap ${gap.gapId}` });
+      expect(choice).toBeDisabled();
+      expect(choice).toHaveAccessibleDescription(reason);
     } else {
+      expect(screen.queryByText(/^No targeted retry/)).not.toBeInTheDocument();
       expect(screen.getByText("Not applicable")).toBeVisible();
       expect(view.container.querySelectorAll("time")).toHaveLength(0);
     }

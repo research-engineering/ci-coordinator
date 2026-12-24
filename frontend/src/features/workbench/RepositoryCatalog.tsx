@@ -266,6 +266,7 @@ export function RepositoryCatalog({ itemLimit, onSelect }: RepositoryCatalogProp
               </span>
             </label>
           </div>
+          <section aria-label="Repository results" tabIndex={-1}>
           {available.length === 0 ? (
             <CatalogMessage
               icon={catalog.catalog.failures.length > 0 ? AlertTriangle : Building2}
@@ -302,7 +303,9 @@ export function RepositoryCatalog({ itemLimit, onSelect }: RepositoryCatalogProp
               </div>
               <DataTable
                 columns={columns}
-                emptyLabel={search ? "No matching repositories on this page." : "No repositories."}
+                  emptyLabel={
+                    search ? "No matching repositories on this page." : "No repositories."
+                  }
                 keyOf={(repository) =>
                   `${repository.scope.installationId}:${repository.scope.repositoryId}`
                 }
@@ -335,6 +338,7 @@ export function RepositoryCatalog({ itemLimit, onSelect }: RepositoryCatalogProp
               ) : null}
             </>
           )}
+          </section>
         </>
       )}
     </section>

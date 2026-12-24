@@ -14,16 +14,22 @@ import type {
 } from "../../api/ciEconomics/archiveRecordSchema";
 import type { RetentionResult } from "../../api/ciEconomics/archiveRetentionSchema";
 import type { HistoryStatus } from "../../api/ciEconomics/historyStatusSchema";
+import { type CiEconomicsAttemptIdentity, sameAttemptIdentity } from "../../api/ciEconomics/schema";
 import { sameScope } from "../../api/ciEconomics/sourceSchema";
 import type { ControlPlaneSession } from "../../api/controlPlaneIdentity/schema";
 import type { WorkbenchScope } from "../../api/workbench/client";
 import { IdentityDisclosure } from "../../components/IdentityDisclosure";
 import { ScrollableRegion } from "../../components/ScrollableRegion";
-import { formatDateTime } from "../../domain/format";
+import { formatCount, formatDateTime, formatInteger } from "../../domain/format";
 import { ArchiveGapRepair, type GapRepairSelection } from "./ArchiveGapRepair";
 import { ArchiveGaps } from "./ArchiveGaps";
-import { ArchiveRetention } from "./ArchiveRetention";
-import { EconomicsPagination, EconomicsRead, EconomicsRefresh } from "./EconomicsControls";
+import { ArchiveRetention, deletedEarly } from "./ArchiveRetention";
+import {
+  ANALYSIS_OUTDATED,
+  EconomicsPagination,
+  EconomicsRead,
+  EconomicsRefresh,
+} from "./EconomicsControls";
 import { useEconomicsRead } from "./useEconomicsRead";
 
 export interface ArchiveInspection {
@@ -39,6 +45,7 @@ export function ArchiveBrowser({
   kind = "records",
   onChanged,
   active = true,
+  refreshEpoch = 0,
   inspection,
 }: {
   readonly scope: WorkbenchScope;
@@ -47,6 +54,7 @@ export function ArchiveBrowser({
   readonly kind?: "records" | "gaps";
   readonly onChanged: () => void;
   readonly active?: boolean;
+  readonly refreshEpoch?: number;
   readonly inspection?: ArchiveInspection | undefined;
 }) {
   const generation = status.snapshot?.generation;
@@ -77,6 +85,7 @@ export function ArchiveBrowser({
       session={session}
       onChanged={onChanged}
       active={active}
+      refreshEpoch={refreshEpoch}
       inspection={inspection}
     />
   );
@@ -88,6 +97,7 @@ function ArchiveSelection({
   session,
   onChanged,
   active,
+  refreshEpoch,
   inspection,
 }: {
   readonly query: ArchiveQuery;
@@ -95,6 +105,7 @@ function ArchiveSelection({
   readonly session: ControlPlaneSession | undefined;
   readonly onChanged: () => void;
   readonly active: boolean;
+  readonly refreshEpoch: number;
   readonly inspection: ArchiveInspection | undefined;
 }) {
   const [query, setQuery] = useState(initial);
@@ -117,15 +128,18 @@ function ArchiveSelection({
     [],
   );
   // Inactivity removes read subtrees, but must not retire the captured command.
-  if (evidence.active !== active) setEvidence({ active, revision: evidence.revision + 1 });
-  const evidenceRevision = evidence.revision;
+  if (evidence.active !== active) {
+    setEvidence({ active, revision: evidence.revision + 1 });
+    setInvalid(false);
+  }
+  const evidenceRevision = evidence.revision + refreshEpoch;
+  const retentionAttempt = retentionPage?.page.records[0]?.header.attempt;
   function retentionResolved(result: RetentionResult) {
-    const attempt = retentionPage?.page.records[0]?.header.attempt;
-    if (!attempt) return;
+    if (!retentionAttempt) return;
     setRetentionReceipt({
       result,
-      workflowRunId: attempt.workflowRunId,
-      runAttempt: attempt.runAttempt,
+      workflowRunId: retentionAttempt.workflowRunId,
+      runAttempt: retentionAttempt.runAttempt,
     });
     if (result.dataRevision !== null) {
       const confirmed = result.dataRevision;
@@ -151,7 +165,7 @@ function ArchiveSelection({
             query={query}
             record={selected}
             onRetention={(page) => setRetentionPage({ page, revision: evidenceRevision })}
-            retentionOpen={retentionPage !== null}
+            retentionAttempt={retentionAttempt}
             inspection={inspection}
             refreshEpoch={evidenceRevision}
             minimumDataRevision={minimumDataRevision}
@@ -182,15 +196,30 @@ function ArchiveSelection({
             >
               <label>
                 From (UTC)
-                <input type="date" name="from" />
+                <input
+                  type="date"
+                  name="from"
+                  defaultValue={query.createdFrom?.slice(0, 10) ?? ""}
+                />
               </label>
               <label>
                 Through (UTC)
-                <input type="date" name="through" />
+                <input
+                  type="date"
+                  name="through"
+                  defaultValue={query.createdThrough?.slice(0, 10) ?? ""}
+                />
               </label>
               <label>
                 Workflow ID
-                <input type="number" name="workflow" min="1" step="1" placeholder="All workflows" />
+                <input
+                  type="number"
+                  name="workflow"
+                  min="1"
+                  step="1"
+                  placeholder="All workflows"
+                  defaultValue={query.workflowId ?? ""}
+                />
               </label>
               <button type="submit" className="button button--primary">
                 <Search aria-hidden="true" className="button-icon" />
@@ -212,7 +241,13 @@ function ArchiveSelection({
                 <ArchiveGaps
                   key={`${page.configurationRevision}:${page.dataRevision}:${page.gaps[0]?.gapId ?? "empty"}`}
                   page={page}
-                  disabled={gapRepair !== null || session?.roles.includes("configure") !== true}
+                  blocked={
+                    session?.roles.includes("configure") !== true
+                      ? "Configuration access required."
+                      : gapRepair !== null
+                        ? "Finish and close the open retry before selecting other gaps."
+                        : undefined
+                  }
                   onRetry={(ids) => {
                     if (gapRepair !== null) return;
                     const intervals = selectedRepairIntervals(page, ids);
@@ -253,7 +288,10 @@ function ArchiveSelection({
                             <button
                               type="button"
                               className="button button--secondary"
-                              onClick={() => setSelected(record)}
+                              onClick={() => {
+                                setInvalid(false);
+                                setSelected(record);
+                              }}
                             >
                               <List aria-hidden="true" className="button-icon" />#
                               {record.header.attempt.workflowRunId} /{" "}
@@ -316,7 +354,15 @@ function ArchiveSelection({
           session={session}
           onChanged={retentionResolved}
           onClose={() => setRetentionPage(null)}
-          stale={retentionPage.revision !== evidenceRevision}
+          stale={
+            retentionPage.revision !== evidenceRevision
+              ? "evidence"
+              : selected !== null &&
+                  retentionAttempt !== undefined &&
+                  !sameAttemptIdentity(selected.header.attempt, retentionAttempt)
+                ? "attempt"
+                : undefined
+          }
         />
       ) : null}
       {gapRepair !== null ? (
@@ -333,6 +379,13 @@ function ArchiveSelection({
     </>
   );
 }
+
+const PAGE_LABELS = {
+  records: "Retained runs",
+  jobs: "Retained jobs",
+  gaps: "Collection gaps",
+  detail: "Retained details",
+} satisfies Record<ArchiveQuery["kind"], string>;
 
 function ArchivePage({
   query,
@@ -356,6 +409,9 @@ function ArchivePage({
   }>({ epoch: refreshEpoch, cursor: null, page: 1 });
   const cursor = position.epoch === refreshEpoch ? position.cursor : null;
   const pageNumber = position.epoch === refreshEpoch ? position.page : 1;
+  // Bind reads to the inspected revisions: a parent render must not start another read.
+  const dataRevision = inspection?.dataRevision;
+  const configurationRevision = inspection?.configurationRevision;
   const read = useCallback(
     async (signal: AbortSignal) => {
       const result = await fetchArchivePage(query, cursor, signal);
@@ -366,18 +422,15 @@ function ArchivePage({
       )
         return { kind: "invalid-response" as const };
       if (
-        inspection &&
+        dataRevision !== undefined &&
         result.kind === "ready" &&
-        (result.value.dataRevision !== inspection.dataRevision ||
-          result.value.configurationRevision !== inspection.configurationRevision)
+        (result.value.dataRevision !== dataRevision ||
+          result.value.configurationRevision !== configurationRevision)
       )
-        return {
-          kind: "unavailable" as const,
-          reason: "archive_changed_since_analytics_refresh_the_analysis",
-        };
+        return { kind: "unavailable" as const, reason: ANALYSIS_OUTDATED };
       return result;
     },
-    [query, cursor, inspection, minimumDataRevision],
+    [query, cursor, dataRevision, configurationRevision, minimumDataRevision],
   );
   const { state, refresh } = useEconomicsRead(read, refreshEpoch);
   function restart() {
@@ -386,7 +439,7 @@ function ArchivePage({
     else refresh();
   }
   return (
-    <>
+    <section aria-label={PAGE_LABELS[query.kind]} tabIndex={-1}>
       <div className="economics-subheading">
         <p>Retained local records. Completeness of GitHub history is not established.</p>
         <EconomicsRefresh onClick={restart} />
@@ -406,7 +459,7 @@ function ArchivePage({
           </>
         )}
       </EconomicsRead>
-    </>
+    </section>
   );
 }
 
@@ -414,7 +467,7 @@ function ArchiveAttempt({
   query,
   record,
   onRetention,
-  retentionOpen,
+  retentionAttempt,
   inspection,
   refreshEpoch,
   minimumDataRevision,
@@ -423,7 +476,7 @@ function ArchiveAttempt({
   readonly query: ArchiveQuery;
   readonly record: ArchiveRecord;
   readonly onRetention: (page: ArchiveRead) => void;
-  readonly retentionOpen: boolean;
+  readonly retentionAttempt: CiEconomicsAttemptIdentity | undefined;
   readonly inspection: ArchiveInspection | undefined;
   readonly refreshEpoch: number;
   readonly minimumDataRevision: number | undefined;
@@ -463,6 +516,7 @@ function ArchiveAttempt({
       >
         {(page) => (
           <>
+            <p>Job evidence: {jobEvidenceLabel(page.records[0] ?? record)}.</p>
             <ScrollableRegion className="archive-table-scroll" label="Retained job table">
               <table className="archive-table">
                 <caption>Retained job observations</caption>
@@ -502,14 +556,22 @@ function ArchiveAttempt({
               </table>
             </ScrollableRegion>
             {inspection === undefined ? (
-              <button
-                type="button"
-                className="button button--secondary"
-                disabled={retentionOpen}
-                onClick={() => onRetention(page)}
-              >
-                Manage detail retention
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="button button--secondary"
+                  disabled={retentionAttempt !== undefined}
+                  onClick={() => onRetention(page)}
+                >
+                  Manage detail retention
+                </button>
+                {retentionAttempt ? (
+                  <p>
+                    Detail retention is already open for run #{retentionAttempt.workflowRunId},
+                    attempt {retentionAttempt.runAttempt}.
+                  </p>
+                ) : null}
+              </>
             ) : null}
           </>
         )}
@@ -556,6 +618,8 @@ function ArchiveDetail({
       jobName: null,
     }),
   );
+  const dataRevision = inspection?.dataRevision;
+  const configurationRevision = inspection?.configurationRevision;
   const read = useCallback(
     async (signal: AbortSignal) => {
       const result = await fetchArchiveDetail(detailQuery, signal);
@@ -566,25 +630,28 @@ function ArchiveDetail({
       )
         return { kind: "invalid-response" as const };
       if (
-        inspection &&
+        dataRevision !== undefined &&
         result.kind === "ready" &&
-        (result.value.dataRevision !== inspection.dataRevision ||
-          result.value.configurationRevision !== inspection.configurationRevision)
+        (result.value.dataRevision !== dataRevision ||
+          result.value.configurationRevision !== configurationRevision)
       )
-        return {
-          kind: "unavailable" as const,
-          reason: "archive_changed_since_analytics_refresh_the_analysis",
-        };
+        return { kind: "unavailable" as const, reason: ANALYSIS_OUTDATED };
       return result;
     },
-    [detailQuery, inspection, minimumDataRevision],
+    [detailQuery, dataRevision, configurationRevision, minimumDataRevision],
   );
   const { state } = useEconomicsRead(read, refreshEpoch);
   return (
     <section className="archive-detail" aria-label="Numbered step details">
       <h4>Numbered step details</h4>
       <EconomicsRead state={state} onRetry={onRefresh}>
-        {(page) => <ArchiveDetailContent page={page.detailPayload} retention={page.detail} />}
+        {(page) => (
+          <ArchiveDetailContent
+            page={page.detailPayload}
+            retention={page.detail}
+            observedAt={page.observedAt}
+          />
+        )}
       </EconomicsRead>
     </section>
   );
@@ -593,22 +660,22 @@ function ArchiveDetail({
 function ArchiveDetailContent({
   page,
   retention,
+  observedAt,
 }: {
   readonly page: ArchiveAttemptDetail | null;
   readonly retention: ArchiveRecord["detail"];
+  readonly observedAt: string;
 }) {
+  const deleted = deletedEarly(retention, observedAt);
   return (
     <>
-      <p>
-        Retention: {retentionLabel(retention)}
-        {retention.expiresAt === null ? "" : ` through ${formatDateTime(retention.expiresAt)}`}
-      </p>
+      <p>Retention: {retentionLabel(retention, deleted)}</p>
       {page === null ? (
         <p>
           {retention.state === "not_imported"
             ? "Numbered steps were not imported for this attempt."
             : retention.state === "expired"
-              ? "Numbered steps expired; retained statistics remain available."
+              ? `Numbered steps ${deleted ? "were deleted" : "expired"}; retained statistics remain available.`
               : "Numbered steps are retained but unavailable in a recognized format."}
         </p>
       ) : (
@@ -634,8 +701,19 @@ function ArchiveDetailContent({
   );
 }
 
-function retentionLabel(detail: ArchiveRecord["detail"]): string {
+/** Describes the whole run attempt; a job filter or a page may list fewer jobs. */
+function jobEvidenceLabel({ header, jobCount, hasConflict }: ArchiveRecord): string {
+  const state = hasConflict || header.population === "conflict" ? "conflicting" : header.population;
+  return header.providerJobTotal === null
+    ? `${state}; ${formatCount(jobCount, "job")} retained, total at GitHub unknown`
+    : `${state}; ${formatInteger(jobCount)} of ${formatCount(header.providerJobTotal, "job")} retained`;
+}
+
+function retentionLabel(detail: ArchiveRecord["detail"], deleted: boolean): string {
   if (detail.state === "not_imported") return "not imported";
-  if (detail.state === "expired") return "expired";
-  return "retained";
+  const expiry = detail.expiresAt === null ? null : formatDateTime(detail.expiresAt);
+  if (detail.state === "retained")
+    return expiry === null ? "retained" : `retained through ${expiry}`;
+  if (!deleted) return `expired on ${expiry}`;
+  return `deleted by a retention change${expiry === null ? "" : ` before the planned expiry on ${expiry}`}`;
 }

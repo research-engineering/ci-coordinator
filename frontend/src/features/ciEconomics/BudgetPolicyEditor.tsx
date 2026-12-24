@@ -1,10 +1,28 @@
 import { Save, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ComponentProps, useEffect, useId, useRef, useState } from "react";
 import { configureBudgetPolicy } from "../../api/ciEconomics/budgetClient";
 import { type BudgetPolicy, budgetCommandSchema } from "../../api/ciEconomics/budgetSchema";
 import type { ControlPlaneSession } from "../../api/controlPlaneIdentity/schema";
 import type { WorkbenchScope } from "../../api/workbench/client";
 import { COUNTER_LABELS } from "./MeasurementReportDetail";
+
+const KEY_RULE =
+  "Start with a letter or digit, then use only letters, digits, dots, underscores and hyphens.";
+const DIGEST_RULE = "Enter all 64 lowercase hexadecimal characters.";
+const FIELDS = {
+  policyKey: { label: "Policy key", rule: KEY_RULE },
+  sampleKey: { label: "Sample key", rule: KEY_RULE },
+  producerDigest: { label: "Producer SHA-256", rule: DIGEST_RULE },
+  runnerClassDigest: {
+    label: "Runner class SHA-256 (blank: any declared class)",
+    rule: DIGEST_RULE,
+  },
+  maximumUs: {
+    label: "Maximum (microseconds)",
+    rule: `Enter a whole number from 0 to ${Number.MAX_SAFE_INTEGER}, without separators.`,
+  },
+} as const;
+type Field = keyof typeof FIELDS;
 
 export function BudgetPolicyEditor({
   scope,
@@ -52,6 +70,10 @@ export function BudgetPolicyEditor({
       maximumUs: /^(0|[1-9][0-9]*)$/.test(maximum) ? Number(maximum) : NaN,
     },
   });
+  const invalid = (Object.keys(FIELDS) as Field[]).filter(
+    (field) =>
+      !candidate.success && candidate.error.issues.some((issue) => issue.path.at(-1) === field),
+  );
   async function submit() {
     if (!candidate.success || submitted.current || notice) return;
     submitted.current = true;
@@ -115,46 +137,38 @@ export function BudgetPolicyEditor({
         </button>
       </div>
       <fieldset disabled={pending || notice !== undefined}>
-        <label>
-          Policy key
-          <input
-            required
-            maxLength={128}
-            value={key}
-            onChange={(event) => setKey(event.target.value)}
-            readOnly={policy !== undefined}
-          />
-        </label>
-        <label>
-          Sample key
-          <input
-            required
-            maxLength={128}
-            value={sample}
-            onChange={(event) => setSample(event.target.value)}
-          />
-        </label>
-        <label className="economics-budget-wide">
-          Producer SHA-256
-          <input
-            required
-            maxLength={64}
-            value={producer}
-            onChange={(event) => setProducer(event.target.value)}
-            spellCheck={false}
-            autoCapitalize="none"
-          />
-        </label>
-        <label className="economics-budget-wide">
-          Runner class SHA-256 (blank: any declared class)
-          <input
-            maxLength={64}
-            value={runner}
-            onChange={(event) => setRunner(event.target.value)}
-            spellCheck={false}
-            autoCapitalize="none"
-          />
-        </label>
+        <BudgetField
+          field="policyKey"
+          invalid={invalid}
+          maxLength={128}
+          value={key}
+          onChange={(event) => setKey(event.target.value)}
+          readOnly={policy !== undefined}
+        />
+        <BudgetField
+          field="sampleKey"
+          invalid={invalid}
+          maxLength={128}
+          value={sample}
+          onChange={(event) => setSample(event.target.value)}
+        />
+        <BudgetField
+          field="producerDigest"
+          invalid={invalid}
+          className="economics-budget-wide"
+          maxLength={64}
+          value={producer}
+          onChange={(event) => setProducer(event.target.value)}
+        />
+        <BudgetField
+          field="runnerClassDigest"
+          invalid={invalid}
+          className="economics-budget-wide"
+          required={false}
+          maxLength={64}
+          value={runner}
+          onChange={(event) => setRunner(event.target.value)}
+        />
         <label>
           Counter
           <select
@@ -168,15 +182,13 @@ export function BudgetPolicyEditor({
             ))}
           </select>
         </label>
-        <label>
-          Maximum (microseconds)
-          <input
-            required
-            inputMode="numeric"
-            value={maximum}
-            onChange={(event) => setMaximum(event.target.value)}
-          />
-        </label>
+        <BudgetField
+          field="maximumUs"
+          invalid={invalid}
+          inputMode="numeric"
+          value={maximum}
+          onChange={(event) => setMaximum(event.target.value)}
+        />
         <label className="economics-budget-enabled">
           <input
             type="checkbox"
@@ -186,6 +198,11 @@ export function BudgetPolicyEditor({
           Enabled
         </label>
       </fieldset>
+      {invalid.length > 0 ? (
+        <p className="economics-provenance" role="status">
+          Complete these fields to save: {invalid.map((field) => FIELDS[field].label).join(", ")}.
+        </p>
+      ) : null}
       <div className="economics-actions">
         <span>Evaluation: newly accepted reports</span>
         <span>Expected revision {policy?.revision ?? 0}</span>
@@ -207,5 +224,39 @@ export function BudgetPolicyEditor({
         </div>
       ) : null}
     </form>
+  );
+}
+
+function BudgetField({
+  field,
+  invalid,
+  className,
+  ...input
+}: {
+  readonly field: Field;
+  readonly invalid: readonly Field[];
+} & ComponentProps<"input">) {
+  const id = useId();
+  const { label, rule } = FIELDS[field];
+  const rejected = input.value !== "" && invalid.includes(field);
+  return (
+    <div className={className}>
+      <label>
+        {label}
+        <input
+          required
+          spellCheck={false}
+          autoCapitalize="none"
+          {...input}
+          aria-invalid={rejected}
+          aria-describedby={rejected ? id : undefined}
+        />
+      </label>
+      {rejected ? (
+        <p id={id} className="form-error">
+          {rule}
+        </p>
+      ) : null}
+    </div>
   );
 }

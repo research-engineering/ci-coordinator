@@ -36,8 +36,10 @@ Open a repository, then **CI economics**. **Registered runs** lists retained
 independent sources. Open one to see provider durations and the report list;
 open a report to inspect its command counters. Choose **Use as baseline**,
 return to the run list, select another report and choose **Use as treatment**.
-**Compare 2/2** shows both identities, incompatibilities and server-calculated
-descriptive differences. Changing repository or session clears this selection.
+**Compare 2/2** shows both identities and exit codes, incompatibilities and
+server-calculated descriptive differences. It warns when both commands failed:
+a shorter failed run is not a saving. Changing repository or session clears this
+selection.
 
 For a run not yet registered, use **Discover runs**, enter a UTC creation
 window of at most seven days and press **Search**. Discovery needs `audit`;
@@ -246,7 +248,10 @@ the source API remains v2. In **CI economics > Budgets**, choose **New policy**,
 enter a stable policy key, the report's sample key and producer SHA-256, a
 counter and its microsecond maximum. A blank runner-class digest matches any
 declared class; it does not assert that runners are equivalent. Save requires
-`configure`. The selector's producer digest is available in the retained report.
+`configure`. An opened report in **Registered runs** shows both digests. The
+producer SHA-256 is the digest of the committed `.ci-coordinator/measure.py`,
+so `shasum -a 256 .ci-coordinator/measure.py` gives the same value. While a field
+is missing or invalid, the form names it and keeps **Save policy** disabled.
 
 Each newly accepted matching report receives a signal under that policy
 revision. **Signals** shows the historical revision, counter, threshold,

@@ -46,6 +46,21 @@ test("repository creation date is an explicit UTC shortcut, not an automatic wri
   expect(fetch).not.toHaveBeenCalled();
 });
 
+test("reloading an unconfigured archive clears the whole draft, including the import date", async () => {
+  vi.stubGlobal("fetch", vi.fn());
+  render(<HistoryEditor {...props()} status={historyStatus(null)} />);
+  const date = screen.getByLabelText("Import runs created since (UTC)");
+  const enabled = screen.getByRole("checkbox", { name: "Collection enabled" });
+  fireEvent.change(date, { target: { value: "2020-01-01" } });
+  await userEvent.click(enabled);
+  expect(screen.getByRole("button", { name: "Save history" })).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "Reload saved configuration" }));
+  expect(date).toHaveValue("");
+  expect(enabled).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Save history" })).toBeDisabled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 test("creation shortcut only offers a genuinely earlier bound and leaves manual dates available", async () => {
   vi.stubGlobal("fetch", vi.fn());
   const view = render(<HistoryEditor {...props()} repositoryCreatedAt="2019-12-01T12:00:00Z" />);
@@ -119,7 +134,10 @@ test("explicit range, retention, workflow and quota configure once then pause an
   await userEvent.click(screen.getByRole("checkbox", { name: "Collection enabled" }));
   await userEvent.click(screen.getByRole("button", { name: "Save history" }));
   await screen.findByText(/Saved revision 2\./);
+  const saved = screen.getByText("Configuration saved as revision 2.");
+  expect(saved.parentElement).toHaveAttribute("role", "status");
   await userEvent.click(screen.getByRole("checkbox", { name: "Rescan the configured history" }));
+  expect(saved).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Save history" }));
   await screen.findByText(/Saved revision 3\./);
   expect(commands.map((command) => command.expectedRevision)).toEqual([0, 1, 2]);
@@ -268,6 +286,48 @@ test("lost acknowledgement freezes a command and only explicit identical retry r
   expect(commands[1]).toEqual(commands[0]);
 });
 test.each([
+  ["unauthenticated", 401],
+  ["forbidden", 403],
+] as const)(
+  "a typed %s refusal rejects a first save but not a save with an unknown outcome",
+  async (error, status) => {
+    const commands: HistoryCommand[] = [];
+    const replies = ["refused", "lost", "refused", "replayed"];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        const command: HistoryCommand = await request.json();
+        commands.push(command);
+        const reply = replies.shift();
+        if (reply === "refused") return Response.json({ ok: false, error }, { status });
+        if (reply === "lost") throw new TypeError("offline");
+        return Response.json({ ...historyMutation(command), outcome: "replayed" });
+      }),
+    );
+    render(<HistoryEditor {...props()} />);
+    const toggle = screen.getByRole("checkbox", { name: "Collection enabled" });
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole("button", { name: "Save history" }));
+    expect(await screen.findByText(/^Configuration access was rejected/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry same operation" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Reload saved configuration" }));
+
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole("button", { name: "Save history" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Retry same operation" }));
+    await waitFor(() => expect(commands).toHaveLength(3));
+    const retry = await screen.findByRole("button", { name: "Retry same operation" });
+    expect(screen.getByText(/^Save outcome unknown/)).toBeVisible();
+    expect(screen.queryByText(/^Configuration access was rejected/)).toBeNull();
+    expect(toggle).toBeDisabled();
+    await userEvent.click(retry);
+    await screen.findByText(/Saved revision 2\./);
+    expect(commands).toHaveLength(4);
+    expect(commands[1]?.operationId).not.toBe(commands[0]?.operationId);
+    expect(commands.slice(2)).toEqual([commands[1], commands[1]]);
+  },
+);
+test.each([
   "revision_conflict",
   "operation_conflict",
   "capacity_reached",
@@ -290,6 +350,7 @@ test.each([
   await userEvent.click(screen.getByRole("button", { name: "Save history" }));
   expect(await screen.findByRole("alert")).toBeVisible();
   expect(screen.getByText(/Saved revision 1\./)).toBeVisible();
+  expect(screen.queryByText(/^Configuration saved/)).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Save history" })).toBeDisabled();
 });
 test.each(["stale", "role", "erasing", "erased"])("%s state prevents every write", async (kind) => {

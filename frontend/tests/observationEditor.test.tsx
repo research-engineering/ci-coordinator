@@ -40,7 +40,10 @@ test("a bounded exact command enables observation, then pauses it without deleti
   await userEvent.selectOptions(screen.getByRole("combobox", { name: "Initial history" }), "6");
   await userEvent.click(screen.getByRole("button", { name: "Save observation" }));
   await screen.findByText("Saved revision 1");
+  const saved = screen.getByText("Configuration saved as revision 1.");
+  expect(saved.parentElement).toHaveAttribute("role", "status");
   await userEvent.click(screen.getByRole("checkbox", { name: "Observation enabled" }));
+  expect(saved).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Save observation" }));
   await screen.findByText("Saved revision 2");
   expect(commands.map((command) => command.expectedRevision)).toEqual([0, 1]);
@@ -48,6 +51,13 @@ test("a bounded exact command enables observation, then pauses it without deleti
   expect(commands[0]?.configuration.backfillDays).toBe(6);
   expect(commands[0]).not.toHaveProperty("limit");
   expect(commands[0]?.operationId).not.toBe(commands[1]?.operationId);
+});
+test("the initial history choice states that later rescans reach before activation", () => {
+  render(<ObservationEditor {...props} snapshot={null} />);
+  const choice = screen.getByRole("combobox", { name: "Initial history" });
+  expect(choice).toHaveAccessibleDescription(
+    /^Initial history limits only the first scan\..* every six hours .* last seven days, including runs created before activation\.$/,
+  );
 });
 test("polling neither overwrites a draft nor silently rebases its expected revision", async () => {
   const view = render(<ObservationEditor {...props} />);
@@ -92,6 +102,48 @@ test("lost reply retains an immutable retry command and prevents duplicate in-fl
   expect(commands).toHaveLength(2);
   expect(commands[1]).toEqual(commands[0]);
 });
+test.each([
+  ["unauthenticated", 401],
+  ["forbidden", 403],
+] as const)(
+  "a typed %s refusal rejects a first save but not a save with an unknown outcome",
+  async (error, status) => {
+    const commands: ObservationCommand[] = [];
+    const replies = ["refused", "lost", "refused", "replayed"];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        const command: ObservationCommand = await request.json();
+        commands.push(command);
+        const reply = replies.shift();
+        if (reply === "refused") return Response.json({ ok: false, error }, { status });
+        if (reply === "lost") throw new TypeError("offline");
+        return Response.json({ ...observationMutation(command), outcome: "replayed" });
+      }),
+    );
+    render(<ObservationEditor {...props} />);
+    const toggle = screen.getByRole("checkbox", { name: "Observation enabled" });
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole("button", { name: "Save observation" }));
+    expect(await screen.findByText(/^Configuration access was rejected/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry same operation" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Reload saved configuration" }));
+
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole("button", { name: "Save observation" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Retry same operation" }));
+    await waitFor(() => expect(commands).toHaveLength(3));
+    const retry = await screen.findByRole("button", { name: "Retry same operation" });
+    expect(screen.getByText(/^Save outcome unknown/)).toBeVisible();
+    expect(screen.queryByText(/^Configuration access was rejected/)).toBeNull();
+    expect(toggle).toBeDisabled();
+    await userEvent.click(retry);
+    await screen.findByText("Saved revision 2");
+    expect(commands).toHaveLength(4);
+    expect(commands[1]?.operationId).not.toBe(commands[0]?.operationId);
+    expect(commands.slice(2)).toEqual([commands[1], commands[1]]);
+  },
+);
 test.each(["revision_conflict", "operation_conflict", "capacity_reached"])(
   "a rejected %s write cannot repeat without explicit reload",
   async (outcome) => {

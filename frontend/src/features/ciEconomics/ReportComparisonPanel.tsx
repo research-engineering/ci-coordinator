@@ -35,12 +35,21 @@ export function ReportComparisonPanel({
                 <span>
                   {report.payload.sampleKey} / job {report.payload.providerJobId}
                 </span>
+                <span>Exit code {report.payload.commandExitCode}</span>
                 <code>{report.reportId.slice(0, 12)}</code>
               </dd>
             </div>
           );
         })}
       </dl>
+      {baseline.payload.commandExitCode !== 0 && treatment.payload.commandExitCode !== 0 ? (
+        <p className="economics-prompt" role="alert">
+          <span>
+            <strong>Both commands failed.</strong> Differences between failed runs do not show a
+            saving.
+          </span>
+        </p>
+      ) : null}
       <EconomicsRead state={query.state} onRetry={query.refresh}>
         {(value) => (
           <>

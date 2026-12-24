@@ -114,6 +114,7 @@ export function HistoricalMetrics({
         points={report.buckets.map((bucket) => ({
           ...metric.project(bucket),
           label: bucket.day.slice(0, 10),
+          attempts: { complete: bucket.completeAttempts, retained: bucket.attempts },
           onInspect: () => onInspect(bucket.day),
         }))}
       />

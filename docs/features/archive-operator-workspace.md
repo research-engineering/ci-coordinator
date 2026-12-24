@@ -38,8 +38,11 @@ cannot relabel that result current or replay an administrator mutation.
 
 The existing scope/authority-owned retained task also encloses economics across
 primary-sidebar navigation. Hidden History and Observation preserve their
-command state but stop status polling and archive reads; other inactive panels
-unmount. Returning never automatically repeats a POST. A changed scope or
+command state but stop status polling and archive reads. Hidden Analytics also
+stops its report read and repeats only an unfinished one on return. Other
+inactive panels unmount. The console itself keeps the reports chosen for
+comparison and one submitted run registration with its outcome, so those survive
+a sibling view. Returning never automatically repeats a POST. A changed scope or
 authority still destroys obsolete state. No browser persistence or global store
 is needed for this navigation guarantee.
 
@@ -47,6 +50,8 @@ History chooses its initial subview from the first admitted status: settings
 when unconfigured, records otherwise. That choice persists when a later refresh
 discovers a configuration committed behind a lost response. Status refresh must
 not hide the editor's uncertain operation or silently change the selected task.
+Neither does a save response: a refused or unknown save is announced above
+another subview and explained in the settings.
 
 The server owns archive population, retention, forecast eligibility, category
 mapping and compatibility. The browser must not reproduce those decisions.
@@ -77,15 +82,39 @@ witness remains necessary; a bundler-only pass is insufficient.
   daily source window. Changed revisions refuse to present a different archive
   as the chart's evidence; returning restores the filter selection and refreshes
   analytics. Source inspection is read-only, with no retention mutation controls.
+  A status poll updates collection status only; it neither rereads nor replaces
+  the inspected runs. An explicit refresh rereads them once, and a hidden view
+  starts no archive read.
 - Measured and selected job counts accompany daily values and forecast-period
-  history. Missing duration, inconsistent timing and excluded conflicts remain
+  history. Run and attempt totals always count the period and workflow selection;
+  under a job or category filter their labels say so.
+  Missing duration, inconsistent timing and excluded conflicts remain
   separate. A complete retained attempt population does not establish complete
-  timing samples. Forecast periods have no fabricated observation support.
-- Historical records use keyset pagination. Jobs and available details are
-  loaded for an explicit selected attempt. Settings and destructive previews
-  are separate from the result table; preview never performs the mutation.
+  timing samples. Each day states how many of its retained attempts have complete
+  job evidence, and an incomplete day has its own marker shape. Forecast periods
+  have no fabricated observation support.
+- A job duration signal names its baseline mean, samples and date, the workflow
+  versions and trigger events it compares, and a change of that mix within the
+  period. When only the latest transitions are listed, it states their total.
+- Historical records use keyset pagination. After returning from a run or
+  another view, the filter form shows the filter still applied to the listed
+  records. Jobs and available details are loaded for an explicit selected
+  attempt, which states whether its job evidence is complete and how many of the
+  jobs reported by GitHub are retained. Settings and destructive previews are
+  separate from the result table; preview never performs the mutation.
+  A retention panel names its run attempt and takes focus on opening. Under
+  another selected attempt an unsubmitted review is disabled, while a submitted
+  or uncertain command keeps its explicit identical retry.
+  Detail content is labelled by its retention state; the compatibility value
+  `unavailable_format` says nothing about retained content. Details count as
+  expired only when their expiry date has passed; the attempt view and the
+  retention panel show an earlier deletion as one by a retention change and call
+  its date planned. A review that deletes content states that it happens now, not
+  the previous expiry.
 - A chart uses a fixed SVG coordinate space and a semantic table alternative.
   Unknown points break a line rather than connecting across missing evidence.
+  The middle date stands under its own point and disappears when it does not fit
+  between the first and last dates.
   Each scrollable table viewport is named and keyboard-focusable, including
   read-only job/gap tables without an interactive descendant.
   Observations and forecasts use distinct styles and an explicit cutoff;

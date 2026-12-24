@@ -1,5 +1,5 @@
 import { RotateCcw, Save } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { configureObservation } from "../../api/ciEconomics/observationClient";
 import {
   type ObservationCommand,
@@ -18,7 +18,7 @@ const INITIAL: ObservationConfiguration = {
   backfillDays: 1,
 };
 type WriteState =
-  | { readonly kind: "idle" }
+  | { readonly kind: "idle"; readonly savedRevision?: number }
   | { readonly kind: "pending" | "uncertain"; readonly command: ObservationCommand }
   | { readonly kind: "rejected"; readonly message: string };
 
@@ -35,6 +35,7 @@ export function ObservationEditor({
   readonly stale: boolean;
   readonly onSaved: () => void;
 }) {
+  const rescanNote = useId();
   const [base, setBase] = useState(snapshot);
   const [draft, setDraft] = useState(snapshot?.configuration ?? INITIAL);
   const [operationId, setOperationId] = useState(() => crypto.randomUUID());
@@ -72,7 +73,7 @@ export function ObservationEditor({
         setBase(result.value.snapshot);
         setDraft(result.value.snapshot.configuration);
         setOperationId(crypto.randomUUID());
-        setWrite({ kind: "idle" });
+        setWrite({ kind: "idle", savedRevision: result.value.snapshot.revision });
         onSaved();
       } else if (result.kind === "ready") {
         setWrite({
@@ -142,6 +143,7 @@ export function ObservationEditor({
           <label>
             Initial history
             <select
+              aria-describedby={rescanNote}
               value={draft.backfillDays}
               onChange={(event) => setDraft({ ...draft, backfillDays: Number(event.target.value) })}
             >
@@ -154,6 +156,11 @@ export function ObservationEditor({
             </select>
           </label>
         </div>
+        <p id={rescanNote} className="economics-provenance">
+          Initial history limits only the first scan. While observation is enabled, a rescan every
+          six hours covers all runs created in the last seven days, including runs created before
+          activation.
+        </p>
         {draft.selector.kind === "selected" ? (
           <ObservationWorkflowPicker
             scope={scope}
@@ -170,6 +177,11 @@ export function ObservationEditor({
           Pause stops new discovery; registered runs continue collecting. Retained evidence is not
           deleted.
         </span>
+      </div>
+      <div role="status">
+        {write.kind === "idle" && write.savedRevision !== undefined && !changed && !newer ? (
+          <p className="economics-prompt">Configuration saved as revision {write.savedRevision}.</p>
+        ) : null}
       </div>
       {newer ? (
         <p className="economics-prompt" role="status">

@@ -98,7 +98,6 @@ test.each([
     ).toEqual([
       ["2026-09-12T10:00:00Z", "12 Sep 2026, 10:00:00 UTC"],
       ["2026-10-12T10:00:00Z", "12 Oct 2026, 10:00:00 UTC"],
-      ["2026-10-12T10:00:00Z", "12 Oct 2026, 10:00:00 UTC"],
     ]);
     await userEvent.click(screen.getByRole("button", { name: "Confirm reviewed change" }));
     await screen.findByText("The retention request was denied. No retention change was admitted.");
@@ -615,7 +614,257 @@ test("manual refresh does not weaken analytics' frozen configuration/data revisi
   revision = 6;
   await userEvent.click(screen.getByRole("button", { name: "Refresh evidence" }));
   await waitFor(() =>
-    expect(screen.getAllByText("Evidence temporarily unavailable")).toHaveLength(2),
+    expect(screen.getAllByText("The archive changed after this analysis")).toHaveLength(2),
   );
   expect(screen.queryByText(/Step 1: success/)).not.toBeInTheDocument();
+});
+
+function serveTwoRuns(apply: (body: string) => Response) {
+  const previews: unknown[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/preview")) {
+        const selection = (await request.json()) as ReturnType<
+          typeof retentionPreview
+        >["preview"]["selection"];
+        previews.push(selection);
+        const value = preview();
+        value.preview.selection = selection;
+        return Response.json(value);
+      }
+      if (url.pathname.endsWith("/apply")) return apply(await request.text());
+      if (url.pathname.includes("/history/attempts/")) {
+        const run = Number(url.pathname.split("/").at(-3));
+        const value = detail();
+        value.query.workflowRunId = run;
+        const attempt = { ...value.record.header.attempt, workflowRunId: run };
+        value.record.header.attempt = attempt;
+        if (value.detailPayload) value.detailPayload.attempt = attempt;
+        return Response.json(value);
+      }
+      if (url.pathname.endsWith("/jobs")) {
+        const run = Number(url.searchParams.get("workflow_run_id"));
+        const value = jobs();
+        value.query.workflowRunId = run;
+        for (const { header } of value.records)
+          header.attempt = { ...header.attempt, workflowRunId: run };
+        return Response.json(value);
+      }
+      const value = archivePage();
+      const other = structuredClone(value.records);
+      for (const { header } of other) header.attempt = { ...header.attempt, workflowRunId: 103 };
+      value.records.push(...other);
+      return Response.json(value);
+    }),
+  );
+  return previews;
+}
+async function openRun(run: number) {
+  await userEvent.click(screen.getByRole("button", { name: "All retained runs" }));
+  await userEvent.click(await screen.findByRole("button", { name: new RegExp(`#${run}`) }));
+  await screen.findByRole("heading", { name: `Run #${run}, attempt 1` });
+  return screen.findByRole("button", { name: "Manage detail retention" });
+}
+
+test("an unsubmitted retention panel names its run and stays inactive under another run", async () => {
+  const applied: string[] = [];
+  const previews = serveTwoRuns((body) => {
+    applied.push(body);
+    return new Response(null, { status: 503 });
+  });
+  render(<ArchiveBrowser {...props()} />);
+  await userEvent.click(await screen.findByRole("button", { name: /#101/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "Manage detail retention" }));
+  expect(
+    screen.getByRole("heading", { name: "Optional detail retention: run #101, attempt 1" }),
+  ).toHaveFocus();
+  const actions = ["Preview current policy", "Preview detail deletion"];
+  for (const name of actions) expect(screen.getByRole("button", { name })).toBeEnabled();
+
+  expect(await openRun(103)).toBeDisabled();
+  expect(
+    screen.getByText("Detail retention is already open for run #101, attempt 1."),
+  ).toBeVisible();
+  expect(screen.getByText(/This panel changes only run #101, attempt 1/)).toBeVisible();
+  expect(screen.queryByText(/Archive evidence changed/)).not.toBeInTheDocument();
+  for (const name of actions) {
+    expect(screen.getByRole("button", { name })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name }));
+  }
+  expect(previews).toEqual([]);
+
+  await openRun(101);
+  expect(screen.queryByText(/This panel changes only/)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Preview detail deletion" }));
+  expect(await screen.findByRole("button", { name: "Confirm reviewed change" })).toBeEnabled();
+  expect(previews).toEqual([
+    expect.objectContaining({ keys: [{ workflowRunId: 101, runAttempt: 1 }] }),
+  ]);
+
+  await openRun(103);
+  expect(screen.getByRole("button", { name: "Confirm reviewed change" })).toBeDisabled();
+  await openRun(101);
+  expect(screen.getByRole("button", { name: "Confirm reviewed change" })).toBeEnabled();
+  expect(applied).toEqual([]);
+
+  await openRun(103);
+  await userEvent.click(screen.getByRole("button", { name: "Close" }));
+  await userEvent.click(screen.getByRole("button", { name: "Manage detail retention" }));
+  expect(
+    screen.getByRole("heading", { name: "Optional detail retention: run #103, attempt 1" }),
+  ).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Preview detail deletion" })).toBeEnabled();
+});
+
+test("an unresolved retention command stays retryable under another run", async () => {
+  const bodies: string[] = [];
+  serveTwoRuns((body) => {
+    bodies.push(body);
+    if (bodies.length === 1) throw new TypeError("lost retention receipt");
+    return Response.json({
+      outcome: "replayed",
+      operationId: (JSON.parse(body) as { operationId: string }).operationId,
+      dataRevision: 6,
+      preview: preview().preview,
+    });
+  });
+  render(<ArchiveBrowser {...props()} />);
+  await openRetention();
+  await userEvent.click(screen.getByRole("button", { name: "Confirm reviewed change" }));
+  await screen.findByText(/The result is unknown/);
+  expect(await openRun(103)).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "Confirm existing operation" }));
+  await screen.findByText(/Recorded operation for run #101, attempt 1/);
+  expect(bodies).toEqual([bodies[0], bodies[0]]);
+});
+
+async function reviewRetention(
+  action: "Preview detail deletion" | "Preview current policy",
+  reviewed = preview(),
+  page = jobs(),
+) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      reviewed.preview.selection = (await request.json()) as typeof reviewed.preview.selection;
+      return Response.json(reviewed);
+    }),
+  );
+  render(
+    <ArchiveRetention
+      page={page}
+      defaultRevision={1}
+      session={props().session}
+      onChanged={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: action }));
+  return screen.findByRole("region", { name: "Retention change review" });
+}
+
+test.each([
+  [["read", "audit"], false],
+  [["read", "audit", "configure"], true],
+] as const)("a retention panel for roles %j explains unavailable previews", (roles, allowed) => {
+  render(
+    <ArchiveRetention
+      page={jobs()}
+      defaultRevision={1}
+      session={controlPlaneSessionFixture({ roles })}
+      onChanged={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  for (const name of ["Preview current policy", "Preview detail deletion"])
+    expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(!allowed);
+  expect(screen.queryAllByText("Configuration access required.")).toHaveLength(allowed ? 0 : 1);
+});
+
+test("a deletion review reports retained content and its immediate removal", async () => {
+  const review = await reviewRetention("Preview detail deletion");
+  const panel = screen.getByRole("region", { name: "Optional detail retention" });
+  expect(within(panel).getByText("Detail content").nextElementSibling).toHaveTextContent(
+    /^retained$/,
+  );
+  expect(panel).not.toHaveTextContent("unavailable format");
+  expect(review).toHaveTextContent("1 detail payload will be deleted; 128 bytes released.");
+  expect(within(review).getByRole("listitem")).toHaveTextContent(
+    "Run #101 / 1: retained to deleted; step details will be deleted now.",
+  );
+  expect(review.querySelectorAll("time")).toHaveLength(0);
+});
+
+test.each([
+  ["2026-10-12T09:59:59.999999Z", "deleted by a retention change", "Planned expiry", "deleted"],
+  ["2026-10-12T10:00:00Z", "expired", "Expiry", "expired"],
+] as const)(
+  "details removed by %s are reported as %s before and in a review",
+  async (observedAt, content, expiry, reviewedState) => {
+    const page = { ...jobs(5, true), observedAt };
+    const reviewed = preview();
+    const removed = detail(5, true).detail;
+    reviewed.preview.effects = [
+      {
+        key: { workflowRunId: 101, runAttempt: 1 },
+        before: removed,
+        after: removed,
+        payloadBytes: 0,
+        deletePayload: false,
+      },
+    ];
+    reviewed.preview.deletedDetails = 0;
+    reviewed.preview.releasedBytes = 0;
+    const review = await reviewRetention("Preview current policy", reviewed, page);
+    const panel = screen.getByRole("region", { name: "Optional detail retention" });
+    expect(
+      Array.from(panel.querySelectorAll("dt"), (term) => [
+        term.textContent,
+        term.nextElementSibling?.textContent,
+      ]),
+    ).toEqual([
+      ["Detail content", content],
+      ["First detail import", "12 Sep 2026, 10:00:00 UTC"],
+      [expiry, "12 Oct 2026, 10:00:00 UTC"],
+    ]);
+    expect(within(review).getByRole("listitem")).toHaveTextContent(
+      `Run #101 / 1: ${reviewedState} to ${reviewedState}; ${expiry.toLowerCase()} 12 Oct 2026, 10:00:00 UTC.`,
+    );
+  },
+);
+
+test("a policy review that keeps the content shows its new expiry, not a deletion", async () => {
+  const reviewed = preview();
+  const before = detail().detail;
+  reviewed.preview.effects = [
+    {
+      key: { workflowRunId: 101, runAttempt: 1 },
+      before,
+      after: {
+        ...before,
+        expiresAt: "2026-11-11T10:00:00Z",
+        appliedPolicy: { mode: "days", days: 60, anchor: "first_successful_detail_import" },
+      },
+      payloadBytes: 2048,
+      deletePayload: false,
+    },
+  ];
+  reviewed.preview.deletedDetails = 0;
+  reviewed.preview.releasedBytes = 0;
+  const review = await reviewRetention("Preview current policy", reviewed);
+  expect(review).toHaveTextContent("0 detail payloads will be deleted; 0 bytes released.");
+  expect(within(review).getByRole("listitem")).toHaveTextContent(
+    "Run #101 / 1: retained to retained; expiry 11 Nov 2026, 10:00:00 UTC.",
+  );
+});
+
+test("a deletion review without retained content announces no deletion", async () => {
+  const review = await reviewRetention("Preview detail deletion", retentionPreview());
+  expect(within(review).getByRole("listitem")).toHaveTextContent(
+    "Run #101 / 1: not imported to not imported; expiry none.",
+  );
+  expect(review).not.toHaveTextContent("will be deleted now");
 });
