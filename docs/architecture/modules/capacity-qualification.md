@@ -30,7 +30,9 @@ The package may depend only on:
 
 It cannot import HTTP, application coordination, provider adapters,
 persistence, runtime settings, runtime composition, or production-admission
-authority. The import-boundary gate enforces this relation.
+authority. Only the offline command in `cli.py` reads arguments and input files;
+the other modules stay free of them and cannot import it. The import-boundary
+gate enforces this relation.
 
 `production_admission` and `capacity_qualification` remain distinct:
 

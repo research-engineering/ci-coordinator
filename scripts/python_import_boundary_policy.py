@@ -63,6 +63,16 @@ def _root_package_marker_rule_applies(path: str) -> bool:
     return path.endswith("/ci_coordinator/__init__.py")
 
 
+def _capacity_qualification_rule_applies(path: str) -> bool:
+    return "/ci_coordinator/capacity_qualification/" in path and not path.endswith(
+        "/ci_coordinator/capacity_qualification/cli.py"
+    )
+
+
+def _capacity_qualification_command_rule_applies(path: str) -> bool:
+    return path.endswith("/ci_coordinator/capacity_qualification/cli.py")
+
+
 def _target_authority_evidence_replay_rule_applies(path: str) -> bool:
     return "/ci_coordinator/target_authority_evidence/" in path and not path.endswith(
         (
@@ -618,7 +628,7 @@ IMPORT_RULES = (
         rule_id="python.import-boundary.audit-replay",
     ),
     ImportRule(
-        applies=_path_contains("/ci_coordinator/capacity_qualification/"),
+        applies=_capacity_qualification_rule_applies,
         allowed_first_party_prefixes=(
             "ci_coordinator.audit_replay",
             "ci_coordinator.capacity_qualification",
@@ -629,6 +639,7 @@ IMPORT_RULES = (
             *_STANDARD_LAYER_FORBIDDEN,
             "ci_coordinator.api",
             "ci_coordinator.app",
+            "ci_coordinator.capacity_qualification.cli",
             "ci_coordinator.config_control",
             "ci_coordinator.execution_orchestration",
             "ci_coordinator.github_ingestion",
@@ -659,6 +670,28 @@ IMPORT_RULES = (
             "typing",
         ),
         rule_id="python.import-boundary.capacity-qualification",
+    ),
+    ImportRule(
+        applies=_capacity_qualification_command_rule_applies,
+        allowed_first_party_prefixes=(
+            "ci_coordinator.capacity_qualification",
+            "ci_coordinator.kernel",
+        ),
+        forbidden=(
+            *_STANDARD_LAYER_FORBIDDEN,
+            "os",
+            "socket",
+            "subprocess",
+        ),
+        allowed_external_prefixes=(
+            "__future__.annotations",
+            "argparse",
+            "collections.abc.Sequence",
+            "pathlib.Path",
+            "sys",
+            "typing.NoReturn",
+        ),
+        rule_id="python.import-boundary.capacity-qualification-command",
     ),
     ImportRule(
         applies=_path_contains("/ci_coordinator/config_control/"),

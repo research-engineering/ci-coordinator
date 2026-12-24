@@ -311,6 +311,31 @@ def test_capacity_qualification_rejects_runtime_provider_and_persistence_authori
         assert violating_rule_ids(path, admitted) == ()
 
 
+def test_only_the_capacity_command_reads_arguments_and_files() -> None:
+    package = "/repo/backend/src/ci_coordinator/capacity_qualification"
+    pure, command = f"{package}/admission.py", f"{package}/cli.py"
+
+    for module in ("argparse", "pathlib.Path", "sys", "ci_coordinator.capacity_qualification.cli"):
+        assert violating_rule_ids(pure, module) == (
+            "python.import-boundary.capacity-qualification",
+        )
+    for module in ("argparse", "pathlib.Path", "sys", "ci_coordinator.kernel.SystemClock"):
+        assert violating_rule_ids(command, module) == ()
+    for module in (
+        "ci_coordinator.persistence.connection",
+        "ci_coordinator.production_admission.codec",
+        "ci_coordinator.runtime.composition",
+        "http.client.HTTPSConnection",
+        "sqlalchemy",
+        "subprocess.run",
+        "sys.modules",
+        "urllib.request.urlopen",
+    ):
+        assert violating_rule_ids(command, module) == (
+            "python.import-boundary.capacity-qualification-command",
+        )
+
+
 def test_ci_economics_rejects_transport_persistence_and_runtime_authority() -> None:
     path = "/repo/backend/src/ci_coordinator/ci_economics/collection.py"
 
@@ -1653,6 +1678,7 @@ def test_rule_catalog_preserves_source_order() -> None:
         "python.import-boundary.identity-admission",
         "python.import-boundary.audit-replay",
         "python.import-boundary.capacity-qualification",
+        "python.import-boundary.capacity-qualification-command",
         "python.import-boundary.config-control",
         "python.import-boundary.config-epochs",
         "python.import-boundary.control-plane-identity",
