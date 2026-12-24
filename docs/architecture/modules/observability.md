@@ -140,8 +140,11 @@ models.
 - invalid OIDC by bounded reason;
 - configuration activation and compare-and-set conflict outcomes;
 - unsafe omission and replay mismatch counters;
-- runner-snapshot freshness and capacity decision mode, only for plans whose
+- runner-snapshot freshness and shard capacity decisions, only for plans whose
   production authority was prepared;
+- failed target proofs, including unavailable execution inputs, as conservative
+  capacity decisions with their reason, for authorized plans and for unauthorized
+  plans with omissions;
 - planning unavailability by a closed stage and reason algebra;
 - GitHub API unavailability by bounded surface;
 - webhook deliveries refused as unavailable, by busy admission, failed worker or
