@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from joserfc import jwt as jose_jwt
 from joserfc.errors import JoseError, SecurityWarning
 from joserfc.jwk import RSAKey
@@ -228,7 +229,7 @@ def _import_signing_key(private_key_pem: str) -> RSAKey | None:
     """Import the key once: full RSA validation is too slow to repeat for every token."""
     try:
         return RSAKey.import_key(private_key_pem)
-    except (JoseError, SecurityWarning, TypeError, ValueError):
+    except (JoseError, SecurityWarning, TypeError, UnsupportedAlgorithm, ValueError):
         return None
 
 

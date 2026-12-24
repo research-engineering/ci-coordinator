@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from datetime import timedelta
 
@@ -169,6 +170,55 @@ def test_factory_imports_its_private_key_once_for_all_app_and_installation_token
 
     asyncio.run(scenario())
     assert imports == 1
+
+
+@pytest.mark.parametrize("key_kind", ["malformed", "unsupported-curve"])
+def test_factory_with_an_unusable_private_key_reports_unavailable_without_io(
+    key_kind: str,
+) -> None:
+    private_key_pem = {
+        "malformed": "malformed-private-key",
+        "unsupported-curve": _unsupported_curve_private_key_pem(),
+    }[key_kind]
+
+    async def unexpected_request(_: httpx.Request) -> httpx.Response:
+        raise AssertionError("an unusable private key must not reach the provider")
+
+    async def scenario() -> None:
+        factory = GitHubAppTransportFactory(
+            app_id=APP_ID,
+            private_key_pem=private_key_pem,
+            clock=FixedClock(NOW),
+            transport=httpx.MockTransport(unexpected_request),
+        )
+        identity = GitHubRequest(
+            "app_identity.get_installation",
+            "GET",
+            "/app/installations/77",
+            GITHUB_API_VERSION,
+        )
+        try:
+            results = (
+                await factory.for_installation(77, repository_id=11).send(_request()),
+                await factory.for_app().send(identity),
+            )
+        finally:
+            await factory.aclose()
+        for result in results:
+            assert isinstance(result, GitHubTransportFailure)
+            assert result.kind == "unavailable"
+
+    asyncio.run(scenario())
+
+
+def _unsupported_curve_private_key_pem() -> str:
+    """Encode a well-formed PKCS#8 key on secp112r1, a curve that cryptography does not load."""
+    document = bytes.fromhex(
+        "302c020100301006072a8648ce3d020106052b8104000604153013020101040e" + "01" * 14
+    )
+    label = "PRIVATE KEY"
+    body = base64.b64encode(document).decode("ascii")
+    return f"-----BEGIN {label}-----\n{body}\n-----END {label}-----\n"
 
 
 def test_factory_rejects_identity_before_allocating_an_http_client(
