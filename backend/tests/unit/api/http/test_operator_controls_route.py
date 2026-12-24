@@ -152,6 +152,58 @@ def test_operator_route_maps_domain_invalid_expiry_without_invoking_the_use_case
     assert use_case.commands == []
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"operationId": "operation\0one"},
+        {"subjectId": "run\0one"},
+        {"expiresAt": "9999-12-31T23:59:59-05:00"},
+        {"expiresAt": "0001-01-01T00:00:00+14:00"},
+        {"operationId": "\x01" * 512, "subjectId": "\x01" * 512, "reason": "\x01" * 512},
+    ],
+    ids=["operation-nul", "subject-nul", "expiry-overflow", "expiry-underflow", "record-size"],
+)
+def test_operator_route_reports_unstorable_command_facts_as_invalid(
+    changes: dict[str, object],
+) -> None:
+    use_case = RecordingUseCase(OverrideUnavailable())
+
+    response = _client("operator", use_case).post(
+        "/api/v1/overrides/full-ci",
+        json={**_body(), **changes},
+    )
+
+    assert (response.status_code, response.json()) == (
+        400,
+        {"ok": False, "error": "invalid_override"},
+    )
+    assert use_case.commands == []
+
+
+def test_operator_route_keeps_storable_text_and_the_original_expiry_offset() -> None:
+    use_case = RecordingUseCase(OverrideUnavailable())
+    changes = {
+        "operationId": "\U0001f600" * 128,
+        "subjectId": "s" * 512,
+        "reason": "line one\0line two",
+        "expiresAt": "9999-12-31T23:59:59+05:00",
+    }
+
+    _client("operator", use_case).post(
+        "/api/v1/overrides/full-ci",
+        json={**_body(), **changes},
+    )
+
+    [command] = use_case.commands
+    assert (command.operation_id, command.subject_id, command.reason) == (
+        changes["operationId"],
+        changes["subjectId"],
+        changes["reason"],
+    )
+    assert command.expires_at is not None
+    assert command.expires_at.isoformat() == changes["expiresAt"]
+
+
 def test_operator_route_maps_conflict_and_unavailability_without_partial_success() -> None:
     conflict = _client("operator", RecordingUseCase(OverrideConflict())).post(
         "/api/v1/overrides/full-ci", json=_body()

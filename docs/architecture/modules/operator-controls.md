@@ -48,6 +48,11 @@ command cannot weaken the control. This is safer than expiry for a
 repository-wide incident because time passage is not evidence that the incident was
 resolved.
 
+Command shape admission also covers durability: the operation and subject
+identifiers contain no NUL, the expiry is representable in UTC while keeping
+its original offset, and the canonical command fits the bounded state record.
+A violation is `invalid_override`, never `unavailable`.
+
 An operation identity is unique only inside exact
 `(installation_id, repository_id)` scope. Independent repositories may reuse
 the same caller-generated identity without aliasing.
