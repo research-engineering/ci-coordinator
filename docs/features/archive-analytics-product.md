@@ -28,6 +28,15 @@ describe the workflow/time scope before job filtering; matching-attempt counts
 describe the observed selected jobs. An absent job in a partial attempt cannot
 prove that the requested job did not execute.
 
+Selected jobs are the jobs that executed in their attempt. The provider also
+lists jobs that did not: a skipped job never ran, and a partial rerun repeats the
+earlier jobs with their old times, so they complete before the new attempt
+creates them. Neither is a selected job, a duration or queue sample, a failure or
+a timing inconsistency. A job with an unknown creation or completion time stays
+selected, and an executed job with equal start and end is a valid zero-length
+sample. The accepted cost: a day on which one selected conditional job was only
+skipped has no samples, so it cannot support a forecast or prove recovery.
+
 Daily buckets contain archived runs, attempts, complete/partial/unavailable/
 conflict attempts, known missing jobs, unknown job-population attempts, selected
 jobs, failures (failure/timed_out/startup_failure), cancellations, valid duration

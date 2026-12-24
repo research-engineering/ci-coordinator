@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -19,12 +19,16 @@ from ci_coordinator.ci_economics.analytics_configuration import (
 from ci_coordinator.ci_economics.archive_analytics import summarize_archive
 from ci_coordinator.ci_economics.archive_analytics_models import (
     AnalyticsQuery,
+    AnalyticsReport,
     AnalyticsSnapshot,
     AnalyticsUnavailable,
     PurposeEntry,
     PurposeMapping,
 )
-from ci_coordinator.ci_economics.archive_statistics import ArchivedAttemptStatistics
+from ci_coordinator.ci_economics.archive_statistics import (
+    ArchivedAttemptStatistics,
+    ArchivedJobStatistics,
+)
 from ci_coordinator.ci_economics.history_commands import HistoryConfigured
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.persistence.analytics_purpose_store import (
@@ -94,6 +98,7 @@ def _record(
     workflow: int = 404,
     repository: int = 202,
     jobs: tuple[object, ...] | None = None,
+    created_at: datetime = ARCHIVE_TIME,
 ) -> ArchivedAttemptStatistics:
     source = archived_statistics()
     return ArchivedAttemptStatistics.model_validate(
@@ -107,6 +112,7 @@ def _record(
                     }
                 ),
                 "workflow_id": workflow,
+                "run_created_at": created_at,
                 **(
                     {}
                     if jobs is None
@@ -118,6 +124,53 @@ def _record(
             }
         )
     )
+
+
+def _job(
+    queued_at: datetime, seconds: int, *, job_id: int = 1, wait: int = 5, **changes: object
+) -> ArchivedJobStatistics:
+    started_at = queued_at + timedelta(seconds=wait)
+    return ArchivedJobStatistics.model_validate(
+        archived_job(job_id).model_copy(
+            update={
+                "created_at": queued_at,
+                "started_at": started_at,
+                "completed_at": started_at + timedelta(seconds=seconds),
+                **changes,
+            }
+        )
+    )
+
+
+def _skipped_job(created_at: datetime, *, job_id: int = 1, seconds: int = 0) -> object:
+    return _job(created_at, seconds, job_id=job_id, wait=0, conclusion="skipped")
+
+
+def _daily_runs(days: tuple[tuple[int | None, ...], ...]) -> tuple[ArchivedAttemptStatistics, ...]:
+    """One run per value: the seconds its only job took, or None when that job was skipped."""
+    return tuple(
+        _record(
+            1000 * day + index + 1,
+            created_at=at,
+            jobs=(_skipped_job(at) if seconds is None else _job(at, seconds),),
+        )
+        for day, runs in enumerate(days)
+        for index, seconds in enumerate(runs)
+        for at in (ARCHIVE_TIME + timedelta(days=day, hours=index),)
+    )
+
+
+async def _analyze(
+    engine: AsyncEngine, records: tuple[ArchivedAttemptStatistics, ...], days: int, **query: object
+) -> AnalyticsReport:
+    await _seed(engine, records)
+    snapshot = await TransactionalHistoryAnalyticsStore(
+        lambda: PostgresPurposeUnitOfWork(engine)
+    ).read_analytics(
+        _query(created_until=ARCHIVE_TIME + timedelta(days=days), horizon_days=1, **query)
+    )
+    assert isinstance(snapshot, AnalyticsSnapshot)
+    return summarize_archive(snapshot)
 
 
 def test_sql_aggregates_exact_scope_workflow_reruns_and_literal_job_names(
@@ -239,6 +292,102 @@ def test_native_null_reversed_and_partial_timestamps_preserve_independent_sample
             assert selected.inconsistent_timings == 1
             assert selected.runner_ms == selected.queue_ms == 120000
             assert summarize_archive(snapshot).forecast.reason == "incomplete_daily_coverage"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+_MIXED = (600, 600, 600, None, None, None)
+
+
+@pytest.mark.parametrize(
+    "days,status,states",
+    (
+        pytest.param((_MIXED,) * 7 + ((600,) * 6,) * 3, "clear", (), id="skipping-stops"),
+        pytest.param(((600,) * 6,) * 7 + (_MIXED,) * 3, "clear", (), id="skipping-starts"),
+        pytest.param(
+            ((600,) * 3,) * 7 + ((900,) * 3,) * 3 + ((None,) * 3,) * 3,
+            "unavailable",
+            ("observed_slowdown",),
+            id="skipped-days-do-not-prove-recovery",
+        ),
+        pytest.param(
+            ((600,) * 6,) * 7 + ((900, 900, 900, None, None, None),) * 3,
+            "observed_slowdown",
+            ("observed_slowdown",),
+            id="slowdown-beside-skipped-runs",
+        ),
+    ),
+)
+def test_skipped_jobs_supply_no_duration_or_queue_sample(
+    runtime_postgres_database_url: str,
+    days: tuple[tuple[int | None, ...], ...],
+    status: str,
+    states: tuple[str, ...],
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            report = await _analyze(engine, _daily_runs(days), len(days), job_name="Lint")
+            assert report.degradation.status == status
+            assert tuple(event.state for event in report.degradation.events) == states
+            assert report.degradation.baseline_mean_ms == 600000
+            for runs, bucket in zip(days, report.buckets, strict=True):
+                executed = [seconds for seconds in runs if seconds is not None]
+                assert bucket.attempts == len(runs)
+                assert bucket.matching_attempts == bucket.selected.jobs == len(executed)
+                assert bucket.selected.duration_samples == len(executed)
+                assert bucket.observed_runner_ms == (sum(executed) * 1000 if executed else None)
+                assert bucket.observed_queue_ms == (len(executed) * 5000 if executed else None)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "extra,reason,jobs,duration_samples,inconsistent",
+    (
+        pytest.param("skipped-reversed", None, 3, 3, 0, id="reversed-skipped-job"),
+        pytest.param("carried-over", None, 3, 3, 0, id="job-carried-over-by-a-rerun"),
+        pytest.param("zero-length", None, 4, 4, 0, id="executed-zero-length-job"),
+        pytest.param("reversed", "incomplete_daily_coverage", 4, 3, 1, id="executed-reversed-job"),
+        pytest.param("unfinished", "incomplete_daily_coverage", 4, 3, 0, id="unknown-completion"),
+        pytest.param("uncreated", None, 4, 4, 0, id="unknown-creation"),
+    ),
+)
+def test_only_jobs_executed_in_their_attempt_are_selected(
+    runtime_postgres_database_url: str,
+    extra: str,
+    reason: str | None,
+    jobs: int,
+    duration_samples: int,
+    inconsistent: int,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        at = ARCHIVE_TIME + timedelta(days=10)
+        second = {
+            "skipped-reversed": _skipped_job(at, job_id=2, seconds=-1),
+            "carried-over": _job(at - timedelta(hours=1), 60, job_id=2, created_at=at),
+            "zero-length": _job(at, 0, job_id=2),
+            "reversed": _job(at, -3, job_id=2),
+            "unfinished": _job(at, 60, job_id=2, completed_at=None),
+            "uncreated": _job(at, 60, job_id=2, created_at=None),
+        }[extra]
+        records = list(_daily_runs(((60, 60, 60),) * 22))
+        assert records[30].run_created_at == at
+        records[30] = _record(10001, created_at=at, jobs=(_job(at, 60), second))
+        try:
+            report = await _analyze(engine, tuple(records), 22)
+            selected = report.buckets[10].selected
+            assert selected.jobs == jobs
+            assert selected.duration_samples == duration_samples
+            assert selected.inconsistent_timings == inconsistent
+            assert report.forecast.status == ("available" if reason is None else "unavailable")
+            if reason is not None:
+                assert report.forecast.reason == reason
         finally:
             await engine.dispose()
 

@@ -171,10 +171,15 @@ def analytics_job_aggregates(
         .subquery("bounded_analytics_jobs")
     )
     created, started, completed = jobs.c.created_at, jobs.c.started_at, jobs.c.completed_at
+    # A skipped job never ran, and a partial rerun repeats earlier jobs with their old times,
+    # so they complete before the new attempt creates them. Unknown times stay selected.
+    executed = and_(
+        jobs.c.conclusion != "skipped",
+        or_(created.is_(None), completed.is_(None), created <= completed),
+    )
     inconsistent = or_(
         and_(created.is_not(None), started.is_not(None), created > started),
         and_(started.is_not(None), completed.is_not(None), started > completed),
-        and_(created.is_not(None), completed.is_not(None), created > completed),
     )
     consistent = not_(inconsistent)
     duration = and_(consistent, started.is_not(None), completed.is_not(None))
@@ -215,7 +220,7 @@ def analytics_job_aggregates(
             count(unknown, "unknown_purpose_jobs"),
         )
         .select_from(jobs)
-        .where(purpose_selected)
+        .where(purpose_selected, executed)
     )
     if query.job_name is not None:
         statement = statement.where(jobs.c.name == query.job_name)
