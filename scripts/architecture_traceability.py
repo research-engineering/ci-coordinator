@@ -401,7 +401,7 @@ def _requirement_source_paths(repo_root: Path) -> tuple[str, ...]:
             "--exclude-standard",
             "-z",
             "--",
-            ":(glob)docs/specs/*/requirements.v1.json",
+            ":(glob)docs/specs/**/requirements.v1.json",
         ),
         decode_errors="surrogateescape",
         max_buffer=_MAX_REQUIREMENT_INVENTORY_BYTES,

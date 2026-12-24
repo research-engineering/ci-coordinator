@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
 
@@ -13,6 +14,7 @@ from scripts.architecture_traceability import (
     REPO_ROOT,
     validate_architecture_traceability,
 )
+from scripts.bounded_git import run_git
 from scripts.proofkit_common import JsonObject, read_json_object
 from scripts.repository_source_admission import read_bounded_repository_text
 
@@ -126,6 +128,20 @@ def test_architecture_traceability_rejects_stale_source_inventory() -> None:
 
     with pytest.raises(ValueError, match="complete sorted inventory"):
         validate_architecture_traceability(profile=profile)
+
+
+def test_requirement_source_inventory_covers_every_specification_depth(tmp_path: Path) -> None:
+    shutil.copytree(REPO_ROOT / "docs", tmp_path / "docs")
+    run_git(tmp_path, ("init", "--quiet"))
+    assert validate_architecture_traceability(repo_root=tmp_path)["state"] == "passed"
+
+    for directory in ("ci-coordinator-probe", "ci-coordinator-core/probe"):
+        source = tmp_path / "docs/specs" / directory / "requirements.v1.json"
+        source.parent.mkdir()
+        source.write_text('{"requirements": []}\n', encoding="utf-8")
+        with pytest.raises(ValueError, match="complete sorted inventory"):
+            validate_architecture_traceability(repo_root=tmp_path)
+        source.unlink()
 
 
 def _append(monkeypatch: pytest.MonkeyPatch, path: Path, addition: str) -> None:

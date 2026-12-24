@@ -62,7 +62,7 @@ owns the exact Proofkit pin. Its active
 inputs are:
 
 ```text
-docs/specs/*/requirements.v1.json
+docs/specs/**/requirements.v1.json
 proofkit/requirement-bindings.json
 proofkit/routes/*.v2.json
 proofkit/repo-profile.json
