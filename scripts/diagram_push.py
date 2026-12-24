@@ -172,8 +172,10 @@ def push(root: Path, arguments: list[str], *, stop_requested: StopPredicate | No
         timeout_seconds=900,
         stop_requested=stop_requested,
         graceful_seconds=5,
+        # Git leaves its credential cache daemon in the process group of the push.
+        keep_residual_on_success=True,
     )
-    if result.failure_kind or not result.process_group_quiescent or result.returncode is None:
+    if result.failure_kind or result.returncode is None:
         raise ValueError(f"checked push did not complete: {result.failure_kind}")
     return result.returncode
 

@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 from scripts.dev_environment.compose import (
     _FILE_PRESENCE_COMMAND,
     CommandResult,
@@ -16,7 +17,32 @@ from scripts.dev_environment.compose import (
     ServiceStatus,
 )
 from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
+from scripts.dev_environment.lifecycle import (
+    InstanceMutationLease,
+    OperationBlocked,
+    instance_operation_lock,
+)
 from scripts.dev_environment.secrets import ensure_instance_state
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_PROTECTED_PATH = "/run/ci-coordinator-secrets/runtime-dsn"
+_PRIVILEGE_DROP = (
+    "setpriv",
+    "--reuid=65532",
+    "--regid=65532",
+    "--clear-groups",
+    "--bounding-set=-all",
+    "--no-new-privs",
+)
+_PRIVILEGED = {"Uid": "0", "Gid": "0", "CapEff": "00000000a80425fb", "NoNewPrivs": "0"}
+_UNPRIVILEGED = {"Uid": "65532", "Gid": "65532", "CapEff": "0000000000000000", "NoNewPrivs": "1"}
+
+
+def _declared_healthcheck(service: str) -> list[str]:
+    compose = YAML(typ="safe").load(_REPO_ROOT / "compose.yaml")
+    test = compose["services"][service]["healthcheck"]["test"]
+    assert isinstance(test, list)
+    return test
 
 
 class FakeRunner:
@@ -27,39 +53,40 @@ class FakeRunner:
         foreign: bool = False,
         allocated: bool = False,
         status_output: str | None = None,
-        interrupt_stream: bool = False,
         compose_version: str = "5.3.0",
         port_host: str = "127.0.0.1",
-        runtime_valid: bool = True,
+        runtime_status: Mapping[str, str] | None = None,
+        healthcheck_status: Mapping[str, str] | None = None,
+        container_user_status: Mapping[str, str] = _PRIVILEGED,
+        healthcheck: object = None,
         failing_operation: str | None = None,
     ) -> None:
         self.identity = identity
         self.foreign = foreign
         self.allocated = allocated
         self.status_output = status_output
-        self.interrupt_stream = interrupt_stream
         self.compose_version = compose_version
         self.port_host = port_host
-        self.runtime_valid = runtime_valid
+        self.runtime_status = {**_UNPRIVILEGED, **(runtime_status or {})}
+        self.healthcheck_status = {**_UNPRIVILEGED, **(healthcheck_status or {})}
+        self.container_user_status = container_user_status
+        self.healthcheck = _declared_healthcheck("backend") if healthcheck is None else healthcheck
         self.failing_operation = failing_operation
-        self.calls: list[tuple[tuple[str, ...], Path, bool, Mapping[str, str]]] = []
+        self.calls: list[tuple[tuple[str, ...], Path, Mapping[str, str]]] = []
 
     def __call__(
         self,
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
         timeout_seconds: float | None,
     ) -> CommandResult:
         del timeout_seconds
         args = tuple(argv)
-        self.calls.append((args, cwd, capture, env))
+        self.calls.append((args, cwd, env))
         if self.failing_operation is not None and self.failing_operation in args:
             return CommandResult(17)
-        if not capture and self.interrupt_stream:
-            raise KeyboardInterrupt
         if args == ("docker", "compose", "version", "--short"):
             return CommandResult(0, f"{self.compose_version}\n")
         if "--filter" in args and "--format" in args and args[0] == "docker":
@@ -79,31 +106,21 @@ class FakeRunner:
             ("ps", "--quiet", "frontend"),
         }:
             return CommandResult(0, "a" * 64 + "\n")
-        if args[:3] == ("docker", "exec", "a" * 64) and args[-1] == "/proc/1/status":
-            capability = "0000000000000000" if self.runtime_valid else "0000000000000001"
+        if args[-2:] == ("{{json .Config.Healthcheck.Test}}", "a" * 64):
+            return CommandResult(0, json.dumps(self.healthcheck) + "\n")
+        if args == ("docker", "exec", "a" * 64, "cat", "/proc/1/status"):
+            return CommandResult(0, _process_status(self.runtime_status))
+        if args[:3] == ("docker", "exec", "a" * 64) and args[-2:] == ("cat", "/proc/self/status"):
+            # Without a launcher the provider starts the probe as the container user.
+            dropped = args[3:-2] == _PRIVILEGE_DROP
             return CommandResult(
                 0,
-                "Uid:\t65532\t65532\t65532\t65532\n"
-                "Gid:\t65532\t65532\t65532\t65532\n"
-                f"CapEff:\t{capability}\n"
-                "NoNewPrivs:\t1\n",
+                _process_status(self.healthcheck_status if dropped else self.container_user_status),
             )
         if args[:3] == ("docker", "exec", "a" * 64) and "--format=%u:%g:%a:%F" in args:
             return CommandResult(0, "65532:65532:400:regular file\n")
         if args[:4] == ("docker", "inspect", "--format", "{{.State.StartedAt}}"):
             return CommandResult(0, "2026-07-18T12:34:56.123456789Z\n")
-        if args[-3:] == ("ps", "--format", "json"):
-            default = json.dumps(
-                [
-                    {
-                        "ExitCode": 0,
-                        "Health": "healthy",
-                        "Service": "backend",
-                        "State": "running",
-                    }
-                ]
-            )
-            return CommandResult(0, default if self.status_output is None else self.status_output)
         if args[-5:] == ("ps", "--all", "--no-trunc", "--format", "json"):
             default = json.dumps(
                 [
@@ -124,12 +141,18 @@ class FakeRunner:
                 ("stop", "backend"),
                 ("down", "--remove-orphans"),
                 ("down", "--volumes", "--remove-orphans"),
-                ("logs", "--follow", "--tail", "200"),
-                ("up", "--detach", "--build", "--wait", "--wait-timeout", "240"),
-                ("watch", "--no-up"),
+                ("build",),
+                ("up", "--detach", "--wait", "--wait-timeout", "240"),
             }:
                 return CommandResult(0)
         raise AssertionError(f"unexpected command: {args!r}")
+
+
+def _process_status(fields: Mapping[str, str]) -> str:
+    return "".join(
+        f"{key}:\t" + "\t".join([value] * (4 if key in {"Uid", "Gid"} else 1)) + "\n"
+        for key, value in fields.items()
+    )
 
 
 @pytest.fixture
@@ -167,16 +190,16 @@ def test_up_uses_exact_project_and_discovers_dynamic_ports(
         )
         for call in compose_calls
     )
-    assert any("--wait" in call and "--build" in call for call in compose_calls)
     operations = [call[call.index("--file") + 2 :] for call in compose_calls]
-    assert operations[:3] == [
+    assert operations[:4] == [
         ("config", "--quiet"),
+        ("build",),
         ("stop", "backend"),
-        ("up", "--detach", "--build", "--wait", "--wait-timeout", "240"),
+        ("up", "--detach", "--wait", "--wait-timeout", "240"),
     ]
 
 
-@pytest.mark.parametrize("failed_phase", ["config", "stop"])
+@pytest.mark.parametrize("failed_phase", ["config", "build", "stop"])
 def test_up_does_not_cross_a_failed_admission_or_runtime_stop(
     prepared: tuple[InstanceIdentity, dict[str, str]], failed_phase: str
 ) -> None:
@@ -188,7 +211,7 @@ def test_up_does_not_cross_a_failed_admission_or_runtime_stop(
         project.up()
 
     assert not any("up" in call[0] for call in runner.calls)
-    if failed_phase == "config":
+    if failed_phase != "stop":
         assert not any("stop" in call[0] for call in runner.calls)
     assert not any("down" in call[0] or "--volumes" in call[0] for call in runner.calls)
 
@@ -229,7 +252,7 @@ def test_compose_commands_reject_ambient_managed_environment(
 
     assert runner.calls
     assert all(
-        call[3]
+        call[2]
         == {
             "DOCKER_CONTEXT": "desktop-linux",
             "HOME": "/home/developer",
@@ -290,49 +313,43 @@ def test_cleanup_is_scoped_to_the_derived_project(
     assert cleanup[cleanup.index("--project-name") + 1] == identity.project_name
 
 
-def test_watch_streams_only_the_running_owned_project(
+def test_watch_invocation_is_bound_to_the_owned_project(
     prepared: tuple[InstanceIdentity, dict[str, str]],
-) -> None:
-    identity, environment = prepared
-    runner = FakeRunner(identity)
-    project = ComposeProject(identity, environment, runner=runner)
-
-    project.watch()
-
-    watch_call = runner.calls[-1]
-    assert watch_call[0][-2:] == ("watch", "--no-up")
-    assert watch_call[0][watch_call[0].index("--project-name") + 1] == identity.project_name
-    assert watch_call[2] is False
-
-
-@pytest.mark.parametrize("operation", ["logs", "watch"])
-def test_user_interrupt_is_a_clean_stream_stop(
-    prepared: tuple[InstanceIdentity, dict[str, str]], operation: str
 ) -> None:
     identity, environment = prepared
     project = ComposeProject(
         identity,
         environment,
-        runner=FakeRunner(identity, interrupt_stream=True),
+        runner=FakeRunner(identity),
+        provider_environment={"COMPOSE_PROJECT_NAME": "foreign", "PATH": "/usr/bin"},
     )
 
-    getattr(project, operation)()
+    invocation = project.watch_invocation()
+
+    assert invocation.argv[-2:] == ("watch", "--no-up")
+    assert invocation.argv[invocation.argv.index("--project-name") + 1] == identity.project_name
+    assert invocation.cwd == identity.repo_root
+    assert invocation.environment == {"PATH": "/usr/bin"}
 
 
+@pytest.mark.parametrize("operation", ["up", "down", "reset"])
 def test_foreign_resource_blocks_compose_before_mutation(
-    prepared: tuple[InstanceIdentity, dict[str, str]],
+    prepared: tuple[InstanceIdentity, dict[str, str]], operation: str
 ) -> None:
     identity, environment = prepared
     runner = FakeRunner(identity, foreign=True)
     project = ComposeProject(identity, environment, runner=runner)
 
     with pytest.raises(ComposeError, match="foreign container"):
-        project.up()
+        getattr(project, operation)()
 
-    assert not any("up" in call[0] or "stop" in call[0] for call in runner.calls)
+    assert not any({"up", "stop", "down"} & set(call[0]) for call in runner.calls)
 
 
-@pytest.mark.parametrize("operation", ["endpoints", "logs", "watch"])
+@pytest.mark.parametrize(
+    "operation",
+    ["endpoints", "rendered_config", "diagnostic_status", "log_invocations", "watch_invocation"],
+)
 def test_foreign_resource_blocks_observation_before_provider_access(
     prepared: tuple[InstanceIdentity, dict[str, str]], operation: str
 ) -> None:
@@ -361,15 +378,6 @@ def test_ci_allocation_guard_rejects_an_existing_owned_project(
         project.assert_unallocated()
 
 
-def test_status_json_is_structured(
-    prepared: tuple[InstanceIdentity, dict[str, str]],
-) -> None:
-    identity, environment = prepared
-    project = ComposeProject(identity, environment, runner=FakeRunner(identity))
-
-    assert project.status() == (ServiceStatus("backend", "running", "healthy", 0),)
-
-
 def test_diagnostic_status_includes_stopped_services(
     prepared: tuple[InstanceIdentity, dict[str, str]],
 ) -> None:
@@ -389,7 +397,6 @@ def test_diagnostic_identity_matches_quiet_identity_under_compose_truncation(
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
         timeout_seconds: float | None,
     ) -> CommandResult:
@@ -411,7 +418,7 @@ def test_diagnostic_identity_matches_quiet_identity_under_compose_truncation(
                     ]
                 ),
             )
-        return fallback(argv, cwd=cwd, capture=capture, env=env, timeout_seconds=timeout_seconds)
+        return fallback(argv, cwd=cwd, env=env, timeout_seconds=timeout_seconds)
 
     project = ComposeProject(identity, environment, runner=runner)
     (backend,) = project.diagnostic_status()
@@ -421,35 +428,83 @@ def test_diagnostic_identity_matches_quiet_identity_under_compose_truncation(
     assert backend.container_id == "a" * 64
 
 
-def test_runtime_boundary_admits_exact_pid_and_tmpfs_secret_identity(
+def test_runtime_boundary_admits_exact_pid_healthcheck_and_tmpfs_secret_identity(
     prepared: tuple[InstanceIdentity, dict[str, str]],
 ) -> None:
     identity, environment = prepared
-    project = ComposeProject(identity, environment, runner=FakeRunner(identity))
+    runner = FakeRunner(identity)
+    project = ComposeProject(identity, environment, runner=runner)
 
-    project.assert_runtime_boundary(
-        "backend",
-        expected_uid=65_532,
-        protected_path="/run/ci-coordinator-secrets/runtime-dsn",
-    )
+    project.assert_runtime_boundary("backend", expected_uid=65_532, protected_path=_PROTECTED_PATH)
+
+    assert [call[0][3:] for call in runner.calls if call[0][:2] == ("docker", "exec")] == [
+        ("cat", "/proc/1/status"),
+        (*_PRIVILEGE_DROP, "cat", "/proc/self/status"),
+        ("stat", "--format=%u:%g:%a:%F", _PROTECTED_PATH),
+    ]
 
 
-def test_runtime_boundary_rejects_residual_capability(
+def test_runtime_boundary_admits_a_healthcheck_started_as_the_unprivileged_container_user(
     prepared: tuple[InstanceIdentity, dict[str, str]],
+) -> None:
+    identity, environment = prepared
+    status = {**_UNPRIVILEGED, "Uid": "1000", "Gid": "1000"}
+    runner = FakeRunner(
+        identity,
+        runtime_status=status,
+        container_user_status=status,
+        healthcheck=_declared_healthcheck("frontend"),
+    )
+    project = ComposeProject(identity, environment, runner=runner)
+
+    project.assert_runtime_boundary("frontend", expected_uid=1_000, protected_path=None)
+
+    assert [call[0][3:] for call in runner.calls if call[0][:2] == ("docker", "exec")] == [
+        ("cat", "/proc/1/status"),
+        ("cat", "/proc/self/status"),
+    ]
+
+
+@pytest.mark.parametrize("subject", ["runtime", "healthcheck"])
+@pytest.mark.parametrize("field", ["Uid", "Gid", "CapEff", "NoNewPrivs"])
+def test_runtime_boundary_rejects_each_residual_privilege(
+    prepared: tuple[InstanceIdentity, dict[str, str]], subject: str, field: str
+) -> None:
+    identity, environment = prepared
+    residual = {field: _PRIVILEGED[field]}
+    runner = FakeRunner(
+        identity,
+        runtime_status=residual if subject == "runtime" else None,
+        healthcheck_status=residual if subject == "healthcheck" else None,
+    )
+    project = ComposeProject(identity, environment, runner=runner)
+
+    with pytest.raises(ComposeError, match=f"^backend {subject} privilege boundary is invalid$"):
+        project.assert_runtime_boundary(
+            "backend", expected_uid=65_532, protected_path=_PROTECTED_PATH
+        )
+
+
+@pytest.mark.parametrize(
+    ("healthcheck", "failure"),
+    [
+        (["CMD", "python", "-m", "ci_coordinator.runtime.healthcheck"], "privilege boundary"),
+        (["CMD", *_PRIVILEGE_DROP[:-1], "python"], "privilege boundary"),
+        (["CMD-SHELL", "setpriv --reuid=65532 python"], "healthcheck is invalid"),
+        (["NONE"], "healthcheck is invalid"),
+        ([], "healthcheck is invalid"),
+    ],
+)
+def test_runtime_boundary_rejects_a_healthcheck_outside_the_privilege_drop(
+    prepared: tuple[InstanceIdentity, dict[str, str]], healthcheck: list[str], failure: str
 ) -> None:
     identity, environment = prepared
     project = ComposeProject(
-        identity,
-        environment,
-        runner=FakeRunner(identity, runtime_valid=False),
+        identity, environment, runner=FakeRunner(identity, healthcheck=healthcheck)
     )
 
-    with pytest.raises(ComposeError, match="privilege boundary"):
-        project.assert_runtime_boundary(
-            "backend",
-            expected_uid=65_532,
-            protected_path="/run/ci-coordinator-secrets/runtime-dsn",
-        )
+    with pytest.raises(ComposeError, match=failure):
+        project.assert_runtime_boundary("backend", expected_uid=65_532, protected_path=None)
 
 
 def test_service_runtime_identity_uses_container_and_start_timestamp(
@@ -484,11 +539,10 @@ def test_invalid_runtime_identity_reports_only_bounded_observation_shape(
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
         timeout_seconds: float | None,
     ) -> CommandResult:
-        del cwd, capture, env, timeout_seconds
+        del cwd, env, timeout_seconds
         calls.append(tuple(argv))
         return CommandResult(0, output)
 
@@ -540,11 +594,10 @@ def test_file_observation_requires_success_and_an_exact_presence_marker(
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
         timeout_seconds: float | None,
     ) -> CommandResult:
-        del cwd, capture, env
+        del cwd, env
         assert timeout_seconds is not None and 0 < timeout_seconds <= 30
         args = tuple(argv)
         calls.append(args)
@@ -601,11 +654,10 @@ def test_absent_container_is_not_an_absent_file(
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
         timeout_seconds: float | None,
     ) -> CommandResult:
-        del cwd, capture, env, timeout_seconds
+        del cwd, env, timeout_seconds
         calls.append(tuple(argv))
         return CommandResult(0, "\n")
 
@@ -661,7 +713,7 @@ def test_status_accepts_array_and_ndjson_provider_shapes(
         runner=FakeRunner(identity, status_output=status_output),
     )
 
-    assert project.status() == (
+    assert project.diagnostic_status() == (
         ServiceStatus("backend", "running", "", 0),
         ServiceStatus("postgres", "running", "healthy", 0),
     )
@@ -703,7 +755,28 @@ def test_status_rejects_malformed_or_unbounded_provider_output(
     )
 
     with pytest.raises(ComposeError):
-        project.status()
+        project.diagnostic_status()
+
+
+def test_an_operation_lease_admits_provider_commands_only_while_it_is_held(
+    prepared: tuple[InstanceIdentity, dict[str, str]],
+) -> None:
+    identity, environment = prepared
+    runner = FakeRunner(identity)
+    with instance_operation_lock(identity) as lease:
+        project = ComposeProject(identity, environment, runner=runner, operation_lease=lease)
+        project.down()
+        with pytest.raises(ComposeError, match="lease identity mismatch"):
+            ComposeProject(
+                identity,
+                environment,
+                runner=runner,
+                operation_lease=InstanceMutationLease("0" * 64, lease.inherited_fds[0]),
+            )
+    admitted = len(runner.calls)
+    with pytest.raises(OperationBlocked):
+        project.down()
+    assert len(runner.calls) == admitted
 
 
 def test_command_double_rejects_unmodelled_commands(

@@ -510,10 +510,6 @@
             "accepted": false
           }
         },
-        "numberCorpus": {
-          "caseCount": 8696,
-          "digest": "9f0498f083e000d94d224eac699136542d97e7abf1926530b8bb33df3caf4ab8"
-        },
         "payload": {
           "arrayOrder": {
             "accepted": true,

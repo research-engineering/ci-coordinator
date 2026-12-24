@@ -62,7 +62,7 @@ owns the exact Proofkit pin. Its active
 inputs are:
 
 ```text
-docs/specs/*/requirements.v1.json
+docs/specs/**/requirements.v1.json
 proofkit/requirement-bindings.json
 proofkit/routes/*.v2.json
 proofkit/repo-profile.json
@@ -74,6 +74,17 @@ in-memory projection is submitted to Proofkit and is never tracked. Proofkit
 owns final structural admission and selective command routing. It MUST fail
 closed when a governed path is unbound, a binding references an absent path or
 command, a requirement has no witness, or a proof-like change cannot be routed.
+The plan check applies the first condition to every tracked path that the head
+repo profile governs, not only to the changed paths. Removing the last binding
+of an unchanged file is therefore rejected before a later range could delete
+that file as an unowned one.
+Repository requirement admission additionally rejects a blocking requirement
+whose head bindings contain no executable test. An executable test is a
+non-`contract` binding to a file that a native runner collects: `test_*.py`,
+`*_test.py`, `*.test.ts`, `*.test.tsx`, `*.spec.ts`, or `*_test.go`. A document,
+implementation file, fixture, or support module does not satisfy this rule under
+any witness kind. The rule applies only to the head: a historical base remains
+readable even when it predates the rule.
 It MUST NOT claim witness freshness, provider execution, credential authority,
 safe CI omission, merge admission, rollout approval, or production readiness.
 
@@ -100,6 +111,12 @@ floor is distinct from the risk-owned line and branch floors enforced by the
 coverage policy, and neither is a claim of semantic adequacy. Requirement
 falsifiers, mutation tests, and external admission remain independently
 necessary.
+
+Python children of backend tests are measured too. Children of `scripts/tests`
+are not: many of them are stopped on purpose, and a signal that arrives while a
+measured child writes its data file damages that file. Package code that only
+such a child would run therefore needs a backend test. A coverage data file that
+cannot be read fails the run instead of silently lowering the score.
 
 `backend/pyproject.toml`, `backend/requirements-dev.lock`, and `backend/uv.lock`
 own dependency truth. Installation proof MUST synchronize a clean environment
@@ -132,7 +149,8 @@ FreshBranchEvidence(B, H) :=
 
 Worktree checks prove the current filesystem only. A branch-head receipt proves
 the committed range only when every predicate above remains true before and
-after execution. Mutation evidence is bounded to the declared mutant manifest;
+after execution. `WorktreeClean` rejects an `assume-unchanged` or `skip-worktree`
+index entry, because Git status omits the changed bytes behind it. Mutation evidence is bounded to the declared mutant manifest;
 it does not imply mutation adequacy outside that set.
 
 ### Derived Proof Refresh
@@ -206,6 +224,16 @@ Detached mutation suites and branch-head validation run after the exact patch
 is committed. Provider checks add remote evidence; their absence leaves the
 repository in `local proof only` mode and MUST NOT be represented as provider
 or deployment readiness.
+
+The required gate observes job results, not the steps inside a job. Matrix
+admission therefore owns the exact proof commands of every required native job
+in `scripts/ci_matrix_risk_execution.py`. Each command MUST occur exactly once
+in its job, without a step condition or `continue-on-error`. A missing, replaced
+or suppressed command fails `scripts.ci_matrix check` and the derived proof
+refresh. Provisioning steps are not proof commands: losing one leaves a later
+command without its tool. The selective Proofkit routing step is event-scoped,
+and a separate test owns its exact condition. A native test classifies every
+command step as one of these, so a new proof step cannot stay unadmitted.
 
 Before any governed mutation witness executes, one bounded preflight MUST:
 

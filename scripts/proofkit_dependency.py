@@ -144,6 +144,7 @@ def build_report(repo_root: Path) -> tuple[dict[str, object], int]:
             str(console_script),
             ("--help",),
             cwd=repo_root,
+            env={"PATH": os.environ.get("PATH", os.defpath)},
             max_buffer=1024 * 1024,
             timeout_seconds=30,
         )

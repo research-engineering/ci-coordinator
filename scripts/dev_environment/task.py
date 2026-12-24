@@ -2,18 +2,25 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import asdict
 from pathlib import Path
 from typing import TextIO, cast
 
-from scripts.bounded_process import InteractiveResult, run_interactive, spawn
+from scripts.bounded_process import (
+    CommandFailureKind,
+    InteractiveResult,
+    run_interactive,
+    spawn,
+)
 from scripts.dev_environment.diagnostics import (
     Diagnostic,
     OutputFormat,
     Reason,
+    Remedy,
     write_diagnostic,
     write_json,
 )
@@ -29,7 +36,11 @@ from scripts.dev_environment.environment import (
     managed_task_process_scope,
     prepare_dependencies,
 )
-from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
+from scripts.dev_environment.identity import (
+    InstanceIdentity,
+    StateHomeError,
+    derive_instance_identity,
+)
 from scripts.dev_environment.lifecycle import (
     OperationBlocked,
     OperationBusy,
@@ -55,6 +66,7 @@ _INSTANCE_OPERATIONS = frozenset(
 _BROWSER_SCRIPTS = frozenset(
     {"dev:demo", "browser:prepare", "browser:ui", "browser:debug", "browser:record"}
 )
+_PLAYWRIGHT = ("--filter", "@ci-coordinator/operator-ui", "exec", "playwright")
 _QUALITY_TASKS = frozenset({"check", "check:portable"})
 _API_TASKS = frozenset({"test:api", "test:api:deep"})
 _KNOWN_TASKS = (
@@ -139,6 +151,12 @@ def run(
             ) as descriptor:
                 for scope in _scopes(task_name):
                     admit_dependencies(identity, scope)
+                if task_name == "browser:install":
+                    status = _install_browser_packages(
+                        identity, arguments, child_environment, descriptor
+                    )
+                    if status != 0:
+                        return status
                 command, child_arguments = _command(identity, task_name, arguments, output_format)
                 if selection is not None:
                     child_arguments = (
@@ -225,7 +243,12 @@ def run(
         reason = _reason(error)
         if cancellation is not None:
             _write_cancellation(stdout, cancellation, output_format, performed=False)
-        write_diagnostic(stderr, Diagnostic(reason, task_name, "preparation"), output_format)
+        remedy = error.remedy if isinstance(error, EnvironmentError) else None
+        if isinstance(error, StateHomeError):
+            remedy = Remedy.CHOOSE_STATE_HOME
+        write_diagnostic(
+            stderr, Diagnostic(reason, task_name, "preparation", remedy=remedy), output_format
+        )
         return 2
     except KeyboardInterrupt:
         return 130
@@ -263,16 +286,7 @@ def _command(
             *arguments,
         )
     if task_name == "browser:install":
-        return "pnpm", (
-            "--filter",
-            "@ci-coordinator/operator-ui",
-            "exec",
-            "playwright",
-            "install",
-            "--with-deps",
-            "chromium",
-            *arguments,
-        )
+        return "pnpm", (*_PLAYWRIGHT, "install", "chromium", *arguments)
     if task_name in _BROWSER_SCRIPTS:
         return "pnpm", ("--dir", "frontend", "run", task_name, *arguments)
     return python, (
@@ -283,6 +297,39 @@ def _command(
         output_format,
         *arguments,
     )
+
+
+def _install_browser_packages(
+    identity: InstanceIdentity,
+    arguments: Sequence[str],
+    environment: Mapping[str, str],
+    descriptor: int,
+) -> int:
+    """Install system packages in the caller's session, not a supervised one.
+
+    sudo reads its password from the controlling terminal, which a new session lacks.
+    """
+    selection = [value for value in arguments if value == "--dry-run" or value[:1] != "-"]
+    try:
+        process = subprocess.Popen(  # noqa: S603 - fixed provider argv
+            ["pnpm", *_PLAYWRIGHT, "install-deps", "chromium", *selection],  # noqa: S607
+            cwd=identity.repo_root,
+            env=dict(environment),
+            pass_fds=(descriptor,),
+        )
+    except OSError as error:
+        raise EnvironmentError(Reason.UNSUPPORTED_TOOL) from error
+    try:
+        returncode = process.wait()
+    except BaseException:
+        process.terminate()
+        try:
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        raise
+    return returncode if returncode >= 0 else 128 - returncode
 
 
 def _scopes(task_name: str) -> tuple[DependencyScope, ...]:
@@ -361,18 +408,23 @@ def _bare_doctor(
 
 
 def _completed_status(result: InteractiveResult) -> int:
-    if result.failure_kind == "timeout":
-        raise EnvironmentError(Reason.PROVIDER_TIMEOUT)
     if (
-        not result.process_group_quiescent
+        result.failure_kind == "timeout"
+        or not result.process_group_quiescent
         or result.returncode is None
         or result.failure_kind not in {None, "signal"}
         or (result.failure_kind == "signal" and result.returncode >= 0)
         or result.escalated
         or not result.started
     ):
-        raise EnvironmentError(Reason.PROVIDER_UNAVAILABLE)
+        raise EnvironmentError(_incomplete_command(result.failure_kind))
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
+
+
+def _incomplete_command(failure: CommandFailureKind | None) -> Reason:
+    if failure == "timeout":
+        return Reason.PROVIDER_TIMEOUT
+    return Reason.UNSUPPORTED_TOOL if failure == "spawn" else Reason.PROVIDER_COMMAND_FAILED
 
 
 def _after_cancellation(
@@ -417,14 +469,13 @@ def _after_cancellation(
         write_json(stdout, payload)
     else:
         _write_cancellation(stdout, cancellation, output_format, performed=None)
-    reason = Reason.PROVIDER_TIMEOUT if result.timed_out else Reason.PROVIDER_UNAVAILABLE
+    diagnostic = Diagnostic(_incomplete_command(result.failure_kind), task_name, "operation")
     if result.error is None:
-        try:
-            diagnostic = json.loads(result.stderr)
-            reason = Reason(diagnostic["diagnostic"]["reason"])
-        except (ValueError, KeyError, TypeError):
-            pass
-    write_diagnostic(stderr, Diagnostic(reason, task_name, "operation"), output_format)
+        with suppress(ValueError, KeyError, TypeError, AttributeError):
+            diagnostic = Diagnostic.from_projection(
+                json.loads(result.stderr)["diagnostic"], task_name, "operation"
+            )
+    write_diagnostic(stderr, diagnostic, output_format)
     return 2
 
 
@@ -488,6 +539,8 @@ def _reason(error: Exception) -> Reason:
         return Reason.OPERATION_BUSY
     if isinstance(error, OperationBlocked):
         return Reason.WATCH_BLOCKED
+    if isinstance(error, StateHomeError):
+        return Reason.INVALID_ARGUMENT
     return Reason.INVALID_STATE
 
 

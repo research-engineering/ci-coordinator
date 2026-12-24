@@ -1,17 +1,24 @@
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 from scripts import proofkit_plan_check, proofkit_selective_plan
+from scripts.proofkit_changed_paths import ChangedPathContext
 from scripts.proofkit_cli import resolve_proofkit_executable
 from scripts.proofkit_common import JsonObject, read_json_object
 from scripts.proofkit_plan_check import (
+    CRITICAL_REQUIREMENT_OWNERS,
     BindingExpectation,
+    assert_bindings_classified_by_current_profile,
+    assert_critical_requirement_owners,
     assert_every_binding_routes,
+    assert_governed_paths_are_bound,
+    assert_unbound_proof_paths_fail_closed,
     binding_expectations,
 )
-from scripts.proofkit_route_sources import load_route_authority
+from scripts.proofkit_route_sources import RouteAuthority, load_route_authority
 from scripts.proofkit_selective_contract import (
     RequiredCommandRoute,
     assert_admitted_plan,
@@ -414,6 +421,105 @@ def test_binding_expectations_include_source_owned_requirements(tmp_path: Path) 
             requirement_ids={"REQ-EXAMPLE-001"},
         ),
     }
+
+
+def test_plan_check_rejects_an_unchanged_governed_file_that_lost_its_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unbound = "backend/tests/unit/test_plan_issuance.py"
+
+    def without_binding(*, repo_root: Path, ref: str | None = None) -> RouteAuthority:
+        authority = load_route_authority(repo_root=repo_root, ref=ref)
+        if ref is not None:
+            return authority
+        projection = dict(authority.binding_projection)
+        projection["bindings"] = [
+            row for row in projection["bindings"] if row["witnessPath"] != unbound
+        ]
+        return RouteAuthority(projection, authority.source_count)
+
+    monkeypatch.setattr(proofkit_plan_check, "load_route_authority", without_binding)
+
+    with pytest.raises(ValueError, match=rf"have no requirement binding: {unbound}$"):
+        proofkit_plan_check.plan_check_report(("--changed-path", "README.md"), env={})
+
+
+def test_current_tree_binds_every_governed_file() -> None:
+    projection = load_route_authority(repo_root=REPO_ROOT).binding_projection
+
+    assert_governed_paths_are_bound(
+        {
+            *(row["specPath"] for row in projection["requirements"]),
+            *(row["witnessPath"] for row in projection["bindings"]),
+        }
+    )
+
+
+def test_governed_path_closure_covers_only_present_tracked_files(tmp_path: Path) -> None:
+    profile = tmp_path / "proofkit/repo-profile.json"
+    profile.parent.mkdir()
+    profile.write_text('{"proofs": {"proofLikePaths": ["scripts/**"]}}', encoding="utf-8")
+    (tmp_path / "scripts").mkdir()
+    for name in ("bound.py", "deleted.py", "unbound.py"):
+        (tmp_path / "scripts" / name).touch()
+    for arguments in (("init", "--quiet"), ("add", ".")):
+        subprocess.run(("git", "-C", str(tmp_path), *arguments), check=True)
+    (tmp_path / "scripts/deleted.py").unlink()
+
+    with pytest.raises(ValueError, match=r"have no requirement binding: scripts/unbound\.py$"):
+        assert_governed_paths_are_bound({"scripts/bound.py"}, repo_root=tmp_path)
+    assert_governed_paths_are_bound({"scripts/bound.py", "scripts/unbound.py"}, repo_root=tmp_path)
+
+
+def test_bound_witness_outside_the_current_profile_is_rejected(tmp_path: Path) -> None:
+    profile = tmp_path / "proofkit/repo-profile.json"
+    profile.parent.mkdir()
+    profile.write_text('{"proofs": {"proofLikePaths": ["scripts/**"]}}', encoding="utf-8")
+    governed: JsonObject = {"witnessPath": "scripts/owner.py"}
+
+    assert_bindings_classified_by_current_profile({"bindings": [governed]}, repo_root=tmp_path)
+    with pytest.raises(ValueError, match=r"does not classify bound witnesses: docs/owner\.md$"):
+        assert_bindings_classified_by_current_profile(
+            {"bindings": [governed, {"witnessPath": "docs/owner.md"}]}, repo_root=tmp_path
+        )
+
+
+@pytest.mark.parametrize("path", sorted(CRITICAL_REQUIREMENT_OWNERS))
+def test_route_that_loses_a_critical_requirement_is_rejected(path: str) -> None:
+    routes = {owned: set(owners) for owned, owners in CRITICAL_REQUIREMENT_OWNERS.items()}
+
+    def report() -> JsonObject:
+        return {
+            "touchedRequirementWitnesses": [
+                {"path": owned, "requirementIds": sorted(owners)}
+                for owned, owners in routes.items()
+            ]
+        }
+
+    assert_critical_requirement_owners(report())
+    lost = routes[path].pop()
+    with pytest.raises(ValueError, match=rf"{path} owners missing: {lost}$"):
+        assert_critical_requirement_owners(report())
+
+
+def test_unbound_probe_must_stay_unknown_to_the_planner(monkeypatch: pytest.MonkeyPatch) -> None:
+    bindings = load_route_authority(repo_root=REPO_ROOT).binding_projection
+    unbound = "scripts/unbound_routing_probe.py"
+
+    def probe(*paths: str) -> None:
+        monkeypatch.setattr(proofkit_plan_check, "UNBOUND_PROBE_PATHS", paths)
+        assert_unbound_proof_paths_fail_closed(
+            ChangedPathContext(base_ref="HEAD", head_ref="HEAD", paths=()),
+            bindings=bindings,
+            base_bindings=bindings,
+            repo_root=REPO_ROOT,
+            executable=resolve_proofkit_executable(),
+        )
+
+    probe(unbound)
+    for paths in (("README.md",), (unbound, "README.md")):
+        with pytest.raises(ValueError, match="did not fail closed for every unbound proof path"):
+            probe(*paths)
 
 
 def test_selective_plan_rejects_incomplete_success_shape() -> None:

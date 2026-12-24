@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -10,7 +9,8 @@ import time
 from pathlib import Path
 
 import pytest
-from scripts.bounded_process import _is_process_group_alive, _signal_process_group, spawn
+from scripts.bounded_process import _is_process_group_alive, _signal_process_group
+from scripts.proofkit_branch_head_quality import admit_gnu_timeout
 
 
 @pytest.mark.parametrize("ignore_interrupt", [False, True])
@@ -42,14 +42,7 @@ def test_native_progress_survives_an_independently_interrupted_test(
     }
     progress = tmp_path / "progress.json"
     streamed = tmp_path / "stream.jsonl"
-    provider = "/usr/bin/gnutimeout"
-    if not Path(provider).is_file():
-        provider = shutil.which("timeout") or ""
-    assert provider
-    version = spawn(provider, ("--version",), cwd=tmp_path, max_buffer=4096, timeout_seconds=5)
-    assert version.status == 0 and version.error is None and version.failure_kind is None
-    header = version.stdout.splitlines()[0] if version.stdout else ""
-    assert not version.stderr and header.startswith("timeout (GNU coreutils) ")
+    provider, header = admit_gnu_timeout(os.environ.get("PATH", os.defpath))
     print(json.dumps({"watchdogProvider": provider, "version": header}))
     command = [
         provider,

@@ -62,7 +62,8 @@ def command_fact(argv: tuple[str, ...], result: CommandResult, *, cwd: str) -> d
     identifiers = sorted(
         set(
             re.findall(
-                r"\b(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|GO-\d{4}-\d{4,})\b",
+                r"\b(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}"
+                r"|GO-\d{4}-\d{4,}|(?:PYSEC|MAL)-\d{4}-\d+)\b",
                 result.stdout + result.stderr,
             )
         )
@@ -281,21 +282,38 @@ def scan_packages(root: Path, scope: str, receipt: dict[str, object]) -> None:
     receipt["state"] = "passed" if passed else "failed"
 
 
+def latest_receipt_directory(receipts: Path, scope: str, run_id: str) -> Path:
+    """Rerunning failed jobs repeats only those scopes; the others keep their own attempt."""
+    artifact = re.compile(
+        rf"advisory-{re.escape(scope)}-{re.escape(run_id)}-(?P<attempt>[1-9][0-9]*)"
+    )
+    attempts = {
+        int(match["attempt"]): path
+        for path in receipts.iterdir()
+        if (match := artifact.fullmatch(path.name)) is not None
+    }
+    if not attempts:
+        raise ValueError("advisory-receipt-missing")
+    return attempts[max(attempts)]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Observe bounded native advisory checks.")
     parser.add_argument("scope", choices=(*SCOPES, "summarize"))
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--receipts", type=Path)
+    parser.add_argument("--run-id")
     options = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     if options.scope == "summarize":
         try:
-            if options.receipts is None:
-                raise ValueError("receipt-directory-required")
+            if options.receipts is None or not options.run_id:
+                raise ValueError("receipt-directory-and-run-required")
             for scope in SCOPES:
+                directory = latest_receipt_directory(options.receipts, scope, options.run_id)
                 _, value = _load_strict_json(
-                    options.receipts / f"{scope}.json", label=scope, maximum=MAX_RECEIPT_BYTES
+                    directory / f"{scope}.json", label=scope, maximum=MAX_RECEIPT_BYTES
                 )
                 admit_fresh_receipt(
                     value,
@@ -303,7 +321,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     scope=scope,
                     source_commit=options.source_commit,
                     observed_at=now(),
-                    evidence_directory=options.receipts,
+                    evidence_directory=directory,
                 )
             write_receipt(
                 options.output,
@@ -315,7 +333,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 },
             )
             return 0
-        except (OSError, ValueError):
+        except (OSError, RuntimeError, TypeError, ValueError):
             print("advisory coverage is failed, missing, invalid or stale", file=sys.stderr)
             return 1
     receipt = new_receipt(root, options.scope, options.source_commit)
@@ -331,7 +349,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if input_digests(root, options.scope) != receipt["inputs"]:
             receipt["state"] = "failed"
             receipt["reason"] = "advisory-inputs-changed"
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, TypeError, ValueError):
         receipt["state"] = "failed"
         receipt["reason"] = "native-or-subject-admission-failed"
     receipt["observedAt"] = now()

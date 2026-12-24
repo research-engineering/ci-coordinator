@@ -58,6 +58,7 @@
     ["001","ping-admission-mutants","ping-admission-mutants","falsification","fixtures/conformance/v1/python-http-admission-mutants.v1.json",["mutation.python-http-admission","proofkit.verify","selective.plan","text.policy"],["local-python"]],
     ["001","package-resource-inspection-runtime","package-resource-inspection-runtime","technical","scripts/package_resource_inspection.py",["proofkit.verify","python.lint","python.package-check","python.typecheck","text.policy"],["local-python"]],
     ["001","638","638","technical","scripts/python_package_witness.py",["proofkit.verify","python.lint","python.package-check","python.typecheck","text.policy"],["local-python"]],
+    ["002","policy-semantics-falsifier","policy-semantics-falsifier","falsification","backend/tests/unit/config_control/test_semantics.py",["proofkit.verify","python.lint","python.test","python.typecheck","selective.plan","text.policy"],["local-python"]],
     ["002","runtime-settings-admission-falsifier","runtime-settings-admission-falsifier","falsification","backend/tests/unit/runtime_settings/test_runtime_settings.py",["python.test"],["local-python"]],
     ["002","045","045","contract","docs/architecture/modules/config-control.md",["requirements.admission","text.policy"],["local-python"]],
     ["003","897","897","technical","backend/src/ci_coordinator/app/reconciliation_audit.py",["proofkit.verify","python.import-boundary","python.lint","python.test","python.typecheck","selective.plan","text.policy"],["local-python"]],

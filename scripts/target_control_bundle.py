@@ -146,10 +146,12 @@ def write_bundle(
         prefix=f".{bundle_path.name}.staged.",
     )
     temporary_path = Path(temporary_name)
+    mode = stat.S_IMODE(bundle_path.stat().st_mode) if bundle_path.is_file() else 0o644
     try:
         with os.fdopen(descriptor, "wb") as output:
             output.write(content)
             output.flush()
+            os.fchmod(output.fileno(), mode)
             os.fsync(output.fileno())
         os.replace(temporary_path, bundle_path)
         directory = os.open(bundle_path.parent, os.O_RDONLY | os.O_DIRECTORY)

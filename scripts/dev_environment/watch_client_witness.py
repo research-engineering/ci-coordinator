@@ -17,7 +17,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import asdict
@@ -99,12 +99,14 @@ class WatchClientWitnessError(RuntimeError):
         process: InteractiveResult | None = None,
         cancellation: CancelResult | None = None,
         retained_fixture: dict[str, str] | None = None,
+        observation: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.process = process
         self.cancellation = cancellation
         self.retained_fixture = retained_fixture
+        self.observation = {} if observation is None else dict(observation)
 
 
 def verify_isolated_watch_client(
@@ -172,7 +174,16 @@ def verify_debug_provider_abandonment(
     """
     from scripts.dev_environment.watch_batch_witness import verify_isolated_abandonment
 
-    return verify_isolated_abandonment(identity, project.watch_invocation(), debug_provider=True)
+    return verify_isolated_abandonment(identity, project.watch_invocation(), provider="debug")
+
+
+def verify_up_provider_abandonment(
+    identity: InstanceIdentity, project: IsolatedWatchClientProject
+) -> dict[str, object]:
+    """Qualify the ordinary startup provider in the same way, in its own fixture."""
+    from scripts.dev_environment.watch_batch_witness import verify_isolated_abandonment
+
+    return verify_isolated_abandonment(identity, project.watch_invocation(), provider="up")
 
 
 def verify_watch_client(identity: InstanceIdentity, project: WatchClientProject) -> None:

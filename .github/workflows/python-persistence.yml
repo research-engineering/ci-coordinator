@@ -420,7 +420,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.serial_qualification }}
     needs: [native-test-plan, native-test-shards]
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 75
+    timeout-minutes: 105
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

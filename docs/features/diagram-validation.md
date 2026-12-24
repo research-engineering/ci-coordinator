@@ -217,6 +217,9 @@ source-root identity before inspecting hooks; reject any conflicting redirection
 Use the admitted environment for both hook queries and push, preserving transport
 and credential configuration. This is narrower than sanitizing transport settings
 or introducing a new repository registry. Linked worktrees remain supported.
+Git's exit status 0 completes the push: a process that Git leaves running then,
+such as its credential cache daemon, stays alive. A failed, cancelled or timed
+out push still terminates its complete process group.
 Read all standard pre-push update records, skip deletions, deduplicate local commit
 objects, and check every relevant proposed update tip. This does not validate each
 intermediate historical commit in a pushed range. Reject malformed input.

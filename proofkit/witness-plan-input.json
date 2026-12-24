@@ -499,7 +499,9 @@
       "cwd": ".",
       "environment": {
         "allowlist": [
-          "PATH"
+          "PATH",
+          "PROOFKIT_BASE_REF",
+          "PROOFKIT_HEAD_REF"
         ],
         "classes": [
           "local-python"

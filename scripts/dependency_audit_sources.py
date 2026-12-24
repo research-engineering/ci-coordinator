@@ -15,6 +15,8 @@ PYTHON_PROJECTS = {
     "backend": ("ci-coordinator-backend", "editable"),
     "tooling/quality": ("ci-coordinator-quality-tools", "virtual"),
 }
+# The scalar constructors raise LookupError for a tagged value outside their domain.
+_YAML_READ_ERRORS = (YAMLError, RecursionError, LookupError)
 _NPM_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
 
 
@@ -72,7 +74,7 @@ def npm_lock_documents(content: str) -> list[dict[str, object]]:
                 if not isinstance(document.get(key), dict) or not document[key]:
                     raise ValueError("empty-npm-lock-document")
             documents.append(document)
-    except (YAMLError, RecursionError) as error:
+    except _YAML_READ_ERRORS as error:
         raise ValueError("invalid-npm-lock-stream") from error
     if not documents:
         raise ValueError("empty-npm-lock")
@@ -155,7 +157,11 @@ def npm_inventory(root: Path) -> frozenset[PackageIdentity]:
 def admit_audit_configuration(root: Path) -> None:
     yaml = YAML(typ="safe", pure=True)
     yaml.allow_duplicate_keys = False
-    workspace = as_object(yaml.load(audit_source(root, "pnpm-workspace.yaml")), "npm workspace")
+    try:
+        configuration = yaml.load(audit_source(root, "pnpm-workspace.yaml"))
+    except _YAML_READ_ERRORS as error:
+        raise ValueError("invalid npm workspace configuration") from error
+    workspace = as_object(configuration, "npm workspace")
     if any(
         key in workspace
         for key in ("audit", "auditConfig", "auditLevel", "ignoreRegistryErrors", "ignoreUnfixable")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import sys
 import tempfile
 from collections.abc import Sequence
@@ -262,10 +263,12 @@ def write_contract(path: Path = CONTRACT_PATH) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temporary_path = Path(temporary_name)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o644
     try:
         with os.fdopen(descriptor, "wb", closefd=True) as output:
             output.write(rendered_contract())
             output.flush()
+            os.fchmod(output.fileno(), mode)
             os.fsync(output.fileno())
         os.replace(temporary_path, path)
     finally:

@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import os
+import shutil
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
 
 import pytest
 from scripts import architecture_traceability
 from scripts.architecture_traceability import (
+    LAW_AUTHORITY_PATH,
+    PREMISE_AUTHORITY_PATH,
     PROFILE_PATH,
     REPO_ROOT,
     validate_architecture_traceability,
 )
+from scripts.bounded_git import run_git
 from scripts.proofkit_common import JsonObject, read_json_object
 from scripts.repository_source_admission import read_bounded_repository_text
 
@@ -124,6 +128,117 @@ def test_architecture_traceability_rejects_stale_source_inventory() -> None:
 
     with pytest.raises(ValueError, match="complete sorted inventory"):
         validate_architecture_traceability(profile=profile)
+
+
+def test_requirement_source_inventory_covers_every_specification_depth(tmp_path: Path) -> None:
+    shutil.copytree(REPO_ROOT / "docs", tmp_path / "docs")
+    run_git(tmp_path, ("init", "--quiet"))
+    assert validate_architecture_traceability(repo_root=tmp_path)["state"] == "passed"
+
+    for directory in ("ci-coordinator-probe", "ci-coordinator-core/probe"):
+        source = tmp_path / "docs/specs" / directory / "requirements.v1.json"
+        source.parent.mkdir()
+        source.write_text('{"requirements": []}\n', encoding="utf-8")
+        with pytest.raises(ValueError, match="complete sorted inventory"):
+            validate_architecture_traceability(repo_root=tmp_path)
+        source.unlink()
+
+
+def _edit(monkeypatch: pytest.MonkeyPatch, path: Path, old: str, new: str) -> None:
+    def edited(root: Path, relative: PurePosixPath, *, maximum_bytes: int) -> str:
+        text = read_bounded_repository_text(root, relative, maximum_bytes=maximum_bytes)
+        if relative != PurePosixPath(path):
+            return text
+        assert text.count(old) == 1
+        return text.replace(old, new)
+
+    monkeypatch.setattr(architecture_traceability, "read_bounded_repository_text", edited)
+
+
+_LAW = "| {id} | New law. | PA-4 | REQ-CI-CORE-001 | A falsifier. |"
+_PREMISE = "| {id} | New premise. | A trigger. |"
+_FIRST_ROW = {LAW_AUTHORITY_PATH: "| MS-1  |", PREMISE_AUTHORITY_PATH: "| CA-1 |"}
+_SECTION = {LAW_AUTHORITY_PATH: "## 3. ", PREMISE_AUTHORITY_PATH: "## 2. "}
+
+
+@pytest.mark.parametrize(
+    ("path", "row", "message"),
+    [
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13"), "lack requirement traces: MS-13"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13a"), "invalid id: MS-13a"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="**MS-13**"), r"invalid id: \*\*MS-13\*\*"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="**MS**-13"), r"invalid id: \*\*MS\*\*-13"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="ms-13"), "invalid id: ms-13"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS13"), "invalid id: MS13"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS-x13"), "invalid id: MS-x13"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS\u201313"), "invalid id: MS\u201313"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id=""), "invalid id: $"),
+        (LAW_AUTHORITY_PATH, "MS13", "invalid id: MS13"),
+        (LAW_AUTHORITY_PATH, "|---|---|---|---|---|", "invalid id: ---"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13").replace("New", "a \\| b"), "five cells"),
+        (
+            LAW_AUTHORITY_PATH,
+            _LAW.format(id="MS-13").replace("CORE-001", "CORE-001, REQ-CI-CORE-4"),
+            "MS-13 cites invalid ids: 'REQ-CI-CORE-4'",
+        ),
+        (
+            LAW_AUTHORITY_PATH,
+            _LAW.format(id="MS-13").replace("PA-4", "PA-4, PA-x"),
+            "MS-13 cites invalid ids: 'PA-x'",
+        ),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13").replace("PA-4", ""), "must cite premises"),
+        (PREMISE_AUTHORITY_PATH, _PREMISE.format(id="CA-5"), "context route: CA-5"),
+        (PREMISE_AUTHORITY_PATH, _PREMISE.format(id="CA-5 "), "context route: CA-5"),
+        (PREMISE_AUTHORITY_PATH, "|CA-5|New premise.|A trigger.|", "context route: CA-5"),
+        (PREMISE_AUTHORITY_PATH, _PREMISE.format(id="`CA-5`"), "invalid id: `CA-5`"),
+        (PREMISE_AUTHORITY_PATH, _PREMISE.format(id="CA5"), "invalid id: CA5"),
+        (PREMISE_AUTHORITY_PATH, _PREMISE.format(id="CA\u20135"), "invalid id: CA\u20135"),
+    ],
+)
+def test_added_authority_row_is_parsed_completely_or_rejected(
+    monkeypatch: pytest.MonkeyPatch, path: Path, row: str, message: str
+) -> None:
+    first = _FIRST_ROW[path]
+    _edit(monkeypatch, path, first, f"{row}\n{first}")
+    with pytest.raises(ValueError, match=message):
+        validate_architecture_traceability()
+
+
+@pytest.mark.parametrize(
+    ("path", "addition", "message"),
+    [
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13"), "outside an Id table: MS-13"),
+        (PREMISE_AUTHORITY_PATH, _PREMISE.format(id="CA-5"), "outside an Id table: CA-5"),
+        (
+            LAW_AUTHORITY_PATH,
+            f"| ID | Law | Premises | Floor | Falsifier |\n|:-|-|-|-|-:|\n{_LAW.format(id='MS13')}",
+            "invalid id: MS13",
+        ),
+    ],
+)
+def test_authority_row_cannot_leave_the_known_tables(
+    monkeypatch: pytest.MonkeyPatch, path: Path, addition: str, message: str
+) -> None:
+    section = _SECTION[path]
+    _edit(monkeypatch, path, section, f"{addition}\n\n{section}")
+    with pytest.raises(ValueError, match=message):
+        validate_architecture_traceability()
+
+
+def test_renamed_identity_column_does_not_hide_its_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    _edit(monkeypatch, LAW_AUTHORITY_PATH, "| Id    |", "| Law   |")
+    with pytest.raises(ValueError, match="outside an Id table: MS-1"):
+        validate_architecture_traceability()
+
+
+def test_authority_prose_and_unrelated_tables_do_not_define_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    section = _SECTION[LAW_AUTHORITY_PATH]
+    prose = "MS-13 is not adopted.\n\n| Term | Law |\n|------|-------|\n| Term | MS-13 |"
+    _edit(monkeypatch, LAW_AUTHORITY_PATH, section, f"{prose}\n\n{section}")
+    summary = validate_architecture_traceability()["summary"]
+    assert (summary["lawCount"], summary["premiseCount"]) == (12, 21)
 
 
 def test_architecture_traceability_rejects_unrouted_premise() -> None:

@@ -107,8 +107,9 @@ source synchronization and `dev:down` to stop while retaining data.
 > [!NOTE]
 > Local startup does not configure Keycloak administrator authentication or
 > real GitHub App access. The static UI is available, but protected operations
-> reject anonymous requests. Complete the connected setup in the
-> [local guide](docs/how-to/evaluate-locally.md) before using live repositories.
+> reject anonymous requests. The local stack does not accept those provider
+> settings; use [container deployment](docs/how-to/deploy-container.md) for live
+> repositories.
 
 ## How It Works
 

@@ -20,6 +20,13 @@ _ASCII_FRAGMENT_TEXT = re.compile(r"[\x20-\x7e]+")
 _PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
 
 
+class LinkPreservingMarkdown(MarkdownIt):
+    """Keep every link: the default parser turns a disabled scheme into plain text."""
+
+    def validateLink(self, url: str) -> bool:
+        return True
+
+
 def parse_document(
     relative_path: str,
     parser: MarkdownIt,

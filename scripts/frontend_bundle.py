@@ -33,7 +33,7 @@ _CONTENT_TYPES: Final[Mapping[str, str]] = {
 }
 _TEXT_SUFFIXES: Final = frozenset({".css", ".html", ".js", ".json", ".svg"})
 _FORBIDDEN_MARKERS: Final = (
-    "BEGIN PRIVATE KEY",
+    "PRIVATE KEY-----",
     "CI_COORDINATOR_GITHUB_PRIVATE_KEY",
     "CI_COORDINATOR_MIGRATION_DATABASE_DSN",
     "CI_COORDINATOR_BREAK_GLASS_BEARER_TOKEN",

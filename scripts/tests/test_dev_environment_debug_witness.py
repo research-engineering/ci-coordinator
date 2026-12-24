@@ -24,6 +24,7 @@ from scripts.dev_environment.debug_witness import (
     backend_attach_configuration,
     verify_backend_debugger,
 )
+from scripts.dev_environment.diagnostics import FailedCommand, Reason
 from scripts.dev_environment.lifecycle import InstanceMutationLease, OperationBlocked
 
 _ADAPTER_ENDPOINTS = (
@@ -459,11 +460,10 @@ class DebugRunner:
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
         timeout_seconds: float | None,
     ) -> CommandResult:
-        assert cwd == self.project.repo_root and capture
+        assert cwd == self.project.repo_root
         assert env["PATH"] == "/bin"
         assert timeout_seconds is not None and 0 < timeout_seconds <= 300
         args = tuple(argv)
@@ -579,6 +579,7 @@ def test_wait_ready_rejects_changed_or_stopped_backend_with_bounded_diagnostic(
     assert str(caught.value) == (
         "debugger backend changed or stopped while awaiting attach; " + detail
     )
+    assert caught.value.reason == Reason.SERVICE_UNAVAILABLE
     assert endpoint.state == "awaiting_debugger"
     assert runner.calls == before
     assert debugger.restore() == project.endpoints()
@@ -595,9 +596,41 @@ def test_wait_ready_rejects_restart_of_same_healthy_container(
         "service_runtime_identity",
         lambda _: ServiceRuntimeIdentity(project.container_id, "2026-09-08T00:00:01Z"),
     )
-    with pytest.raises(DebugError, match="runtime restarted"):
+    with pytest.raises(DebugError, match="runtime restarted") as caught:
         debugger.wait_ready()
+    assert caught.value.reason == Reason.SERVICE_UNAVAILABLE
     assert endpoint.state == "awaiting_debugger"
+    assert debugger.restore() == project.endpoints()
+
+
+@pytest.mark.parametrize(
+    "observation,phase",
+    [
+        (3, "privilege transition"),
+        (4, "listener observation"),
+        (5, "endpoint observation"),
+        (7, "restore observation"),
+    ],
+)
+def test_a_backend_restart_during_a_debug_transition_names_the_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, observation: int, phase: str
+) -> None:
+    debugger, project, _ = _debugger(tmp_path)
+    identity = project.service_runtime_identity
+    observations = [0]
+
+    def restarted(service: str) -> ServiceRuntimeIdentity:
+        observations[0] += 1
+        actual = identity(service)
+        if observations[0] < observation:
+            return actual
+        return ServiceRuntimeIdentity(actual.container_id, "2026-09-08T00:00:01Z")
+
+    monkeypatch.setattr(project, "service_runtime_identity", restarted)
+    with pytest.raises(DebugError, match=f"changed during {phase}") as caught:
+        debugger.start()
+        debugger.restore()
+    assert caught.value.reason == Reason.SERVICE_UNAVAILABLE
     assert debugger.restore() == project.endpoints()
 
 
@@ -630,6 +663,7 @@ def test_debug_start_still_rejects_each_nonready_core_service_before_mutation(
     with pytest.raises(DebugError, match="ordinary healthy stack") as caught:
         debugger.start()
     assert f"{service}={state}" in str(caught.value)
+    assert caught.value.reason == Reason.SERVICE_UNAVAILABLE
     assert debugger.restore() is None
     assert "mutation" not in project.events
     assert all("up" not in args for args in runner.calls)
@@ -702,8 +736,9 @@ def test_attach_timeout_remains_unready_and_can_be_restored(
         now[0] += seconds
 
     monkeypatch.setattr("scripts.dev_environment.debug.time.sleep", wait)
-    with pytest.raises(DebugError, match="deadline exceeded"):
+    with pytest.raises(DebugError, match="deadline exceeded") as caught:
         debugger.wait_ready(timeout_seconds=1)
+    assert caught.value.reason == Reason.SERVICE_UNAVAILABLE
     assert debugger.restore() == project.endpoints()
 
 
@@ -801,8 +836,11 @@ def test_debug_listener_wait_keeps_existing_deadline_and_restoration(
 
     monkeypatch.setattr("scripts.dev_environment.debug.time.sleep", wait)
     monkeypatch.setattr(project, "service_file", observe)
-    with pytest.raises(DebugError, match="privilege/listener transition did not complete"):
+    with pytest.raises(
+        DebugError, match="privilege/listener transition did not complete"
+    ) as caught:
         debugger.start()
+    assert caught.value.reason == Reason.SERVICE_UNAVAILABLE
     assert now[0] == 30
     assert not any("port" in command for command in runner.calls)
     assert debugger.restore() == project.endpoints()
@@ -869,7 +907,6 @@ def test_debug_failures_identify_the_actual_operation_without_provider_data(
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
         timeout_seconds: float | None,
     ) -> CommandResult:
@@ -880,7 +917,7 @@ def test_debug_failures_identify_the_actual_operation_without_provider_data(
             if timeout:
                 raise debug_adapter.DebugProviderFailure("process", None, "timeout")
             return CommandResult(17, "secret-provider-output")
-        return runner(argv, cwd=cwd, capture=capture, env=env, timeout_seconds=timeout_seconds)
+        return runner(argv, cwd=cwd, env=env, timeout_seconds=timeout_seconds)
 
     debugger._runner = failing
     clock = iter(range(0, 100_000_000, 1_000_000))
@@ -897,6 +934,11 @@ def test_debug_failures_identify_the_actual_operation_without_provider_data(
         f"failure={'timeout' if timeout else 'exit'}; elapsed_ms=1"
     )
     assert "secret" not in message and "/private" not in message
+    assert (caught.value.reason, caught.value.failed_command) == (
+        (Reason.PROVIDER_TIMEOUT, None)
+        if timeout
+        else (Reason.PROVIDER_COMMAND_FAILED, FailedCommand(f"Backend debugger {operation}", 17))
+    )
     debugger._runner = runner
     if operation != "config":
         assert debugger.restore() == project.endpoints()

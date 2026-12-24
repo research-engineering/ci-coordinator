@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import signal
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -271,3 +274,36 @@ def test_hook_admission_and_ref_selection_forward_cancellation(
         ("diff", "--name-only"),
     }
     assert all(call.kwargs["stop_requested"] is stop for call in git_calls.call_args_list)
+
+
+@pytest.mark.parametrize("hook_status", [0, 1])
+def test_only_a_completed_push_keeps_the_background_process_of_git(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hook_status: int
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    head = commit(repository, "README.md", "fixture\n")
+    remote, daemon = tmp_path / "remote.git", tmp_path / "daemon.pid"
+    run_git(repository, ["init", "--quiet", "--bare", str(remote)])
+    hook = repository / ".githooks/pre-push"
+    hook.parent.mkdir()
+    hook.write_text(
+        f"#!/bin/sh\nsleep 60 </dev/null >/dev/null 2>&1 &\n"
+        f'echo "$!" >"{daemon}"\nexit {hook_status}\n'
+    )
+    hook.chmod(0o700)
+
+    try:
+        if hook_status:
+            with pytest.raises(ValueError, match="residual-descendant"):
+                diagram_push.push(repository, [str(remote), "HEAD:refs/heads/topic"])
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(daemon.read_text()), 0)
+        else:
+            assert diagram_push.push(repository, [str(remote), "HEAD:refs/heads/topic"]) == 0
+            os.kill(int(daemon.read_text()), 0)
+            pushed = run_git(repository, ["ls-remote", str(remote), "refs/heads/topic"]).stdout
+            assert pushed == f"{head}\trefs/heads/topic\n"
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(int(daemon.read_text()), signal.SIGKILL)

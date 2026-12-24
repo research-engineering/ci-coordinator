@@ -9,7 +9,7 @@ import stat
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Final
 
@@ -28,16 +28,16 @@ class PrivateLockBusy(PrivateFileError):
 
 def ensure_private_directory(path: Path) -> None:
     try:
-        if path.exists() or path.is_symlink():
-            status = path.lstat()
-            if (
-                not stat.S_ISDIR(status.st_mode)
-                or stat.S_ISLNK(status.st_mode)
-                or status.st_uid != os.getuid()
-            ):
-                raise PrivateFileError("private state directory is unsafe")
-        else:
-            path.mkdir(parents=True, mode=_DIRECTORY_MODE)
+        # Another worktree may create the shared directory at the same moment.
+        with suppress(FileExistsError):
+            path.mkdir(parents=True, mode=_DIRECTORY_MODE, exist_ok=True)
+        status = path.lstat()
+        if (
+            not stat.S_ISDIR(status.st_mode)
+            or stat.S_ISLNK(status.st_mode)
+            or status.st_uid != os.getuid()
+        ):
+            raise PrivateFileError("private state directory is unsafe")
         os.chmod(path, _DIRECTORY_MODE)
     except PrivateFileError:
         raise

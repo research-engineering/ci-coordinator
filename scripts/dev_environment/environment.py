@@ -26,7 +26,7 @@ from scripts.bounded_process import (
     current_process_scope,
     spawn,
 )
-from scripts.dev_environment.diagnostics import Reason
+from scripts.dev_environment.diagnostics import Reason, Remedy
 from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
 from scripts.dev_environment.private_files import (
     atomic_write_private_text,
@@ -428,9 +428,10 @@ def managed_process_entrypoint(main: Callable[[], int], *, interrupt: bool = Fal
 
 
 class EnvironmentError(RuntimeError):
-    def __init__(self, reason: Reason) -> None:
+    def __init__(self, reason: Reason, remedy: Remedy | None = None) -> None:
         super().__init__(reason.value)
         self.reason = reason
+        self.remedy = remedy
 
 
 @dataclass(frozen=True, slots=True)
@@ -679,7 +680,27 @@ def dependency_lease(identity: InstanceIdentity, *, exclusive: bool = False) -> 
         os.close(descriptor)
 
 
+@contextmanager
+def _repaired_by(remedy: Remedy | None) -> Iterator[None]:
+    """Name the step that repairs missing or stale dependencies."""
+    try:
+        yield
+    except EnvironmentError as error:
+        if error.reason in {Reason.DEPENDENCIES_MISSING, Reason.ENVIRONMENT_STALE}:
+            error.remedy = remedy
+        raise
+
+
+def _scope_remedy(scope: DependencyScope) -> Remedy | None:
+    return Remedy.PREPARE_FRONTEND if scope == "frontend" else None
+
+
 def admit_dependencies(identity: InstanceIdentity, scope: DependencyScope) -> None:
+    with _repaired_by(_scope_remedy(scope)):
+        _admit_dependencies(identity, scope)
+
+
+def _admit_dependencies(identity: InstanceIdentity, scope: DependencyScope) -> None:
     destination = _destination(identity, scope)
     _admit_destination(identity, destination, required=True)
     expected = dependency_identity(identity, scope)
@@ -747,10 +768,10 @@ def prepare_dependencies(
                 inherited_fds=(descriptor,),
             )
             if result.error is not None or result.status != 0:
-                raise EnvironmentError(Reason.DEPENDENCIES_MISSING)
+                raise EnvironmentError(Reason.DEPENDENCIES_MISSING, _scope_remedy(scope))
             _admit_destination(identity, destination, required=True)
             if expected != dependency_identity(identity, scope):
-                raise EnvironmentError(Reason.ENVIRONMENT_STALE)
+                raise EnvironmentError(Reason.ENVIRONMENT_STALE, _scope_remedy(scope))
             if scope == "backend":
                 _admit_python(identity)
             else:
@@ -812,7 +833,8 @@ def _preparation_request(
     if observed is not None:
         _admit_owner(observed, expected)
     elif scope == "backend" and destination.exists() and any(destination.iterdir()):
-        _admit_python(identity)
+        with _repaired_by(Remedy.REPLACE_BACKEND_ENVIRONMENT):
+            _admit_python(identity)
         _admit_legacy_editable(identity)
     if scope == "frontend":
         for relative in ("frontend/node_modules", ".pnpm-store"):

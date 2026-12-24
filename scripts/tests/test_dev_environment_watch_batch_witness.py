@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import http.client
 import json
+import os
+import selectors
 import shutil
+import signal
+import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from scripts.bounded_git import BoundedGitResult
@@ -23,12 +31,19 @@ from scripts.dev_environment.lifecycle import (
     instance_operation_lock,
     operation_paths,
 )
+from scripts.dev_environment.private_files import ensure_private_directory
 from scripts.dev_environment.watch_batch_witness import (
     BuildStepBarrier,
     _assert_fenced,
+    _binary_digest,
+    _controller,
+    _held_output,
     _inject_step,
+    _live_provider_child,
+    _LiveProvider,
     _owned_gateway,
     _provider_epoch,
+    _provider_exit,
     _require_clean_stop,
     _require_provider_lease,
     verify_isolated_abandonment,
@@ -37,6 +52,7 @@ from scripts.dev_environment.watch_client_witness import WatchClientWitnessError
 from scripts.dev_environment.watch_session import CancelResult, inspect_watch, owned_watch_session
 from scripts.mutation import detached_worktree_lifecycle
 from scripts.mutation.detached_worktree_lifecycle import CleanupResult
+from scripts.tests.test_dev_environment_lifecycle import StandInDocker
 
 _DOCKERFILE = (
     b"FROM python AS application\nFROM application AS debug\nFROM application AS development\n"
@@ -285,13 +301,188 @@ def test_epoch_binds_binaries_version_and_source_root(
         }
 
 
+def test_startup_controller_leaves_its_lock_with_the_live_provider(
+    identity: InstanceIdentity, tmp_path: Path
+) -> None:
+    docker = StandInDocker(tmp_path / "tools", identity)
+    docker.plan(hold=["compose up"])
+    ensure_private_directory(identity.state_home)
+    project = compose.ComposeProject(
+        identity,
+        {"CI_COORDINATOR_DEV_ROOT_DIGEST": identity.root_digest},
+        provider_environment={"PATH": str(docker.directory)},
+    )
+    try:
+        with _controller(identity, project.watch_invocation(), mode="up") as (process, messages):
+            assert messages.read() == {"mutationRootDigest": identity.root_digest}
+            deadline = time.monotonic() + 20
+            while "began compose up" not in docker.events():
+                assert process.poll() is None and time.monotonic() < deadline
+                time.sleep(0.02)
+            process.kill()
+            process.wait(timeout=5)
+            _require_provider_lease(identity)
+            _assert_fenced(identity)
+    finally:
+        docker.release()
+    with instance_operation_lock(identity, timeout_seconds=10):
+        assert docker.events()[-1] == "ended compose up"
+
+
+_REPORTING_PROVIDER = """
+import signal, sys
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+sys.stdin.readline()
+print("progress of another image", flush=True)
+print("ended", file=sys.stderr, flush=True)
+"""
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_held_output_lets_a_reporting_provider_outlive_its_controller(
+    tmp_path: Path, held: bool
+) -> None:
+    # Named pipes stand in for the streams that Linux exposes below /proc/<pid>/fd.
+    for stream in ("1", "2"):
+        os.mkfifo(tmp_path / stream)
+    with ExitStack() as resources:
+        controller = [os.open(tmp_path / name, os.O_RDONLY | os.O_NONBLOCK) for name in ("1", "2")]
+        writers = [os.open(tmp_path / name, os.O_WRONLY) for name in ("1", "2")]
+        provider = subprocess.Popen(
+            [sys.executable, "-c", _REPORTING_PROVIDER],
+            stdin=subprocess.PIPE,
+            stdout=writers[0],
+            stderr=writers[1],
+        )
+        resources.callback(provider.wait, timeout=5)
+        resources.callback(provider.kill)
+        for descriptor in writers:
+            os.close(descriptor)
+        output = resources.enter_context(_held_output(tmp_path)) if held else ()
+        for descriptor in controller:
+            os.close(descriptor)
+
+        provider.communicate(b"\n", timeout=10)
+
+        assert provider.returncode == (0 if held else -signal.SIGPIPE)
+        if held:
+            assert [os.read(descriptor, 64) for descriptor in output] == [
+                b"progress of another image\n",
+                b"ended\n",
+            ]
+
+
+def test_held_output_rejects_a_stream_that_is_not_a_captured_pipe(tmp_path: Path) -> None:
+    for stream in ("1", "2"):
+        (tmp_path / stream).write_bytes(b"")
+    with (
+        pytest.raises(WatchClientWitnessError, match="output_unproved"),
+        _held_output(tmp_path),
+    ):
+        pytest.fail("an uncaptured stream was admitted as provider output")
+
+
+@pytest.mark.parametrize("lease", ["held", "released"])
+def test_an_ended_provider_is_reported_with_bounded_facts(
+    identity: InstanceIdentity, lease: str
+) -> None:
+    handle, alive = os.pipe()
+    output, reports = os.pipe()
+    with ExitStack() as resources:
+        resources.callback(os.close, handle)
+        resources.callback(os.close, output)
+        os.set_blocking(output, False)
+        provider = _LiveProvider(identity, handle, (output,), time.monotonic())
+        provider.require_alive("before-controller-death")
+        os.write(reports, b"private-provider-output")
+        os.close(reports)
+        os.close(alive)
+        if lease == "held":
+            resources.enter_context(instance_operation_lock(identity))
+
+        with pytest.raises(WatchClientWitnessError, match="lifetime_unobserved") as caught:
+            provider.require_alive("after-controller-death")
+
+    observation = caught.value.observation
+    assert int(observation.pop("providerElapsedMs")) >= 0
+    assert observation == {
+        "providerObservation": "after-controller-death",
+        "providerExit": "unavailable",
+        "providerOutputBytes": "23",
+        "mutationLease": lease,
+    }
+
+
+@pytest.mark.parametrize("wait_status,expected", [(signal.SIGPIPE, "-13"), (17 << 8, "17")])
+def test_provider_exit_is_read_from_its_process_descriptor(
+    monkeypatch: pytest.MonkeyPatch, wait_status: int, expected: str
+) -> None:
+    def ioctl(handle: int, request: int, info: bytearray) -> int:
+        # _IOWR(0xFF, 11, 64 bytes); the wait status is the last 32-bit field.
+        assert (handle, request, len(info)) == (7, 0xC040FF0B, 64)
+        assert int.from_bytes(info[:8], sys.byteorder) == 8
+        info[60:] = int(wait_status).to_bytes(4, sys.byteorder)
+        return 0
+
+    monkeypatch.setattr(fcntl, "ioctl", ioctl)
+    assert _provider_exit(7) == expected
+
+
+def _await(condition: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 20
+    while not condition():
+        assert time.monotonic() < deadline, "the expected provider state was not reached"
+        time.sleep(0.02)
+
+
+@pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="requires Linux process descriptors")
+def test_a_reporting_provider_is_observed_after_its_controller_dies(
+    identity: InstanceIdentity, tmp_path: Path
+) -> None:
+    docker = StandInDocker(tmp_path / "tools", identity)
+    docker.plan(hold=["compose build"], report=True)
+    ensure_private_directory(identity.state_home)
+    project = compose.ComposeProject(
+        identity,
+        {"CI_COORDINATOR_DEV_ROOT_DIGEST": identity.root_digest},
+        provider_environment={"PATH": str(docker.directory)},
+    )
+    # The stand-in is a script, so its process runs the interpreter.
+    interpreter = _binary_digest(Path(sys.executable))
+    epoch = {"dockerBinarySha256": interpreter, "composeBinarySha256": interpreter}
+    try:
+        with _controller(identity, project.watch_invocation(), mode="up") as (process, messages):
+            assert messages.read() == {"mutationRootDigest": identity.root_digest}
+            _await(lambda: "began compose build" in docker.events())
+            with _live_provider_child(identity, process, epoch) as provider:
+                process.kill()
+                process.wait(timeout=5)
+                provider.unread_output()
+                _await(lambda: provider.unread_output() > 0)
+                provider.require_alive("after-controller-death")
+                _require_provider_lease(identity)
+
+                docker.release()
+                with selectors.DefaultSelector() as selector:
+                    selector.register(provider.handle, selectors.EVENT_READ)
+                    assert selector.select(timeout=10)
+                with pytest.raises(WatchClientWitnessError, match="lifetime_unobserved") as caught:
+                    provider.require_alive("after-release")
+    finally:
+        docker.release()
+    assert docker.events()[-1] == "ended compose build"
+    assert caught.value.observation["mutationLease"] == "released"
+    # Older kernels keep no exit status, and a container init may not reap at once.
+    assert caught.value.observation["providerExit"] in {"0", "unavailable", "unreaped"}
+
+
 def _install_isolated_fixture(
     identity: InstanceIdentity,
     monkeypatch: pytest.MonkeyPatch,
     *,
     fail: str | None = None,
     nested: bool = False,
-    debug_provider: bool = False,
+    provider: Literal["watch", "debug", "up"] = "watch",
     aliased: bool = False,
 ) -> tuple[Path, list[str]]:
     root = identity.repo_root.parent if nested else identity.repo_root.parent.parent
@@ -307,8 +498,7 @@ def _install_isolated_fixture(
     class Lifecycle:
         def __init__(self, *, repo_root: Path, temp_prefix: str) -> None:
             assert repo_root == identity.repo_root
-            kind = "debug" if debug_provider else "watch"
-            assert temp_prefix == f"ci-coordinator-{kind}-abandoned-"
+            assert temp_prefix == f"ci-coordinator-{provider}-abandoned-"
             self.temp_root = exposed_root
             self.worktree = exposed_root / "worktree"
 
@@ -359,10 +549,11 @@ def _install_isolated_fixture(
             raise WatchClientWitnessError("native_failed")
         return {"nonce": session.nonce, "retained": True}
 
-    def debug_batch(child: InstanceIdentity, _project: object) -> dict[str, object]:
+    def finite_batch(child: InstanceIdentity, _project: object, kind: str) -> dict[str, object]:
+        assert kind == provider
         assert inspect_watch(child).phase == "absent"
         if fail == "native":
-            raise WatchClientWitnessError("native_failed")
+            raise WatchClientWitnessError("native_failed", observation={"providerExit": "-13"})
         return {"retained": True, "mutationDescriptorRetained": True}
 
     monkeypatch.setenv("CI", "true")
@@ -371,7 +562,7 @@ def _install_isolated_fixture(
     monkeypatch.setattr(compose, "ComposeProject", Project)
     monkeypatch.setattr(secrets, "ensure_instance_state", state)
     monkeypatch.setattr(watch_batch_witness, "verify_watch_batch", batch)
-    monkeypatch.setattr(watch_batch_witness, "verify_debug_provider_batch", debug_batch)
+    monkeypatch.setattr(watch_batch_witness, "verify_finite_provider_batch", finite_batch)
     # noinspection PyUnresolvedReferences
     monkeypatch.setattr(
         watch_session, "run_interactive", lambda *_args, **_kwargs: InteractiveResult(1, True)
@@ -439,23 +630,29 @@ def test_nested_retention_root_is_rejected_before_worktree_or_provider_allocatio
     assert not allocated.exists()
 
 
+@pytest.mark.parametrize("provider", ["debug", "up"])
 @pytest.mark.parametrize("failed_probe", [False, True])
-def test_debug_abandonment_never_resets_unobserved_provider_effects(
-    identity: InstanceIdentity, monkeypatch: pytest.MonkeyPatch, failed_probe: bool
+def test_finite_provider_abandonment_never_resets_unobserved_provider_effects(
+    identity: InstanceIdentity,
+    monkeypatch: pytest.MonkeyPatch,
+    failed_probe: bool,
+    provider: Literal["debug", "up"],
 ) -> None:
     allocated, events = _install_isolated_fixture(
-        identity, monkeypatch, debug_provider=True, fail="native" if failed_probe else None
+        identity, monkeypatch, provider=provider, fail="native" if failed_probe else None
     )
     invocation = ProviderInvocation(("docker",), identity.repo_root, {})
     retained: object
     if failed_probe:
         with pytest.raises(
-            WatchClientWitnessError, match="debug_abnormal_fixture_retained"
+            WatchClientWitnessError, match=f"{provider}_abnormal_fixture_retained"
         ) as caught:
-            verify_isolated_abandonment(identity, invocation, debug_provider=True)
+            verify_isolated_abandonment(identity, invocation, provider=provider)
         retained = caught.value.retained_fixture
+        assert retained is not None
+        assert (retained["probeReason"], retained["providerExit"]) == ("native_failed", "-13")
     else:
-        receipt = verify_isolated_abandonment(identity, invocation, debug_provider=True)
+        receipt = verify_isolated_abandonment(identity, invocation, provider=provider)
         retained = receipt["retainedFixture"]
     assert isinstance(retained, dict) and retained["tempRoot"] == str(allocated)
     assert events == ["add", "unallocated", "up"]

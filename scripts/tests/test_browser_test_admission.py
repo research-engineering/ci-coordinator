@@ -6,7 +6,10 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from scripts.browser_test_admission import admit_report
+from scripts import browser_test_execution as execution
+from scripts.bounded_process import CommandResult
+from scripts.browser_test_admission import BROWSER_ROOT, admit_report
+from scripts.ci_test_plan import Epoch
 
 _PROJECTS = ("desktop-chromium", "mobile-chromium", "narrow-chromium")
 
@@ -353,3 +356,99 @@ def test_nested_suite_cannot_reuse_an_allowed_skip_for_a_second_occurrence(tmp_p
             test_root=tmp_path,
             expected_files=("demoBoundary.spec.ts",),
         )
+
+
+_EPOCH = Epoch(
+    source_sha="a" * 40, run_id="1", attempt="1", python_version="3.13.15", lock_digest="b" * 64
+)
+_CHANGED_EPOCH = _EPOCH.model_copy(update={"source_sha": "e" * 40})
+_INPUTS = (("one.spec.ts",), "c" * 64)
+_CHANGED_INPUTS = (("one.spec.ts",), "d" * 64)
+_PASSED = CommandResult(0, "", "")
+
+
+def _run_browser_gate(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    *,
+    processes: tuple[CommandResult, CommandResult] = (_PASSED, _PASSED),
+    inputs: tuple[object, object, object] = (_INPUTS, _INPUTS, _INPUTS),
+    epochs: tuple[Epoch, Epoch, Epoch] = (_EPOCH, _EPOCH, _EPOCH),
+    reject: str | None = None,
+) -> tuple[int, bool]:
+    """Run the real driver; inputs and epochs are listed by the number of finished processes."""
+    test_root = root / BROWSER_ROOT
+    test_root.mkdir(parents=True)
+    finished: list[CommandResult] = []
+
+    def spawn(
+        _binary: str, arguments: tuple[str, ...], *, env: dict[str, str], **_kwargs: object
+    ) -> CommandResult:
+        listing = "--list" in arguments
+        value = report(test_root, execution=not listing)
+        if reject == ("listing" if listing else "execution"):
+            change(value, ("errors",), [{"message": "native failure"}])
+        save(Path(env["PLAYWRIGHT_JSON_OUTPUT_FILE"]), value)
+        finished.append(processes[len(finished)])
+        return finished[-1]
+
+    monkeypatch.setattr(execution, "ROOT", root)
+    monkeypatch.setattr(execution, "current_epoch", lambda _root: epochs[len(finished)])
+    monkeypatch.setattr(execution, "browser_inputs", lambda _root: inputs[len(finished)])
+    monkeypatch.setattr(execution, "spawn", spawn)
+    output = root / "evidence"
+    monkeypatch.setattr("sys.argv", ["browser", "--output", str(output)])
+    return execution.main(), (output / "receipt.json").exists()
+
+
+def test_browser_gate_succeeds_with_admitted_listing_and_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _run_browser_gate(monkeypatch, tmp_path) == (0, True)
+
+
+@pytest.mark.parametrize("position", [0, 1], ids=["listing", "execution"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        CommandResult(1, "", ""),
+        CommandResult(None, "", "", "timeout", "timeout"),
+        CommandResult(None, "", ""),
+        CommandResult(0, "", "", "output limit exceeded"),
+    ],
+    ids=["nonzero", "timeout", "no-exit-status", "process-error"],
+)
+def test_failed_playwright_process_fails_the_browser_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: CommandResult, position: int
+) -> None:
+    processes = (failure, _PASSED) if position == 0 else (_PASSED, failure)
+    assert _run_browser_gate(monkeypatch, tmp_path, processes=processes) == (1, False)
+
+
+@pytest.mark.parametrize("phase", ["listing", "execution"])
+def test_rejected_browser_report_fails_the_browser_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    assert _run_browser_gate(monkeypatch, tmp_path, reject=phase) == (1, False)
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [(_INPUTS, _CHANGED_INPUTS, _INPUTS), (_INPUTS, _INPUTS, _CHANGED_INPUTS)],
+    ids=["during-listing", "during-execution"],
+)
+def test_changed_browser_inputs_fail_the_browser_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inputs: tuple[object, object, object]
+) -> None:
+    assert _run_browser_gate(monkeypatch, tmp_path, inputs=inputs) == (1, False)
+
+
+@pytest.mark.parametrize(
+    "epochs",
+    [(_EPOCH, _CHANGED_EPOCH, _EPOCH), (_EPOCH, _EPOCH, _CHANGED_EPOCH)],
+    ids=["during-listing", "during-execution"],
+)
+def test_changed_source_epoch_fails_the_browser_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, epochs: tuple[Epoch, Epoch, Epoch]
+) -> None:
+    assert _run_browser_gate(monkeypatch, tmp_path, epochs=epochs) == (1, False)

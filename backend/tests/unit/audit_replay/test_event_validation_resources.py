@@ -5,6 +5,8 @@ from dataclasses import FrozenInstanceError, replace
 from typing import Any, Literal, cast
 
 import pytest
+from scripts.conformance.audit_resource_cases import audit_resource_domain_cases
+from scripts.conformance.audit_resource_contract import validate_audit_resource_oracles
 
 import ci_coordinator.audit_replay._event_identity as event_identity_module
 import ci_coordinator.audit_replay.persistence_bytes as persistence_bytes_module
@@ -32,6 +34,7 @@ from ci_coordinator.kernel import JsonResourceLimits
 from ._event_test_support import (
     MAX_SAFE_JSON_INTEGER,
     REPO_ROOT,
+    audit_replay_oracle,
     scalar_event_input,
 )
 
@@ -55,6 +58,17 @@ def test_audit_limits_project_the_normative_resource_profile() -> None:
         )
         == AUDIT_JSON_RESOURCE_LIMITS_V1
     )
+
+
+def test_every_resource_corpus_case_matches_both_requirement_owned_oracles() -> None:
+    observed = audit_resource_domain_cases(REPO_ROOT)
+    oracle = audit_replay_oracle()
+
+    validate_audit_resource_oracles(
+        {"cases": {"auditReplay": oracle}},
+        {"cases": {"auditReplay": {"resourceAdmissionV1": observed}}},
+    )
+    assert observed == oracle["resourceAdmissionV1"]
 
 
 class AuditEventInputSubclass(AuditEventInput):

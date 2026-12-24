@@ -64,6 +64,13 @@ boundaries, disconnects every network, and executes the portable proof through
 a new command. Cleanup therefore cannot create a false success when it damages
 a required observable: the subsequent provider postcondition fails.
 
+`SIGTERM` and a closed terminal end the witness through the same
+ownership-checked cleanup as an ordinary failure. Every provider command inherits
+the witness lock, so a command that outlives an abruptly killed witness still
+rejects a second run. The finite-command owner allows a stopped child one second
+before `SIGKILL`; when that ends the witness early, its container stays until the
+next run replaces it.
+
 The supported host contract is x86-64 or ARM64 Linux, Apple Silicon macOS, plus
 those Linux architectures under WSL2 with Docker integration. Native Windows
 is outside the contract because the bounded process and private-state locks
@@ -133,3 +140,10 @@ in an owned detached worktree and derives a separate instance from that root.
 It therefore neither reuses nor deletes an interactive stack, even when proof
 and development run concurrently from the same primary worktree. Witness
 cleanup removes both its Compose resources and detached source root.
+
+The finite-command owner allows one second between `SIGTERM` and `SIGKILL`, and
+removal of a running stack can take longer. Before it creates any provider
+resource, the witness therefore writes one `instance_recovery` record to standard
+error. The record names the Compose project, source root, state root and the exact
+removal commands. It stays in the captured output of a killed witness and is
+needed only then.

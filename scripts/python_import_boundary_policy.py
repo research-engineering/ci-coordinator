@@ -397,7 +397,7 @@ def imported_modules(path: Path, source_root: Path) -> tuple[str, ...]:
             "sys.modules",
         ),
         restricted_module_objects=_HTTP_RESTRICTED_MODULE_OBJECTS,
-        qualified_authority_prefixes=("ci_coordinator", *_CLOCK_READ_AUTHORITIES),
+        qualified_authority_prefixes=("ci_coordinator", "importlib", *_CLOCK_READ_AUTHORITIES),
     )
 
 
@@ -415,12 +415,14 @@ def _standard_layer_rule(
     allowed_first_party_prefixes: tuple[str, ...],
     rule_id: str,
     allowed_import_prefixes: tuple[str, ...] | None = None,
+    allowed_external_prefixes: tuple[str, ...] | None = None,
 ) -> ImportRule:
     return ImportRule(
         applies=_path_contains(path),
         forbidden=_STANDARD_LAYER_FORBIDDEN,
         allowed_first_party_prefixes=allowed_first_party_prefixes,
         allowed_import_prefixes=allowed_import_prefixes,
+        allowed_external_prefixes=allowed_external_prefixes,
         rule_id=rule_id,
     )
 
@@ -647,6 +649,15 @@ IMPORT_RULES = (
             "requests",
             "sqlalchemy",
         ),
+        allowed_external_prefixes=(
+            "__future__.annotations",
+            "collections",
+            "dataclasses",
+            "datetime",
+            "importlib.resources",
+            "re",
+            "typing",
+        ),
         rule_id="python.import-boundary.capacity-qualification",
     ),
     ImportRule(
@@ -757,6 +768,13 @@ IMPORT_RULES = (
             "subprocess",
             "time",
             "uuid",
+        ),
+        allowed_external_prefixes=(
+            "__future__.annotations",
+            "collections",
+            "dataclasses",
+            "re",
+            "typing",
         ),
         rule_id="python.import-boundary.target-authority-relation",
     ),
@@ -1103,6 +1121,7 @@ IMPORT_RULES = (
     ),
     ImportRule(
         applies=_path_contains("/ci_coordinator/api/"),
+        allowed_private_first_party_prefixes=("ci_coordinator.api",),
         forbidden=(
             *_DYNAMIC_LOADING_AUTHORITIES,
             *_HTTP_RESTRICTED_MODULE_AUTHORITIES,
@@ -1110,6 +1129,7 @@ IMPORT_RULES = (
             "ci_coordinator.integrations",
             "ci_coordinator.persistence",
             "ci_coordinator.planning_core",
+            "ci_coordinator.runtime",
             "ci_coordinator.verification_core",
             "sqlalchemy",
         ),
@@ -1270,6 +1290,23 @@ IMPORT_RULES = (
             "ci_coordinator.verification_core",
             "ci_coordinator.workflow_authority.evidence.WorkflowAuthorityEvidence",
             "ci_coordinator.workflow_authority.model.WorkflowAuthorityRepository",
+        ),
+        # The os-capability rule owns the platform modules and their one admitted file.
+        allowed_external_prefixes=(
+            "__future__.annotations",
+            "base64",
+            "collections",
+            "cryptography",
+            "dataclasses",
+            "datetime",
+            "hashlib",
+            "nt",
+            "os",
+            "pathlib.Path",
+            "posix",
+            "re",
+            "stat",
+            "typing",
         ),
         rule_id="python.import-boundary.production-admission",
     ),

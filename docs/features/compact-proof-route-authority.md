@@ -17,8 +17,7 @@ This changes the operative route representation only. Requirement meaning,
 claim level, command argv, environment ownership, selective-planning semantics,
 and merge authority do not move. The migration intentionally removes the stale
 binding-local copy of requirement `nonClaims`: projected prose comes from the
-canonical requirement source, and the report exposes the exact normalization
-count.
+canonical requirement source.
 
 ## 2. Problem
 
@@ -164,9 +163,12 @@ closure, native Proofkit admission, all repository static gates, and exact-head
 provider CI. New routes and required tuples are admitted during migration only
 when their witness paths are Git additions in the same comparison epoch.
 
-The temporary ability to read a v1 base remains only while stale branches can
-legitimately have a pre-cutover merge base. Remove it after the owner-declared
-transition window. Replace the repository adapter when a pinned Proofkit release
+The temporary ability to read a v1 base is removed: every commit of this
+repository stores the compact index, so no branch can have a pre-cutover merge
+base. A v1 document is rejected at every revision. After the cutover, requirement
+admission compares the required-tuple manifest with the selected base: a tuple
+may leave the manifest only together with its route. Replace the repository
+adapter when a pinned Proofkit release
 supports command-catalog references and yields an equal or smaller measured
 representation without weakening review locality.
 

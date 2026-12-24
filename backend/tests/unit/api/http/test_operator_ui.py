@@ -379,6 +379,48 @@ def test_manifest_fails_closed_for_unlisted_suffix_shaped_asset(tmp_path: Path) 
         create_app(_dependencies(), operator_ui_directory=tmp_path)
 
 
+def test_noncanonical_manifest_is_rejected_during_composition(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("<main></main>", encoding="utf-8")
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "app.js").write_text("export {}", encoding="utf-8")
+    _write_manifest(tmp_path)
+    create_app(_dependencies(), operator_ui_directory=tmp_path)
+    manifest = tmp_path / "asset-manifest.v1.json"
+    manifest.write_text(json.dumps(json.loads(manifest.read_text()), indent=2), encoding="ascii")
+
+    with pytest.raises(ValueError, match="manifest is not canonical"):
+        create_app(_dependencies(), operator_ui_directory=tmp_path)
+
+
+def test_bundle_member_added_after_the_inventory_is_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "index.html").write_text("<main></main>", encoding="utf-8")
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "app.js").write_text("export {}", encoding="utf-8")
+    _write_manifest(tmp_path)
+    original_read = operator_ui_bundle_module._read_regular_file
+
+    def add_member_while_reading(
+        root_fd: int,
+        relative_path: PurePosixPath,
+        maximum_bytes: int,
+        label: str,
+    ) -> bytes:
+        content = original_read(root_fd, relative_path, maximum_bytes, label)
+        if relative_path.name == "app.js":
+            (assets / "late.js").write_text("late", encoding="utf-8")
+        return content
+
+    monkeypatch.setattr(operator_ui_bundle_module, "_read_regular_file", add_member_while_reading)
+
+    with pytest.raises(ValueError, match="bundle changed while it was read"):
+        create_app(_dependencies(), operator_ui_directory=tmp_path)
+
+
 def test_bundle_inventory_is_bounded_before_complete_materialization(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

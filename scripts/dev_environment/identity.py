@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from collections.abc import Mapping
+import unicodedata
+from collections.abc import Iterable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -15,6 +17,12 @@ from scripts.bounded_process import spawn
 _PROJECT_PREFIX: Final = "ci-coordinator-"
 _PROJECT_PATTERN: Final = re.compile(r"ci-coordinator-[0-9a-f]{12}")
 _MAX_GIT_OUTPUT_BYTES: Final = 1_048_576
+# Controls, undecodable bytes, and line or paragraph separators.
+_UNSUPPORTED_CATEGORIES: Final = frozenset({"Cc", "Cs", "Zl", "Zp"})
+
+
+class StateHomeError(ValueError):
+    """The configured development state home cannot hold this instance."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,13 +105,30 @@ def _state_home(
             candidate = Path.home() / ".local" / "state" / "ci-coordinator"
     expanded = candidate.expanduser()
     if not expanded.is_absolute():
-        raise ValueError("development state home must be absolute")
+        raise StateHomeError("development state home must be absolute")
     canonical = expanded.resolve(strict=False)
     if any(
-        canonical == root or canonical.is_relative_to(root) for root in _worktree_roots(repo_root)
+        character == "$" or unicodedata.category(character) in _UNSUPPORTED_CATEGORIES
+        for character in str(canonical)
     ):
-        raise ValueError("development state home must be outside every registered worktree")
+        raise StateHomeError("development state home has a character that Compose cannot read")
+    roots = _worktree_roots(repo_root)
+    # A directory can have several spellings, for example another letter case on
+    # macOS, and a hidden root has only its registered path. Compare both.
+    if any(canonical.is_relative_to(root) for root in roots) or not _file_identities(
+        (canonical, *canonical.parents)
+    ).isdisjoint(_file_identities(roots)):
+        raise StateHomeError("development state home must be outside every registered worktree")
     return canonical
+
+
+def _file_identities(paths: Iterable[Path]) -> set[tuple[int, int]]:
+    identities: set[tuple[int, int]] = set()
+    for path in paths:
+        with suppress(OSError):
+            status = path.stat()
+            identities.add((status.st_dev, status.st_ino))
+    return identities
 
 
 def _worktree_roots(repo_root: Path) -> tuple[Path, ...]:

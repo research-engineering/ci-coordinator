@@ -21,7 +21,11 @@ from scripts.documentation_graph_filesystem import (
 from scripts.documentation_graph_filesystem import (
     discover_repository_paths as _discover_repository_paths,
 )
-from scripts.documentation_graph_markdown import admit_link, parse_document
+from scripts.documentation_graph_markdown import (
+    LinkPreservingMarkdown,
+    admit_link,
+    parse_document,
+)
 from scripts.documentation_graph_policy import (
     DEFAULT_PROFILE_PATH,
     enforce_limit_ceilings,
@@ -88,7 +92,7 @@ def admit_documentation_graph(
     if metadata_issues:
         raise DocumentationGraphError(metadata_issues)
 
-    parser = MarkdownIt("commonmark").enable(["table", "strikethrough"])
+    parser = LinkPreservingMarkdown("commonmark").enable(["table", "strikethrough"])
     parsed = _parse_documents(
         document_paths,
         source_payloads,

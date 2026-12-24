@@ -167,6 +167,7 @@ selection are the required predicates.
 
 ```text
 ExecutableClaim(c) => Requirement(c) and NativeWitness(c)
+TrackedGovernedPath(p, H) => Bound(p, H)
 ChangedGovernedPath(p) => RoutedCommand(p) or ExplicitNonClaim(p)
 ProviderReadiness => ProviderEvidence
 not ProviderEvidence => Status == local_proof_only
@@ -184,10 +185,23 @@ AuditableRetirement(p, B, H) iff
   and Disposition(p) = explicit obsolete
   and not Exists(p, H)
   and not Bound(p, H)
-  and every affected active requirement, or its explicit one-to-one replacement,
-      has a live witness at H
+  and every affected active requirement that remains at H has a live witness at H
+  and every affected requirement absent from H has an explicit one-to-one
+      replacement with a live witness at H
   and no base non-contract witness class degrades to contract-only at H
+  and every such requirement with an executable test at B
+      has a live executable test at H
 ```
+
+An executable test is the binding defined in the
+[Proofkit boundary](testing-and-proofkit.md#4-proofkit-boundary). An
+implementation file routed as `technical` or `falsification` proves only that
+the implementation exists, so it cannot replace the retired test.
+
+A requirement that remains at `H` always answers for itself: a replacement pair
+that names it has no effect. The plan report lists the pairs applied to the
+range, so a reviewer sees every requirement whose coverage was judged through
+another identity.
 
 An unrelated witness for the same requirement is insufficient without the
 explicit disposition: continued requirement coverage and retirement intent are

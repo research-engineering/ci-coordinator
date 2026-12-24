@@ -152,7 +152,8 @@ class DetachedWorktreeLifecycle:
             if self._cleanup_started:
                 raise RuntimeError("temporary root was not allocated before cleanup")
             self.assert_running()
-            self._temp_root = Path(tempfile.mkdtemp(prefix=self._temp_prefix))
+            # Git reports resolved worktree paths; the owned path must compare equal to them.
+            self._temp_root = Path(tempfile.mkdtemp(prefix=self._temp_prefix)).resolve()
         return self._temp_root
 
     @property

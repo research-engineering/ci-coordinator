@@ -242,17 +242,51 @@ def test_application_imports_only_public_capability_apis(module: str, admitted: 
         "from ..ci_economics._observation_values import digest",
     ],
 )
-def test_private_capability_import_syntax_reaches_the_application_gate(
-    tmp_path: Path, source: str
+@pytest.mark.parametrize(
+    ("layer", "rule_id"),
+    [
+        ("api", "python.import-boundary.api-http"),
+        ("app", "python.import-boundary.app-use-cases"),
+    ],
+)
+def test_private_capability_import_syntax_reaches_the_transport_and_application_gates(
+    tmp_path: Path, source: str, layer: str, rule_id: str
 ) -> None:
     root = tmp_path / "ci_coordinator"
-    path = root / "app" / "consumer.py"
+    path = root / layer / "consumer.py"
     path.parent.mkdir(parents=True)
     path.write_text(source, encoding="utf-8")
     assert any(
-        "python.import-boundary.app-use-cases" in violating_rule_ids(str(path), module)
-        for module in imported_modules(path, root)
+        rule_id in violating_rule_ids(str(path), module) for module in imported_modules(path, root)
     )
+
+
+@pytest.mark.parametrize(
+    ("context", "rule_id"),
+    [
+        ("capacity_qualification", "python.import-boundary.capacity-qualification"),
+        ("production_admission", "python.import-boundary.production-admission"),
+        ("target_authority_relation", "python.import-boundary.target-authority-relation"),
+    ],
+)
+@pytest.mark.parametrize(
+    "module",
+    [
+        "asyncio.open_connection",
+        "http.client.HTTPSConnection",
+        "socket.create_connection",
+        "ssl.SSLContext",
+        "subprocess.run",
+        "urllib.request.urlopen",
+    ],
+)
+def test_evidence_contexts_admit_no_transport_or_process_library(
+    context: str, rule_id: str, module: str
+) -> None:
+    path = f"/repo/backend/src/ci_coordinator/{context}/model.py"
+    assert rule_id in violating_rule_ids(path, module)
+    for admitted in ("dataclasses.dataclass", "re", "typing.Final"):
+        assert violating_rule_ids(path, admitted) == ()
 
 
 def test_capacity_qualification_rejects_runtime_provider_and_persistence_authority() -> None:
@@ -325,9 +359,15 @@ def test_http_rejects_provider_adapters_and_concrete_use_case_implementations() 
         module_object_authority("ci_coordinator.control_plane_identity.browser"),
         "ci_coordinator.integrations.github",
         "ci_coordinator.provider_inventory.ProviderInventoryService",
+        "ci_coordinator.runtime.composition",
+        "ci_coordinator.runtime.readiness.RuntimeReadiness",
+        "ci_coordinator.config_control._resources.ContractResource",
     ):
         assert "python.import-boundary.api-http" in violating_rule_ids(route_path, forbidden)
     for admitted in (
+        "ci_coordinator.api.http._private_helper",
+        "ci_coordinator.config_control.contracts.RepositoryScope",
+        "ci_coordinator.runtime_settings",
         "ci_coordinator.app.config_management.ConfigManagementUseCase",
         "ci_coordinator.app.repository_attestation.RepositoryAttestationUseCase",
         "ci_coordinator.control_plane_identity.BrowserIdentityUseCase",

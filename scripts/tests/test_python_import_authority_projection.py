@@ -325,6 +325,37 @@ def test_kernel_rejects_legacy_and_current_http_transport(tmp_path: Path, module
     )
 
 
+@pytest.mark.parametrize(
+    ("expression", "authority"),
+    (
+        ('importlib.import_module("json")', "importlib.import_module"),
+        ('getattr(importlib, "import_module")("json")', "importlib.import_module"),
+        ("importlib", "importlib"),
+    ),
+)
+def test_package_resource_import_does_not_grant_its_dynamic_loading_parent(
+    tmp_path: Path, expression: str, authority: str
+) -> None:
+    source = f"import importlib.resources\nvalue = {expression}\n"
+    _assert_exact_rejection(
+        _project(tmp_path, "config_control/probe.py", source),
+        authority,
+        "python.import-boundary.config-control",
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    (
+        'import importlib.resources\nvalue = importlib.resources.files("json")\n',
+        'from importlib.resources import files\nvalue = files("json")\n',
+    ),
+)
+def test_admitted_package_resource_access_remains_available(tmp_path: Path, source: str) -> None:
+    path, authorities = _project(tmp_path, "config_control/probe.py", source)
+    assert _rejected_by(path, authorities) == set()
+
+
 def test_http_denials_preserve_policy_parity_without_removing_legacy_guards() -> None:
     legacy_rules = tuple(rule for rule in IMPORT_RULES if "httpx" in rule.forbidden)
     assert legacy_rules

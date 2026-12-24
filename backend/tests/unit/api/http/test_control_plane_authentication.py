@@ -15,7 +15,10 @@ from ci_coordinator.api.http.control_plane_authentication import (
     ControlPlaneRequestAuthenticator,
     control_plane_admission,
 )
-from ci_coordinator.api.http.control_plane_security import mutation_request_is_admitted
+from ci_coordinator.api.http.control_plane_security import (
+    ControlPlaneMutationGuard,
+    mutation_request_is_admitted,
+)
 from ci_coordinator.api.http.dependencies import (
     AuthenticationDependencyUnavailable,
     InvalidCredential,
@@ -204,6 +207,36 @@ def test_mutation_integrity_is_credential_plane_specific() -> None:
         human=cast(BrowserIdentityUseCase, human),
         public_origin="https://ci.example.test",
     )
+
+
+@pytest.mark.parametrize(
+    ("origins", "admitted"),
+    [
+        ((b"https://ci.example.test",), True),
+        ((), False),
+        ((b"https://other.example.test",), False),
+        ((b"http://ci.example.test",), False),
+        ((b"https://ci.example.test:8443",), False),
+        ((b"https://ci.example.test/",), False),
+        ((b"null",), False),
+        ((b"https://ci.example.test", b"https://ci.example.test"), False),
+    ],
+    ids=("exact", "missing", "host", "scheme", "port", "path", "opaque", "duplicate"),
+)
+def test_browser_mutation_requires_the_one_exact_origin(
+    origins: tuple[bytes, ...], admitted: bool
+) -> None:
+    guard = ControlPlaneMutationGuard(
+        human=cast(BrowserIdentityUseCase, _HumanAuthenticator(_human())),
+        public_origin="https://ci.example.test",
+    )
+    request = _request(
+        (b"content-type", b"application/json"),
+        (b"x-csrf-token", b"csrf"),
+        *((b"origin", origin) for origin in origins),
+    )
+
+    assert guard.admits(request, _human()) is admitted
 
 
 def _authenticator(

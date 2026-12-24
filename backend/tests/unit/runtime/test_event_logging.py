@@ -134,7 +134,12 @@ def server_output(monkeypatch: pytest.MonkeyPatch) -> StringIO:
             "unclassified_server_event",
         ),
         (logging.INFO, "unknown future private-value", "unclassified_server_event"),
-        (logging.ERROR, "private-value" * 100_000, "unclassified_server_event"),
+        pytest.param(
+            logging.ERROR,
+            "private-value" * 100_000,
+            "unclassified_server_event",
+            id="oversized-message",
+        ),
     ],
 )
 def test_pinned_templates_and_message_only_records_are_safely_projected(

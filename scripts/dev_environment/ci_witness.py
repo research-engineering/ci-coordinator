@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -36,6 +37,7 @@ from scripts.dev_environment.watch_client_witness import (
     WatchClientWitnessError,
     verify_debug_provider_abandonment,
     verify_isolated_watch_client,
+    verify_up_provider_abandonment,
     verify_watch_abandonment,
 )
 from scripts.dev_environment.watch_session import inspect_watch
@@ -117,6 +119,7 @@ def isolated_source_checkout(repo_root: Path) -> Iterator[tuple[Path, Path]]:
             raise ComposeError("connected stack witness source checkout failed") from error
         state_home = lifecycle.temp_root / "state"
         identity = derive_instance_identity(lifecycle.worktree, state_home=state_home)
+        _announce_recovery(repo_root, identity)
         yield lifecycle.worktree, state_home
     except BaseException as error:
         primary_error = error
@@ -139,6 +142,28 @@ def isolated_source_checkout(repo_root: Path) -> Iterator[tuple[Path, Path]]:
                 raise RetainedInstanceError(identity, primary_error or error) from error
             except (OSError, RuntimeError) as error:
                 raise ComposeError("connected stack witness source cleanup failed") from error
+
+
+def _announce_recovery(repo_root: Path, identity: InstanceIdentity) -> None:
+    """Tell the operator how to remove an instance whose owner is killed before its cleanup."""
+    source = shlex.quote(str(identity.repo_root))
+    state = shlex.quote(str(identity.state_home))
+    _write(
+        {
+            "event": "instance_recovery",
+            "useOnlyIf": "this process was killed before its own cleanup finished",
+            "projectName": identity.project_name,
+            "sourceRoot": str(identity.repo_root),
+            "stateHome": str(identity.state_home),
+            "commands": [
+                f"docker compose --project-name {identity.project_name} "
+                "down --volumes --remove-orphans",
+                f"git -C {shlex.quote(str(repo_root.resolve()))} worktree remove --force {source}",
+                f"rm -rf {state} && rmdir {shlex.quote(str(identity.repo_root.parent))}",
+            ],
+        },
+        stream=sys.stderr,
+    )
 
 
 def execute_ci_witness(
@@ -256,6 +281,8 @@ def run(
             qualification["debugControllerDeath"] = verify_debug_provider_abandonment(
                 identity, project
             )
+            phase = "up-controller-death"
+            qualification["upControllerDeath"] = verify_up_provider_abandonment(identity, project)
             phase = "source-cleanup"
         _write(
             {

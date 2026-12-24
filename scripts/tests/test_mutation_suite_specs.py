@@ -10,6 +10,7 @@ from typing import Final, cast
 
 import pytest
 from ruamel.yaml import YAML
+from scripts.mutation import mutation_suite_specs
 from scripts.mutation.mutation_manifest import decode_mutation_manifest
 from scripts.mutation.mutation_suite_specs import (
     EXECUTION_ENVELOPE_AUTHORITY_RELATIVE_PATHS,
@@ -44,6 +45,28 @@ def test_module_cli_rejects_an_unknown_suite(
 ) -> None:
     assert main(["unknown"]) == 2
     assert "usage: python -m scripts.mutation.mutation_suite_specs" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("state,expected", [("passed", 0), ("failed", 1)])
+@pytest.mark.parametrize("suite", ["python-plan-identity", "audit-persistence-byte-limits"])
+def test_named_suite_cli_exit_status_follows_the_written_report(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    suite: SuiteName,
+    state: str,
+    expected: int,
+) -> None:
+    executed: list[object] = []
+
+    def run_suite(config: object, *, repo_root: Path) -> dict[str, object]:
+        executed.append(config)
+        assert repo_root == REPO_ROOT
+        return {"state": state, "summary": {}, "nonClaims": []}
+
+    monkeypatch.setattr(mutation_suite_specs, "run_mutation_suite", run_suite)
+    assert main([suite]) == expected
+    assert executed == [SUITES[suite].config]
+    assert json.loads(capsys.readouterr().out)["state"] == state
 
 
 def test_module_cli_preflights_every_current_suite(
@@ -714,7 +737,21 @@ def test_owner_class_coverage_must_be_unique_and_exhaustive() -> None:
         validate_inventory(InventoryPolicy.CONFIG_POLICY, mutated)
 
 
-def test_proofkit_mutants_own_explicit_provider_independent_path_context() -> None:
+def test_governed_mutants_do_not_edit_digest_closed_route_sources() -> None:
+    """Every edit of a route source fails its digest first and proves no other guard."""
+    edited = [
+        (name, mutant["id"])
+        for name, spec in SUITES.items()
+        for mutant in cast(
+            list[JsonObject],
+            _load_json_object(REPO_ROOT / spec.config.manifest_relative_path)["mutants"],
+        )
+        if str(mutant["file"]).startswith("proofkit/routes/")
+    ]
+    assert edited == []
+
+
+def test_proofkit_mutant_owns_explicit_provider_independent_path_context() -> None:
     spec = SUITES["audit-json-resource-limits"]
     manifest = _load_json_object(REPO_ROOT / spec.config.manifest_relative_path)
     mutants = manifest["mutants"]
@@ -726,22 +763,18 @@ def test_proofkit_mutants_own_explicit_provider_independent_path_context() -> No
         for mutant in [cast(JsonObject, value)]
     }
 
-    for mutant_id, changed_path in (
-        ("M15-proof-owner-completeness", "proofkit/repo-profile.json"),
-        ("M16-profile-compatibility-routing", "proofkit/routes/core.v2.json"),
-    ):
-        mutant = mutants_by_id[mutant_id]
-        assert mutant["command"] == [
-            "backend/.venv/bin/python",
-            "-m",
-            "scripts.proofkit_plan_check",
-            "--changed-path",
-            changed_path,
-        ]
-        assert mutant["environment"] == {
-            "PROOFKIT_BASE_REF": "",
-            "PROOFKIT_HEAD_REF": "",
-        }
+    mutant = mutants_by_id["M15-proof-owner-completeness"]
+    assert mutant["command"] == [
+        "backend/.venv/bin/python",
+        "-m",
+        "scripts.proofkit_plan_check",
+        "--changed-path",
+        "proofkit/repo-profile.json",
+    ]
+    assert mutant["environment"] == {
+        "PROOFKIT_BASE_REF": "",
+        "PROOFKIT_HEAD_REF": "",
+    }
 
 
 def test_invalid_inventory_member_requires_reason() -> None:

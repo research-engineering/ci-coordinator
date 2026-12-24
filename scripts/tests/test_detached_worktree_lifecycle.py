@@ -12,6 +12,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
+from contextvars import Context
 from pathlib import Path
 from typing import Final, cast
 
@@ -81,6 +82,29 @@ def test_unscoped_failed_remove_and_list_preserve_residual_registration(
         "residualRegistration": expected,
         "output": "remove failed",
     }
+
+
+def test_registration_left_behind_is_reported_through_a_symlinked_temporary_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository, storage, alias = (tmp_path / name for name in ("repo", "storage", "alias"))
+    repository.mkdir()
+    _initialize_repository(repository)
+    storage.mkdir()
+    alias.symlink_to(storage, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(alias))
+    owner = DetachedWorktreeLifecycle(repo_root=repository, temp_prefix="locked-")
+    owner.add_detached_worktree(owner.git(("rev-parse", "HEAD")).stdout.strip())
+    _run([GIT, "-C", str(repository), "worktree", "lock", str(owner.worktree)])
+
+    # Only a cleanup without a borrowed process scope may list registrations. A managed
+    # test run lends its own scope, so leave that scope for this one call.
+    result = Context().run(owner.cleanup)
+
+    assert (result.state, result.residual_registration) == ("failed", True)
+    listed = _run([GIT, "-C", str(repository), "worktree", "list", "--porcelain"]).stdout
+    assert f"worktree {owner.worktree}" in listed.splitlines()
+    assert tuple(storage.iterdir()) == ()
 
 
 @pytest.mark.parametrize("mode", ["positive", "expired", "nested", "residual"])
