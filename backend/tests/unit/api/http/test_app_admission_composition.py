@@ -1,0 +1,229 @@
+"""Overload and deadline bounds of the composed application, not of one middleware."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from unittest.mock import AsyncMock
+
+from control_plane_http_support import StaticMutationAdmission, StaticRoleAdmission
+from fastapi import FastAPI, Request
+from starlette.types import Message, Scope
+
+from ci_coordinator.api.http.app import (
+    CONFIG_MUTATION_REQUEST_CONCURRENCY_LIMIT,
+    READINESS_REQUEST_CONCURRENCY_LIMIT,
+    create_app,
+)
+from ci_coordinator.api.http.dependencies import (
+    ConfigManagementRouteDependencies,
+    HttpRouteDependencies,
+    InvalidCredential,
+    ObservabilityRouteDependencies,
+    OperatorControlsRouteDependencies,
+)
+from ci_coordinator.api.http.routers.config_management import (
+    CONFIG_EPOCHS_PATH,
+    CONFIG_VALIDATIONS_PATH,
+)
+from ci_coordinator.api.http.routers.observability import READINESS_PATH, VERSIONED_READINESS_PATH
+from ci_coordinator.api.http.routers.operator_controls import (
+    MAX_OPERATOR_OVERRIDE_BODY_BYTES,
+    OPERATOR_OVERRIDE_PATH,
+)
+from ci_coordinator.observability import ReadinessStatus, RuntimeMetrics
+
+type _Response = tuple[int, object]
+type _HttpRequest = tuple[str, str, bytes | None]
+
+_VALIDATION = (
+    "POST",
+    CONFIG_VALIDATIONS_PATH,
+    b'{"schemaVersion":"ci-config-epoch-validation/v1","sourceFormat":"json","source":"{}"}',
+)
+_REGISTRATION = (
+    "POST",
+    CONFIG_EPOCHS_PATH,
+    b'{"schemaVersion":"ci-config-epoch-registration/v1","sourceFormat":"json","source":"{}",'
+    b'"operationId":"register"}',
+)
+_OVERRIDE = (
+    "POST",
+    OPERATOR_OVERRIDE_PATH,
+    b'{"schemaVersion":"operator-override/v1","kind":"disable_omission","installationId":1,'
+    b'"repositoryId":2,"operationId":"override","reason":"reason"}',
+)
+
+
+class _HeldWork:
+    """One admitted unit of downstream work that ends only when the test releases it."""
+
+    def __init__(self) -> None:
+        self.entered: asyncio.Queue[None] = asyncio.Queue()
+        self.release = asyncio.Event()
+
+    async def authenticate(self, request: Request) -> InvalidCredential:
+        del request
+        await self._hold()
+        return InvalidCredential()
+
+    async def __call__(self) -> ReadinessStatus:
+        await self._hold()
+        return ReadinessStatus(True, ())
+
+    async def _hold(self) -> None:
+        self.entered.put_nowait(None)
+        await self.release.wait()
+
+
+def test_composed_application_bounds_concurrent_readiness_probes() -> None:
+    work = _HeldWork()
+    app = create_app(
+        HttpRouteDependencies(
+            observability=ObservabilityRouteDependencies(work, RuntimeMetrics()),
+        ),
+        request_timeout_seconds=30,
+        include_operator_ui=False,
+    )
+    probes = (("GET", READINESS_PATH, b""), ("GET", VERSIONED_READINESS_PATH, b""))
+
+    rejected, completed = asyncio.run(
+        _request_during_held_work(app, work, held=probes * 2, extra=probes[0])
+    )
+
+    assert len(probes) * 2 == READINESS_REQUEST_CONCURRENCY_LIMIT
+    assert rejected == (503, {"ok": False, "status": "not_ready"})
+    assert completed == [(200, {"ok": True, "status": "ready"})] * 4
+
+
+def test_composed_application_bounds_concurrent_config_mutations() -> None:
+    work = _HeldWork()
+    app = create_app(
+        HttpRouteDependencies(
+            config_management=ConfigManagementRouteDependencies(
+                authenticator=work,
+                role_admission=StaticRoleAdmission(),
+                mutation_admission=StaticMutationAdmission(),
+                admission=AsyncMock(),
+                queries=AsyncMock(),
+                use_case=AsyncMock(),
+            )
+        ),
+        request_timeout_seconds=30,
+        include_operator_ui=False,
+    )
+    mutations = (_VALIDATION, _REGISTRATION)
+
+    rejected, completed = asyncio.run(
+        _request_during_held_work(app, work, held=mutations, extra=_VALIDATION)
+    )
+
+    assert len(mutations) == CONFIG_MUTATION_REQUEST_CONCURRENCY_LIMIT
+    assert rejected == (503, {"ok": False, "error": "overloaded", "diagnostics": []})
+    assert [status for status, _ in completed] == [401, 401]
+
+
+def test_composed_application_applies_its_retained_body_budget() -> None:
+    work = _HeldWork()
+    app = _override_app(work, maximum_retained_body_bytes=MAX_OPERATOR_OVERRIDE_BODY_BYTES)
+    method, path, body = _OVERRIDE
+    largest = (method, path, body.ljust(MAX_OPERATOR_OVERRIDE_BODY_BYTES))
+
+    rejected, completed = asyncio.run(
+        _request_during_held_work(app, work, held=(largest,), extra=_OVERRIDE)
+    )
+
+    assert rejected == (503, {"ok": False, "error": "overloaded"})
+    assert completed == [(401, {"ok": False, "error": "unauthenticated"})]
+
+
+def test_composed_application_deadline_covers_body_reception() -> None:
+    work = _HeldWork()
+    app = _override_app(work, request_timeout_seconds=1)
+    method, path, _ = _OVERRIDE
+
+    async def scenario() -> _Response:
+        return await asyncio.wait_for(_send(app, (method, path, None)), timeout=1.5)
+
+    assert asyncio.run(scenario()) == (503, {"ok": False, "error": "unavailable"})
+    assert work.entered.empty()
+
+
+def _override_app(
+    work: _HeldWork,
+    *,
+    request_timeout_seconds: int = 30,
+    maximum_retained_body_bytes: int = 2 * MAX_OPERATOR_OVERRIDE_BODY_BYTES,
+) -> FastAPI:
+    return create_app(
+        HttpRouteDependencies(
+            operator_controls=OperatorControlsRouteDependencies(
+                authenticator=work,
+                role_admission=StaticRoleAdmission(),
+                mutation_admission=StaticMutationAdmission(),
+                override_use_case=AsyncMock(),
+            )
+        ),
+        request_timeout_seconds=request_timeout_seconds,
+        maximum_retained_body_bytes=maximum_retained_body_bytes,
+        include_operator_ui=False,
+    )
+
+
+async def _request_during_held_work(
+    app: FastAPI,
+    work: _HeldWork,
+    *,
+    held: tuple[_HttpRequest, ...],
+    extra: _HttpRequest,
+) -> tuple[_Response, list[_Response]]:
+    """Fill one bound with held requests, then send one more before releasing them."""
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        tasks = [group.create_task(_send(app, request)) for request in held]
+        for _ in held:
+            await work.entered.get()
+        overflow = group.create_task(_send(app, extra))
+        admitted = group.create_task(work.entered.get())
+        await asyncio.wait((overflow, admitted), return_when=asyncio.FIRST_COMPLETED)
+        admitted.cancel()
+        work.release.set()
+    return overflow.result(), [task.result() for task in tasks]
+
+
+async def _send(app: FastAPI, request: _HttpRequest) -> _Response:
+    """Send one ASGI request; a body of None never arrives."""
+    method, path, body = request
+    status = 0
+    content = b""
+    delivered = False
+
+    async def receive() -> Message:
+        nonlocal delivered
+        if body is None or delivered:
+            await asyncio.Event().wait()
+        delivered = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(message: Message) -> None:
+        nonlocal status, content
+        if message["type"] == "http.response.start":
+            status = message["status"]
+        else:
+            content += message.get("body", b"")
+
+    scope: Scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 80),
+    }
+    await app(scope, receive, send)
+    return status, json.loads(content)

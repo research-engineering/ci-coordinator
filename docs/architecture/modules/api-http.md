@@ -496,6 +496,8 @@ ci_coordinator/api/http/errors.py
 - lexical-element bound tests at the largest admitted body size.
 - path-lane and process-wide weighted retained-body saturation tests.
 - non-liveness deadline, overload, cancellation, and timeout-ownership tests.
+- composed-application tests for the login rate, retained-body budget, readiness
+  and configuration-mutation bulkheads, and body reception under the deadline.
 - redacted error response tests.
 - bootstrap fallback response contract tests.
 - browser cookie, callback, dual-credential, Origin/CSRF, role, replay,

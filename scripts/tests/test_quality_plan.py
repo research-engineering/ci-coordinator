@@ -550,7 +550,7 @@ def test_build_inputs_has_an_independent_branch_head_envelope() -> None:
     assert plan.commands["container.smoke"].timeout_ms == 600_000
     assert plan.commands["mutation.python-managed-lifecycle"].timeout_ms == 5_460_000
     assert plan.orchestration_reserve_ms == 420_000
-    assert plan.commands["quality.branch-head"].timeout_ms == 38_536_000
+    assert plan.commands["quality.branch-head"].timeout_ms == 38_586_000
     assert (
         sum(command.timeout_ms for command in plan.branch_head_commands())
         + plan.orchestration_reserve_ms
