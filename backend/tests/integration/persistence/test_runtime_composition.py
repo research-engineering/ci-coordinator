@@ -27,7 +27,7 @@ from production_admission_support import (
     SOURCE_COMMIT,
     make_production_admission_fixture,
 )
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from ci_coordinator.api.http.control_plane_authentication import (
@@ -36,6 +36,11 @@ from ci_coordinator.api.http.control_plane_authentication import (
     ControlPlaneRoleAuthorizer,
 )
 from ci_coordinator.api.http.control_plane_security import ControlPlaneMutationGuard
+from ci_coordinator.audit_replay import (
+    AuditAppendAppended,
+    AuditEventInput,
+    prepare_audit_event,
+)
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.control_plane_identity import (
     BrowserIdentityService,
@@ -48,7 +53,11 @@ from ci_coordinator.integrations.github.provider_inventory import GitHubProvider
 from ci_coordinator.integrations.github.repository_membership import GitHubRepositoryAccess
 from ci_coordinator.integrations.keycloak import KeycloakIntegration
 from ci_coordinator.kernel import SystemClock
-from ci_coordinator.persistence import DatabaseReadiness, DatabaseReadinessProbe
+from ci_coordinator.persistence import (
+    DatabaseReadiness,
+    DatabaseReadinessProbe,
+    PostgresUnitOfWork,
+)
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.schema import (
     production_admission_authorities,
@@ -234,6 +243,83 @@ def test_composed_workbench_and_readyz_share_managed_connection_lifetime(
             await original_dispose(resources.engine)
 
     asyncio.run(scenario())
+
+
+def test_composed_readiness_follows_ordinary_traffic_and_recovers_after_restart(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+    settings = _settings(runtime_postgres_database_url)
+
+    async def poll(client: AsyncClient, limit: int) -> list[int]:
+        statuses: list[int] = []
+        while len(statuses) < limit and 200 not in statuses:
+            statuses.append((await client.get("/readyz")).status_code)
+        return statuses
+
+    async def ordinary_traffic() -> None:
+        async with (
+            resources.lifespan(app),
+            AsyncClient(
+                transport=ASGITransport(app=app), base_url="https://example.test"
+            ) as client,
+        ):
+            assert await poll(client, 1) == [200]
+            await _append_audit_events(resources.engine, "burst", 31)
+            assert await poll(client, 1) == [200]
+            await _append_audit_events(resources.engine, "retained", 969)
+
+    async def restart() -> None:
+        admin = create_postgres_engine(postgres_database_url)
+        try:
+            async with (
+                resources.lifespan(app),
+                AsyncClient(
+                    transport=ASGITransport(app=app), base_url="https://example.test"
+                ) as client,
+            ):
+                assert (await poll(client, 16))[-1] == 200
+                await _append_audit_events(resources.engine, "changed", 3)
+                async with admin.begin() as connection:
+                    changed = await connection.execute(
+                        text(
+                            "UPDATE ci_coordinator.audit_events SET payload_hash = :hash "
+                            "WHERE sequence = "
+                            "(SELECT revision - 1 FROM ci_coordinator.audit_ledger_head)"
+                        ),
+                        {"hash": bytes(32)},
+                    )
+                    assert changed.rowcount == 1
+                assert await poll(client, 3) == [503] * 3
+        finally:
+            await admin.dispose()
+
+    for scenario in (ordinary_traffic, restart):
+        app, resources = runtime_composition.compose_non_enforcing_dependencies(settings)
+        asyncio.run(scenario())
+
+
+async def _append_audit_events(engine: AsyncEngine, prefix: str, count: int) -> None:
+    async with PostgresUnitOfWork(engine) as unit_of_work:
+        for index in range(count):
+            appended = await unit_of_work.audit_events.append(
+                prepare_audit_event(
+                    AuditEventInput(
+                        idempotency_key=f"{prefix}-{index}",
+                        subject_type="dynamic-ci-plan",
+                        subject_id="plan",
+                        event_type="plan.persisted",
+                        created_at="2026-07-11T12:00:00.000Z",
+                        actor="test-suite",
+                        payload={"value": index},
+                    )
+                )
+            )
+            assert isinstance(appended, AuditAppendAppended)
+        await unit_of_work.commit()
 
 
 class _AvailableJwksProvider:

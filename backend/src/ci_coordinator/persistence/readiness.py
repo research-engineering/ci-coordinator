@@ -38,6 +38,7 @@ from ci_coordinator.persistence.schema_capabilities import audit_ledger_requirem
 
 MAXIMUM_DATABASE_READINESS_WAITERS = 16
 READINESS_AUDIT_BATCH_SIZE = 4_096
+READINESS_CATCH_UP_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,7 @@ class DatabaseReadinessProbe:
         self._active_waiters = 0
         self._verified = False
         self._last_record: AuditEventRecord | None = None
+        self._managed: Final[bool] = managed
         self._active = not managed
         self._stopped = False
         self._connection_finalizer: asyncio.Task[None] | None = None
@@ -165,9 +167,7 @@ class DatabaseReadinessProbe:
         try:
             task = self._inflight
             if task is None or task.done():
-                deadline = asyncio.get_running_loop().time() + self._timeout_ms / 1_000
-                task = asyncio.create_task(self._check_and_update(deadline))
-                self._inflight = task
+                task = self._start_wave()
             try:
                 async with asyncio.timeout(self._timeout_ms / 1_000):
                     result, _last_record = await asyncio.shield(task)
@@ -178,6 +178,11 @@ class DatabaseReadinessProbe:
                 return DatabaseReadiness(False, "readiness_timeout")
         finally:
             self._active_waiters -= 1
+
+    def _start_wave(self) -> asyncio.Task[tuple[DatabaseReadiness, AuditEventRecord | None]]:
+        deadline = asyncio.get_running_loop().time() + self._timeout_ms / 1_000
+        self._inflight = asyncio.create_task(self._check_and_update(deadline))
+        return self._inflight
 
     async def _check_and_update(
         self,
@@ -193,6 +198,7 @@ class DatabaseReadinessProbe:
                     prefix_verified=prefix_verified,
                     previous_record=previous_record,
                     audit_batch_size=self._audit_batch_size,
+                    deadline=deadline,
                 )
         except TimeoutError:
             return DatabaseReadiness(False, "readiness_timeout"), None
@@ -208,6 +214,9 @@ class DatabaseReadinessProbe:
         if result.ready or result.reason == "audit_verification_in_progress":
             self._verified = True
             self._last_record = last_record
+            if self._managed and not result.ready:
+                # stop() and drain() own a managed probe, so its catch-up needs no further demand.
+                self._start_wave()
             result = DatabaseReadiness(
                 result.ready,
                 result.reason,
@@ -252,6 +261,7 @@ async def _check_database_readiness(
     prefix_verified: bool,
     previous_record: AuditEventRecord | None,
     audit_batch_size: int,
+    deadline: float,
 ) -> tuple[DatabaseReadiness, AuditEventRecord | None]:
     try:
         code_heads = migration_heads(alembic_config_path)
@@ -291,40 +301,13 @@ async def _check_database_readiness(
                     return DatabaseReadiness(True, "ready"), previous_record
                 if prefix_verified and head.revision < checkpoint_sequence:
                     return DatabaseReadiness(False, "audit_head_invalid"), None
-                records = await load_audit_records_after(
+                return await _extend_verified_prefix(
                     connection,
-                    checkpoint_sequence,
-                    through_sequence=head.revision,
-                    limit=audit_batch_size,
+                    head,
+                    previous_record,
+                    audit_batch_size=audit_batch_size,
+                    deadline=deadline,
                 )
-                verification = verify_audit_chain_extension(previous_record, records)
-                if not verification.valid:
-                    return DatabaseReadiness(False, "audit_chain_invalid"), None
-                last_record = records[-1] if records else previous_record
-                verified_sequence = last_record.sequence if last_record is not None else 0
-                if verified_sequence < head.revision:
-                    if not records:
-                        return DatabaseReadiness(False, "audit_head_invalid"), None
-                    return (
-                        DatabaseReadiness(False, "audit_verification_in_progress"),
-                        last_record,
-                    )
-                if not _head_matches_record(head, last_record):
-                    return DatabaseReadiness(False, "audit_head_invalid"), None
-                current_head_row = await _load_head_row(connection, include_maximum_sequence=True)
-                if current_head_row is None:
-                    return DatabaseReadiness(False, "database_capability_unavailable"), None
-                current_head = _decode_head(dict(current_head_row))
-                if current_head is None:
-                    return DatabaseReadiness(False, "audit_head_invalid"), None
-                if current_head != head:
-                    return (
-                        DatabaseReadiness(False, "audit_verification_in_progress"),
-                        last_record,
-                    )
-                maximum_sequence = current_head_row["maximum_sequence"]
-                if maximum_sequence != (head.revision or None):
-                    return DatabaseReadiness(False, "audit_head_invalid"), None
     except TimeoutError:
         return DatabaseReadiness(False, "readiness_timeout"), None
     except DatabaseCapabilityUnavailable:
@@ -333,7 +316,55 @@ async def _check_database_readiness(
         return DatabaseReadiness(False, "database_compatibility_invalid"), None
     except (SQLAlchemyError, PersistenceError):
         return DatabaseReadiness(False, "store_unavailable_or_invalid"), None
-    return DatabaseReadiness(True, "ready"), last_record
+
+
+async def _extend_verified_prefix(
+    connection: AsyncConnection,
+    head: _LedgerHead,
+    last_record: AuditEventRecord | None,
+    *,
+    audit_batch_size: int,
+    deadline: float,
+) -> tuple[DatabaseReadiness, AuditEventRecord | None]:
+    """Verify bounded pages until the current head or the wave's catch-up budget is reached."""
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    # Half of the remaining wave stays free for publishing the progress before its deadline.
+    catch_up_until = now + min(READINESS_CATCH_UP_SECONDS, (deadline - now) / 2)
+    while True:
+        verified_sequence = 0 if last_record is None else last_record.sequence
+        records = await load_audit_records_after(
+            connection,
+            verified_sequence,
+            through_sequence=head.revision,
+            limit=audit_batch_size,
+        )
+        if not verify_audit_chain_extension(last_record, records).valid:
+            return DatabaseReadiness(False, "audit_chain_invalid"), None
+        if records:
+            last_record = records[-1]
+            verified_sequence = last_record.sequence
+        if verified_sequence < head.revision:
+            if not records:
+                return DatabaseReadiness(False, "audit_head_invalid"), None
+        else:
+            if not _head_matches_record(head, last_record):
+                return DatabaseReadiness(False, "audit_head_invalid"), None
+            current_head_row = await _load_head_row(connection, include_maximum_sequence=True)
+            if current_head_row is None:
+                return DatabaseReadiness(False, "database_capability_unavailable"), None
+            current_head = _decode_head(dict(current_head_row))
+            if current_head is None:
+                return DatabaseReadiness(False, "audit_head_invalid"), None
+            if current_head == head:
+                if current_head_row["maximum_sequence"] != (head.revision or None):
+                    return DatabaseReadiness(False, "audit_head_invalid"), None
+                return DatabaseReadiness(True, "ready"), last_record
+            if current_head.revision <= verified_sequence:
+                return DatabaseReadiness(False, "audit_head_invalid"), None
+            head = current_head
+        if loop.time() >= catch_up_until:
+            return DatabaseReadiness(False, "audit_verification_in_progress"), last_record
 
 
 async def _load_head_row(

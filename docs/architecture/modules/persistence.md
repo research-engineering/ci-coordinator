@@ -360,10 +360,13 @@ construction and the stateless helper retain their existing admission behavior.
 Each probe selects one read-only audit batch size in `1..4096` at construction.
 The default and stateless helper retain 4096; connected non-enforcing composition
 selects one row, while enforcing retains 4096. The existing SQL `LIMIT` bounds
-the suffix before materialization. This does not alter worker or lifetime
-authority. See the [readiness wave budget](../../features/readiness-wave-budget.md)
-for the conditional catch-up model and recovery tradeoff. Capacity, worst-case
-latency and autonomous progress are not qualified by this lifecycle contract.
+each page before materialization. A wave verifies consecutive pages until the
+current head or its catch-up budget, and keeps time to publish the checkpoint
+before its deadline. A managed probe then continues with the next wave until the
+head, a failure or stop. This does not alter worker or lifetime authority. See
+the [readiness wave budget](../../features/readiness-wave-budget.md) for the
+catch-up model and recovery tradeoff. Capacity and worst-case latency are not
+qualified by this lifecycle contract.
 
 This induction relies on the capability-attested immutability and restricted
 runtime principal between checks. It does not detect a privileged external

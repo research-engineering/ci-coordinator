@@ -283,11 +283,16 @@ curl --disable --fail-with-body http://127.0.0.1:3000/workbench
 ```
 
 Liveness proves only process responsiveness. Readiness becomes successful only
-after database attestation, JWKS availability, and one complete reconciliation
-round. The public readiness body intentionally does not identify the failed
-dependency. Keep `/metrics` on a restricted observability network even though
-connected runtime also requires its distinct bearer. Authenticate configuration
-and control-plane commands separately; use
+after database attestation, verification of the retained audit ledger, JWKS
+availability, and one complete reconciliation round. A new process verifies the
+whole ledger again, so the first `503` period after a restart grows with the
+number of retained audit events; the first `/readyz` call starts this work, and
+it continues between calls. The public readiness body intentionally does not
+identify the failed dependency.
+
+Keep `/metrics` on a restricted observability network even though connected
+runtime also requires its distinct bearer. Authenticate configuration and
+control-plane commands separately; use
 [Manage Repository Policy](manage-repository-policy.md) for epoch registration
 and activation without process restart.
 

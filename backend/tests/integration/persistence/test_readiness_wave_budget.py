@@ -76,6 +76,9 @@ def test_readiness_b1_recovers_fixed_head_or_refuses_malformed_row_32(
     capsys: pytest.CaptureFixture[str],
     shape: str,
 ) -> None:
+    # One page per wave: every checkpoint publication stays observable from outside the wave.
+    monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 0.0)
+
     async def scenario() -> None:
         setup_started = perf_counter()
         engine = create_postgres_engine(runtime_postgres_database_url)

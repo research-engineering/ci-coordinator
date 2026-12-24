@@ -442,6 +442,7 @@ def test_readiness_replay_progresses_in_bounded_batches(
                     records.append(result.record)
                     await unit_of_work.commit()
             monkeypatch.setattr(readiness_module, "load_audit_records_after", recording_loader)
+            monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 0.0)
             for _ in range(2):
                 assert await check_database_readiness(
                     runtime_engine, ALEMBIC_CONFIG_PATH
@@ -489,6 +490,8 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
     monkeypatch: pytest.MonkeyPatch,
     corruption: str,
 ) -> None:
+    monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 0.0)
+
     async def scenario() -> None:
         engine = create_postgres_engine(runtime_postgres_database_url)
         migration = create_postgres_engine(postgres_database_url)
