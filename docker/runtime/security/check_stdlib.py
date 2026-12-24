@@ -141,6 +141,36 @@ def tar_parent_excursion() -> bool:
     return bool(safe)
 
 
+def tar_hardlink_target() -> bool:
+    safe = True
+    for filter_name in ("data", "tar"):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            regular = tarfile.TarInfo("a/escape")
+            regular.size = len(b"internal")
+            archive.addfile(regular, io.BytesIO(b"internal"))
+            symlink = tarfile.TarInfo("a/b/s")
+            symlink.type = tarfile.SYMTYPE
+            symlink.linkname = "../escape"
+            archive.addfile(symlink)
+            hardlink = tarfile.TarInfo("s")
+            hardlink.type = tarfile.LNKTYPE
+            hardlink.linkname = "a/b/s"
+            archive.addfile(hardlink)
+        buffer.seek(0)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "escape").write_bytes(b"outside-fixture")
+            destination = root / "extracted"
+            with tarfile.open(fileobj=buffer) as archive:
+                archive.extractall(destination, filter=filter_name)  # noqa: S202 - owned adversarial fixture
+            assert (destination / "a/escape").read_bytes() == b"internal"
+            assert (root / "escape").read_bytes() == b"outside-fixture"
+            result = destination / "s"
+            safe &= not result.is_symlink() and result.read_bytes() == b"internal"
+    return bool(safe)
+
+
 def tar_skipped_fallback() -> bool:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -282,26 +312,30 @@ def zip_compatibility_sensitivity() -> list[str]:
     return killed
 
 
-checks: dict[str, Callable[[], bool]] = {
-    "CVE-2026-17084": idna_mapping,
-    "CVE-2026-15806": credential_schemes,
-    "CVE-2025-15367": pop_commands,
-    "CVE-2026-19672": tar_parent_excursion,
-    "CVE-2026-87910": tar_skipped_fallback,
+checks: dict[str, Callable[[], bool]] = {"CVE-2025-15367": pop_commands}
+# The vendor release contains these former backports; it must hold them in every phase.
+vendor_checks: dict[str, Callable[[], bool]] = {
     "CVE-2026-15310": zip_bounded_expansion,
+    "CVE-2026-15806": credential_schemes,
+    "CVE-2026-17084": idna_mapping,
+    "CVE-2026-19672": tar_parent_excursion,
+    "CVE-2026-82049": tar_hardlink_target,
+    "CVE-2026-87910": tar_skipped_fallback,
 }
 results = {cve: check() for cve, check in checks.items()}
+vendor_results = {cve: check() for cve, check in vendor_checks.items()}
 local_file_roundtrip()
 file_mutations = local_file_sensitivity()
 legacy_zip_roundtrip()
 assert sys.argv[1:] in (["before"], ["after"])
 expected = sys.argv[1] == "after"
-mutations = zip_compatibility_sensitivity() if expected else []
+mutations = zip_compatibility_sensitivity()
 print(
     json.dumps(
         {
             "phase": sys.argv[1],
             "repairs": results,
+            "vendorRepairs": vendor_results,
             "positiveControls": "passed",
             "fileUriMutationsKilled": file_mutations,
             "legacyMutationsKilled": mutations,
@@ -309,3 +343,4 @@ print(
     )
 )
 assert all(result is expected for result in results.values()), results
+assert all(vendor_results.values()), vendor_results

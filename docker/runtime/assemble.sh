@@ -31,7 +31,6 @@ rm -f /runtime/usr/local/lib/python3.13/turtle.py
 find /runtime/usr/local/lib/python3.13/lib-dynload -maxdepth 1 \
     -name '_tkinter.*.so' -delete
 
-dpkg-deb --extract /repairs/zlib1g.deb /runtime
 scanelf --recursive --nobanner --format '%F' \
     /runtime/usr/local /runtime/app/backend/.venv > /tmp/runtime-elf.txt
 test -s /tmp/runtime-elf.txt
@@ -46,6 +45,8 @@ if grep -v '^/' /tmp/runtime-library-paths.txt; then exit 1; fi
 mkdir -p /runtime/etc /runtime/usr/share /runtime/usr/lib/locale
 cp -a /etc/ssl /runtime/etc/
 cp -a /usr/share/ca-certificates /usr/share/zoneinfo /runtime/usr/share/
+# This root anchors intermediates whose private keys are public (USN-8944-1).
+test ! -e /runtime/usr/share/ca-certificates/mozilla/emSign_ECC_Root_CA_-_G3.crt
 cp -a /usr/lib/locale/C.utf8 /runtime/usr/lib/locale/
 cp /usr/lib/os-release /runtime/etc/os-release
 printf '/usr/local/lib\n/usr/lib/x86_64-linux-gnu\n/lib/x86_64-linux-gnu\n' \

@@ -44,6 +44,10 @@ jobs:
           cache-binary: false
           driver-opts: image=moby/buildkit:v0.33.0@sha256:6c2fa84a6b61ccd72899dde4239f8d5717f05f9a8ca6f3cad185fb1a95a94de3
           version: v0.37.1
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.18"
       - name: Set up locked Python tooling
         uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
@@ -95,8 +99,6 @@ jobs:
           printf 'built=true\n' >> "${GITHUB_OUTPUT}"
           docker buildx build --platform linux/amd64 --target repair-witnesses \
             --output "type=local,dest=${RUNNER_TEMP}/qualification/repair-witnesses" .
-          chmod 755 "${RUNNER_TEMP}/qualification/repair-witnesses" \
-            "${RUNNER_TEMP}/qualification/repair-witnesses/check_zlib"
           python3 -I -B - <<'PY'
           import json
           import os
@@ -134,21 +136,9 @@ jobs:
             --policy docker/runtime/security/repaired-matches.v1.json \
             --output "${root}/repair-evidence.json"
           cleanup() {
-            docker rm --force runtime-zlib-witness runtime-python-witness runtime-stdlib-witness > /dev/null 2>&1 || true
+            docker rm --force runtime-stdlib-witness > /dev/null 2>&1 || true
           }
           trap cleanup EXIT
-          timeout 20 docker run --rm --name runtime-zlib-witness --network none --read-only \
-            --cap-drop ALL --security-opt no-new-privileges \
-            --memory 128m --pids-limit 32 --cpus 1 \
-            --mount "type=bind,source=${root}/repair-witnesses,target=/proof,readonly" \
-            --entrypoint /proof/check_zlib "${image_id}" \
-            /usr/lib/x86_64-linux-gnu/libz.so.1.3.2 > "${root}/zlib-final.json"
-          timeout 20 docker run --rm -i --name runtime-python-witness --network none --read-only \
-            --cap-drop ALL --security-opt no-new-privileges \
-            --memory 128m --pids-limit 32 --cpus 1 \
-            --tmpfs /tmp:rw,noexec,nosuid,size=16m \
-            --entrypoint python "${image_id}" -I -B - \
-            < docker/runtime/security/check_tarfile.py > "${root}/python-final.json"
           timeout 40 docker run --rm -i --name runtime-stdlib-witness --network none --read-only \
             --cap-drop ALL --security-opt no-new-privileges \
             --memory 128m --pids-limit 32 --cpus 1 \
@@ -379,9 +369,7 @@ jobs:
             ${{ runner.temp }}/qualification/build-timing.json
             ${{ runner.temp }}/qualification/layer-reuse.json
             ${{ runner.temp }}/qualification/performance.json
-            ${{ runner.temp }}/qualification/python-final.json
             ${{ runner.temp }}/qualification/stdlib-final.json
-            ${{ runner.temp }}/qualification/zlib-final.json
             ${{ runner.temp }}/qualification/repair-witnesses/*-before.json
             ${{ runner.temp }}/qualification/repair-witnesses/*-after.json
           if-no-files-found: error

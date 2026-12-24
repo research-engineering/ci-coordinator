@@ -81,7 +81,7 @@ def test_current_input_universe_has_predicate_specific_native_or_owned_dispositi
         "native-input",
         "scripts/workflow_lint.py",
     )
-    assert rows["docker/runtime/security/check_zlib.c"].command_id == "container.smoke"
+    assert rows["docker/runtime/security/python-poplib.patch"].command_id == "container.smoke"
     assert rows["docker/runtime/ubuntu-snapshot.conf"].command_id == "container.smoke"
     assert rows["docs/images/repository-overview.png"].predicate.endswith(
         "image pixels are not analyzed"

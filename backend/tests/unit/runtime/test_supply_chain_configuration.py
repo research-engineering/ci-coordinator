@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import ast
 import json
 import re
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from ruamel.yaml import YAML
 from scripts.bounded_git import run_git
 from scripts.ci_utility_inventory import is_dockerfile
@@ -21,6 +28,24 @@ _ACTIONLINT_IMAGE = (
 )
 _DATED_ARCHIVE = re.compile(r"https?://snapshot\.debian\.org/archive/[a-z-]+/[0-9]{8}T[0-9]{6}Z")
 _APT_INSTALL = re.compile(r"(?:^|\s)(?:/\S*/)?apt(?:-get)?\s(?:.*?\s)??install\s(.*)")
+# Public root removed from the Ubuntu trust store on 2026-10-20 (USN-8944-1).
+_DISTRUSTED_ROOT = b"""\
+-----BEGIN CERTIFICATE-----
+MIICTjCCAdOgAwIBAgIKPPYHqWhwDtqLhDAKBggqhkjOPQQDAzBrMQswCQYDVQQG
+EwJJTjETMBEGA1UECxMKZW1TaWduIFBLSTElMCMGA1UEChMcZU11ZGhyYSBUZWNo
+bm9sb2dpZXMgTGltaXRlZDEgMB4GA1UEAxMXZW1TaWduIEVDQyBSb290IENBIC0g
+RzMwHhcNMTgwMjE4MTgzMDAwWhcNNDMwMjE4MTgzMDAwWjBrMQswCQYDVQQGEwJJ
+TjETMBEGA1UECxMKZW1TaWduIFBLSTElMCMGA1UEChMcZU11ZGhyYSBUZWNobm9s
+b2dpZXMgTGltaXRlZDEgMB4GA1UEAxMXZW1TaWduIEVDQyBSb290IENBIC0gRzMw
+djAQBgcqhkjOPQIBBgUrgQQAIgNiAAQjpQy4LRL1KPOxst3iAhKAnjlfSU2fySU0
+WXTsuwYc58Byr+iuL+FBVIcUqEqy6HyC5ltqtdyzdc6LBtCGI79G1Y4PPwT01xyS
+fvalY8L1X44uT6EYGQIrMgqCZH0Wk9GjQjBAMB0GA1UdDgQWBBR8XQKEE9TMipuB
+zhccLikenEhjQjAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0TAQH/BAUwAwEB/zAKBggq
+hkjOPQQDAwNpADBmAjEAvvNhzwIQHWSVB7gYboiFBS+DCBeQyh+KTOgNG3qxrdWB
+CUfvO6wIBHxcmbHtRwfSAjEAnbpV/KlK6O3t5nYBQnvI+GDZjVGLVTv7jHvrZQnD
++JbNR6iC8hZVdyR+EhCVBCyj
+-----END CERTIFICATE-----
+"""
 _EXPECTED_UPDATE_ROOTS = {
     ("docker", "/"),
     ("github-actions", "/"),
@@ -191,7 +216,7 @@ def test_ui_build_copies_dependency_patches_before_frozen_install(
 def test_operator_ui_build_can_use_only_provider_supplied_node_proxy_settings() -> None:
     dockerfile = _repo_path("Dockerfile").read_text(encoding="utf-8")
     operator_stage, runtime_stages = dockerfile.split(
-        "FROM python:3.13.15-slim-trixie@",
+        "FROM python:3.13.18-slim-trixie@",
         maxsplit=1,
     )
 
@@ -233,6 +258,67 @@ def test_node_recipes_require_bundled_carrier_and_fresh_corepack_home(path: str)
     assert 'rm -rf "$COREPACK_HOME"' not in source
     assert 'mkdir -p "$COREPACK_HOME"' not in source
     assert not any("target=/opt/corepack" in line for line in source.splitlines())
+
+
+def _distrusted_roots() -> Callable[[bytes], list[str]]:
+    source = ast.parse(_repo_path("docker/runtime/verify.py").read_text(encoding="utf-8"))
+    names = {"DISTRUSTED_ROOT_KEYS", "distrusted_roots"}
+    selected: list[ast.stmt] = [
+        node
+        for node in source.body
+        if (isinstance(node, ast.FunctionDef) and node.name in names)
+        or (isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) in names)
+        or (
+            isinstance(node, ast.ImportFrom)
+            and node.module is not None
+            and node.module.startswith("cryptography")
+        )
+        or (isinstance(node, ast.Import) and node.names[0].name in {"hashlib", "warnings"})
+    ]
+    namespace: dict[str, object] = {}
+    exec(compile(ast.Module(selected, []), "verify.py", "exec"), namespace)  # noqa: S102 - owned image witness
+    return cast(Callable[[bytes], list[str]], namespace["distrusted_roots"])
+
+
+def _unrelated_root() -> bytes:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "unrelated root")])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    return certificate.public_bytes(serialization.Encoding.PEM)
+
+
+def test_runtime_image_rejects_a_trust_store_with_a_distrusted_root() -> None:
+    distrusted_roots = _distrusted_roots()
+    unrelated = _unrelated_root()
+
+    assert distrusted_roots(unrelated) == []
+    assert distrusted_roots(unrelated + _DISTRUSTED_ROOT) == distrusted_roots(_DISTRUSTED_ROOT)
+    assert len(distrusted_roots(_DISTRUSTED_ROOT)) == 1
+
+
+def test_runtime_packages_come_from_a_snapshot_without_the_distrusted_root() -> None:
+    configuration = _repo_path("docker/runtime/ubuntu-snapshot.conf").read_text(encoding="utf-8")
+    snapshot = re.search(r'^APT::Snapshot "(\d{8}T\d{6}Z)";$', configuration, re.MULTILINE)
+    install = _repo_path("docker/runtime/install.sh").read_text(encoding="utf-8")
+
+    assert snapshot is not None
+    # This snapshot already contains ca-certificates 20261130ubuntu0.26.04.1.
+    assert snapshot.group(1) >= "20261201T000000Z"
+    assert (
+        install.index("apt-get update\n")
+        < install.index("apt-get dist-upgrade --yes")
+        < install.index("apt-get install --yes")
+    )
 
 
 def test_exact_distribution_packages_resolve_from_a_dated_archive() -> None:

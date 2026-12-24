@@ -22,9 +22,9 @@ RUN --mount=type=cache,id=runtime-pnpm-amd64,target=/pnpm/store,sharing=locked \
 COPY frontend ./frontend
 RUN pnpm --filter @ci-coordinator/operator-ui build:assets
 
-FROM python:3.13.15-slim-trixie@sha256:8d9d0b8bcf6506481eae4907c18f5e3e7902e629f5f6d684f9e7c32e85e3ddf0 AS upstream-python
+FROM python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS upstream-python
 
-FROM ubuntu:26.04@sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78 AS interpreter
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS interpreter
 COPY --from=upstream-python /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY docker/runtime/ubuntu-snapshot.conf /etc/apt/apt.conf.d/50snapshot
 COPY docker/runtime/install.sh /tmp/install-runtime.sh
@@ -33,14 +33,11 @@ COPY --from=upstream-python /usr/local/ /usr/local/
 RUN ldconfig
 
 FROM interpreter AS security-repairs
-ENV SOURCE_DATE_EPOCH=1789604463
 RUN /bin/sh /tmp/install-runtime.sh security
 COPY docker/runtime/security /security
 RUN /bin/bash /security/build.sh
 
 FROM scratch AS repair-witnesses
-COPY --from=security-repairs /out/check_zlib /check_zlib
-COPY --from=security-repairs /out/python-before.json /out/python-after.json /out/zlib-before.json /out/zlib-after.json /
 COPY --from=security-repairs /out/stdlib-before.json /out/stdlib-after.json /
 
 FROM interpreter AS dependencies
@@ -83,10 +80,8 @@ RUN /bin/sh /tmp/install-runtime.sh assembly
 COPY docker/runtime/assemble.sh /tmp/assemble.sh
 COPY docker/runtime/package_metadata.py /tmp/package_metadata.py
 COPY --from=security-repairs /out/stdlib /repairs/stdlib
-COPY --from=security-repairs /out/zlib1g.deb /repairs/zlib1g.deb
 COPY docker/runtime/security /security
-RUN dpkg --install /repairs/zlib1g.deb \
-    && /bin/bash /tmp/assemble.sh \
+RUN /bin/bash /tmp/assemble.sh \
     && python -I -B /security/manifest.py
 
 FROM scratch

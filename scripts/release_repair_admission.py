@@ -16,24 +16,13 @@ Digest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 Commit = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
 MAX_REPAIR_BYTES = 65_536
 STDLIB = "/usr/local/lib/python3.13/"
-ZLIB = "/usr/lib/x86_64-linux-gnu/libz.so.1.3.2"
-BUILDER_ROOT = "/tmp/zlib-"  # noqa: S108 -- expected protocol data, never opened on the host
+PYTHON_VERSION = "3.13.18"
 INSTALLED_PATHS = frozenset(
     (
         "/usr/local/bin/python3.13",
         "/usr/local/lib/libpython3.13.so.1.0",
-        ZLIB,
         "/usr/share/ci-coordinator/security-repairs.json",
-        *(
-            STDLIB + name
-            for name in (
-                "tarfile.py",
-                "stringprep.py",
-                "urllib/request.py",
-                "poplib.py",
-                "zipfile/__init__.py",
-            )
-        ),
+        STDLIB + "poplib.py",
     )
 )
 INSTALLED_PATHS |= {
@@ -47,19 +36,11 @@ SOURCE_PATHS = frozenset(
     "docker/runtime/security/" + name
     for name in (
         "stdlib-backports.json",
-        "zlib.patch",
-        "zlib-control",
         "build.sh",
         "manifest.py",
         "apply_stdlib.py",
         "check_stdlib.py",
-        "check_tarfile.py",
-        "check_zlib.c",
-        "python-tarfile.patch",
-        "python-stringprep.patch",
-        "python-urllib-request.patch",
         "python-poplib.patch",
-        "python-zipfile-__init__.patch",
     )
 )
 SOURCE_PATHS |= {
@@ -70,14 +51,15 @@ SOURCE_PATHS |= {
     "docker/runtime/package_metadata.py",
     "docker/runtime/application_layer.py",
 }
-STDLIB_CVES = frozenset(
+REPAIRED_CVES = frozenset(("CVE-2025-15367",))
+VENDOR_REPAIRED_CVES = frozenset(
     (
-        "CVE-2026-17084",
-        "CVE-2026-15806",
-        "CVE-2025-15367",
-        "CVE-2026-19672",
-        "CVE-2026-87910",
         "CVE-2026-15310",
+        "CVE-2026-15806",
+        "CVE-2026-17084",
+        "CVE-2026-19672",
+        "CVE-2026-82049",
+        "CVE-2026-87910",
     )
 )
 
@@ -96,7 +78,7 @@ class RepairedOccurrence(Closed):
     severity: Literal["Low", "Medium", "High"]
     package: str
     version: str
-    packageType: Literal["binary", "deb"]
+    packageType: Literal["binary"]
     purl: str
     locations: Annotated[list[Location], Field(min_length=1, max_length=4)]
 
@@ -161,35 +143,25 @@ def read_policy(path: Path, root: Path) -> tuple[str, RepairPolicy]:
     identities = [(item.cve, item.package, item.version) for item in policy.occurrences]
     _require(len(identities) == len(set(identities)), "duplicate-occurrence")
     _require(
-        {item.cve for item in policy.occurrences}
-        <= STDLIB_CVES | {"CVE-2026-82049", "CVE-2026-85091"},
+        {item.cve for item in policy.occurrences} <= REPAIRED_CVES,
         "unknown-advisory",
     )
     for item in policy.occurrences:
         locations = [(location.path, location.evidence) for location in item.locations]
         _require(len(locations) == len(set(locations)), "duplicate-location")
-        identity = (item.package, item.version, item.packageType)
-        if item.cve == "CVE-2026-85091":
-            _require(identity == ("zlib1g", "1:1.3.2-0+ci1", "deb"), "zlib-owner")
-            _require(
-                set(locations)
-                == {
-                    ("/var/lib/dpkg/status", "primary"),
-                    ("/usr/share/doc/zlib1g/copyright", "supporting"),
-                },
-                "zlib-location",
-            )
-        else:
-            _require(identity == ("python", "3.13.15", "binary"), "python-owner")
-            _require(item.purl == "pkg:generic/python@3.13.15", "python-purl")
-            _require(
-                set(locations)
-                == {
-                    ("/usr/local/bin/python3.13", "primary"),
-                    ("/usr/local/lib/libpython3.13.so.1.0", "supporting"),
-                },
-                "python-location",
-            )
+        _require(
+            (item.package, item.version, item.packageType) == ("python", PYTHON_VERSION, "binary"),
+            "python-owner",
+        )
+        _require(item.purl == "pkg:generic/python@" + PYTHON_VERSION, "python-purl")
+        _require(
+            set(locations)
+            == {
+                ("/usr/local/bin/python3.13", "primary"),
+                ("/usr/local/lib/libpython3.13.so.1.0", "supporting"),
+            },
+            "python-location",
+        )
     return hashlib.sha256(raw).hexdigest(), policy
 
 
@@ -197,24 +169,13 @@ def _expected_witnesses() -> dict[str, object]:
     result: dict[str, object] = {}
     for phase in ("before", "after", "final"):
         repaired = phase != "before"
-        result["python-" + phase] = {
-            "cve": "CVE-2026-82049",
-            "safeFilters": {"data": repaired, "tar": repaired},
-        }
         result["stdlib-" + phase] = {
             "phase": "after" if repaired else "before",
-            "repairs": dict.fromkeys(sorted(STDLIB_CVES), repaired),
+            "repairs": dict.fromkeys(sorted(REPAIRED_CVES), repaired),
+            "vendorRepairs": dict.fromkeys(sorted(VENDOR_REPAIRED_CVES), True),
             "positiveControls": "passed",
             "fileUriMutationsKilled": ["file-content"],
-            "legacyMutationsKilled": ["input-drain", "terminal"] if repaired else [],
-        }
-        result["zlib-" + phase] = {
-            "cve": "CVE-2026-85091",
-            "library": ZLIB
-            if phase == "final"
-            else BUILDER_ROOT + ("repaired" if repaired else "baseline") + "/libz.so.1.3.2",
-            "failureReached": True,
-            "inputReset": repaired,
+            "legacyMutationsKilled": ["input-drain", "terminal"],
         }
     return result
 

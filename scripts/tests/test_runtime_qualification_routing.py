@@ -88,6 +88,37 @@ def test_linux_workflow_jobs_use_arm_and_macos_observers_remain_explicit() -> No
     assert macos_jobs == {"python-persistence.yml", "coordinated-checks.yml"}
 
 
+def test_every_locked_python_environment_receives_the_exact_interpreter_first() -> None:
+    # The pinned uv predates this Python patch release and cannot download it itself.
+    version = "3.13.18"
+    checked = 0
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        workflow = YAML(typ="safe").load(path)
+        for job_id, job in workflow["jobs"].items():
+            steps = job.get("steps", [])
+            consumers = [
+                index for index, step in enumerate(steps) if "uv sync" in step.get("run", "")
+            ]
+            if not consumers or path.name == "coordinated-checks.yml":
+                continue
+            providers = [
+                index
+                for index, step in enumerate(steps)
+                if step.get("name") == "Set up Python"
+                or step.get("uses", "").startswith("actions/setup-python@")
+            ]
+            assert providers and providers[0] < consumers[0], (path.name, job_id)
+            provider = steps[providers[0]]
+            if job["runs-on"] == "macos-15":
+                assert "mise-v2026.9.11-macos-arm64" in provider["run"]
+                assert "install --locked python" in provider["run"]
+                assert f'= "Python {version}"' in provider["run"]
+            else:
+                assert provider["with"] == {"python-version": version}, (path.name, job_id)
+            checked += 1
+    assert checked >= 10
+
+
 def _assert_runtime_qualification_events(events: dict[str, Any]) -> None:
     assert set(events) == {"workflow_dispatch", "push", "pull_request"}
     assert events["push"] == {"branches": ["master"]}, "runtime qualification events changed"

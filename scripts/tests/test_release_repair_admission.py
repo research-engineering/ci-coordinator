@@ -6,6 +6,7 @@ import tarfile
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -41,12 +42,12 @@ def policy_value() -> dict[str, object]:
         "installedFiles": dict.fromkeys(INSTALLED_PATHS, "e" * 64),
         "occurrences": [
             {
-                "cve": "CVE-2026-82049",
+                "cve": "CVE-2025-15367",
                 "severity": "High",
                 "package": "python",
-                "version": "3.13.15",
+                "version": "3.13.18",
                 "packageType": "binary",
-                "purl": "pkg:generic/python@3.13.15",
+                "purl": "pkg:generic/python@3.13.18",
                 "locations": [
                     {"path": "/usr/local/bin/python3.13", "evidence": "primary"},
                     {"path": "/usr/local/lib/libpython3.13.so.1.0", "evidence": "supporting"},
@@ -136,7 +137,12 @@ def test_numeric_truth_cannot_replace_a_boolean_witness() -> None:
     policy = RepairPolicy.model_validate(policy_value())
     evidence = evidence_value(policy)
     witnesses = _expected_witnesses()
-    witnesses["python-final"] = {"cve": "CVE-2026-82049", "safeFilters": {"data": 1, "tar": True}}
+    final = deepcopy(cast(dict[str, object], witnesses["stdlib-final"]))
+    final["vendorRepairs"] = {
+        **cast(dict[str, object], final["vendorRepairs"]),
+        "CVE-2026-82049": 1,
+    }
+    witnesses["stdlib-final"] = final
     evidence["witnesses"] = witnesses
     with pytest.raises(ValueError, match="causal-witnesses"):
         admit(policy, evidence)
@@ -190,12 +196,12 @@ def test_repair_does_not_admit_a_different_scanner_occurrence(change: str) -> No
     policy = RepairPolicy.model_validate(policy_value())
     evidence = RepairEvidence.model_validate(evidence_value(policy))
     values = {
-        "cve": "CVE-2026-82049",
+        "cve": "CVE-2025-15367",
         "severity": "High",
         "package": "python",
-        "version": "3.13.15",
+        "version": "3.13.18",
         "package_type": "binary",
-        "purl": "pkg:generic/python@3.13.15",
+        "purl": "pkg:generic/python@3.13.18",
     }
     locations = tuple((item.path, item.evidence, LAYER) for item in policy.occurrences[0].locations)
     assert occurrence_is_repaired(policy, evidence, **values, locations=locations)
@@ -309,20 +315,13 @@ def test_collector_binds_image_files_and_cleans_owned_resources(
             ).encode()
         if args[0] == "buildx":
             directory = Path(args[args.index("--output") + 1].removeprefix("type=local,dest="))
-            (directory / "check_zlib").write_bytes(b"native fixture")
             for key, value in expected.items():
                 if key.endswith(("-before", "-after")):
                     (directory / (key + ".json")).write_text(json.dumps(value))
         if args[0] == "run":
             assert "none" in args and "--read-only" in args and "10001:10001" in args
-            component = (
-                "zlib"
-                if "/native/check_zlib" in args
-                else "stdlib"
-                if "/proof/check_stdlib.py" in args
-                else "python"
-            )
-            return json.dumps(expected[component + "-final"]).encode()
+            assert args[-2:] == ("/proof/check_stdlib.py", "after")
+            return json.dumps(expected["stdlib-final"]).encode()
         return b""
 
     def copy(container: str, path: str) -> bytes:
