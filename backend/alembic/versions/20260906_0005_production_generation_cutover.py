@@ -336,6 +336,8 @@ def _backfill_plan_expiry(connection: sa.Connection) -> None:
         if not rows:
             break
         for row in rows:
+            # The current codec only admits the row; the exact-expiry constraint below fixes
+            # the stored value to the instant already present in the signed envelope.
             expires_at = project_legacy_expiry(cast(Mapping[str, object], row), profile)
             connection.execute(
                 sa.text("""

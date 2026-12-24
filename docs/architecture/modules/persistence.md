@@ -45,9 +45,9 @@ repository_attestations.create/consume
 
 ## 3. Storage Table Ownership
 
-The pre-release migration graph contains one immutable bootstrap revision.
-Product support begins with the first release, so a fresh database reaches the
-entire current schema without historical compatibility hops.
+The migration graph starts at one immutable bootstrap revision. Product support
+begins with the first release, so no compatibility hop exists for an earlier
+schema.
 
 ```text
 audit_events
@@ -404,13 +404,14 @@ the [compatibility profile](../../specs/ci-coordinator-core/database-compatibili
 binds the supported declarations, including source-aware economics in
 generation seven. The bootstrap list is not the complete current set.
 Future semantic schema changes must append a new migration and declaration;
-they may not mutate the released bootstrap. Before the first release, the
-current migration graph from an empty database remains the only supported
-database origin. A development database that recorded an earlier byte version
-under the same revision identifier is deliberately unsupported and must be
-recreated; it cannot justify retaining a compatibility hop for a product state
-that PA-6 excludes. The first product release freezes every migration included
-in that release, after which all schema changes are forward revisions.
+they may not mutate the released bootstrap. A development database that
+recorded a pre-release byte version under the same revision identifier is
+deliberately unsupported and must be recreated; it cannot justify retaining a
+compatibility hop for a product state that PA-6 excludes. The first product
+release, built from `91f0254`, freezes revisions `20260716_0001` through
+`20260926_0017`; all later schema changes are forward revisions.
+`test_released_migrations.py` pins the declaration hash of each released
+revision and the catalog those revisions create.
 
 Every runtime mutation executes through a task-owned PostgreSQL UnitOfWork:
 

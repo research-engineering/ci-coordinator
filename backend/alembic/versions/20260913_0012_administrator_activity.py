@@ -1,12 +1,12 @@
 from collections.abc import Sequence
+from typing import Final
 
 import sqlalchemy as sa
 from alembic import op
 
-from ci_coordinator.persistence.activity_capability import ADMINISTRATOR_ACTIVITY
 from ci_coordinator.persistence.compatibility_contracts import (
     CapabilityDeclaration,
-    build_declaration,
+    RevisionDeclaration,
 )
 from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
 from ci_coordinator.persistence.migration_protocol import apply_forward_declaration
@@ -17,7 +17,11 @@ down_revision: str | None = "20260912_0011"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 _SCHEMA = "ci_coordinator"
-_PREDECESSOR_CAPABILITIES = (
+_CAPABILITIES: Final = (
+    (
+        "administrator-activity/v1",
+        "2c51c328de2a4c88ebb5c43c25fbb6106acb63e197d54f1c4d0d6853c4bb7453",
+    ),
     ("audit-ledger/v1", "fe3386e46ad68c320bdf906cc242ddb9d6ad7f3a211ae39550ef9d973dbe0d76"),
     (
         "ci-actions-history-archive/v1",
@@ -75,6 +79,18 @@ _PREDECESSOR_CAPABILITIES = (
         "webhook-body-identity/v1",
         "5f193c2af0d781808fd92df0c172301a741750455114be8faa6be67424d0eee5",
     ),
+)
+_DECLARATION: Final = RevisionDeclaration(
+    generation=12,
+    lineage_id="ci-coordinator-postgresql/v1",
+    revision_id=revision,
+    parent_revision_id=down_revision,
+    transition_kind="expand",
+    protocol_version=1,
+    capabilities=tuple(
+        CapabilityDeclaration(capability, digest) for capability, digest in _CAPABILITIES
+    ),
+    declaration_hash="f13d7547220a90be2b7280a595fb2d0b8a4004a5dcae460966c7af30885665ee",
 )
 
 
@@ -141,23 +157,11 @@ def upgrade() -> None:
         sa.text("REVOKE ALL ON SEQUENCE ci_coordinator.activity_events_sequence_seq FROM PUBLIC")
     )
     connection = op.get_bind()
-    profile = load_bundled_profile()
-    declaration = build_declaration(
-        profile,
-        generation=12,
-        revision_id=revision,
-        parent_revision_id=down_revision,
-        transition_kind="expand",
-        capabilities=(
-            *(CapabilityDeclaration(name, digest) for name, digest in _PREDECESSOR_CAPABILITIES),
-            ADMINISTRATOR_ACTIVITY.declaration(),
-        ),
-    )
     apply_forward_declaration(
         connection,
-        profile,
+        load_bundled_profile(),
         previous_revision_id="20260912_0011",
-        proposed=declaration,
+        proposed=_DECLARATION,
         attest_resulting_capabilities=lambda admitted: attest_resulting_capabilities(
             connection, admitted
         ),
