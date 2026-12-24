@@ -102,7 +102,7 @@ MissingContext => signed FullCI fallback
 InvalidIdentity => no selected plan
 EnforcementDisabled => signed FullCI fallback
 IdempotentSameRequestAndMode => return existing envelope
-SameRunDifferentRequest => conflict or signed FullCI fallback, never selected
+SameKeyDifferentRequest => conflict, never a second envelope under that key
 SignerUnavailable => explicit failure if bootstrap cannot fallback locally
 ```
 
@@ -112,6 +112,14 @@ decision, then disabled enforcement or unavailable selected execution. For a
 planner decision the payload carries only its first machine code, for example
 `graph_invalidated_by_diff`, or `unknown_changed_path`. The planner text itself
 can name repository files and has no length limit, so it is never signed.
+
+The idempotency key covers the authenticated run and attempt, `mode`, the plan
+identity and the production authority. It does not make a run attempt unique: a
+request with another `baseSha`, a new active policy or a new authority gives
+another plan, and each plan has its own key and envelope. This does not widen
+execution, because every envelope signs its complete request and the target
+validator rejects one whose base, head, execution SHA, run or attempt differs
+from its own event.
 
 `mode` is `selected` or `fallback`. A transition from selected issuance to
 disabled enforcement uses the fallback idempotency partition, so a retained
