@@ -751,7 +751,9 @@ def test_settled_full_ci_plan_requests_no_authority_or_execution_target() -> Non
     result = asyncio.run(service.request_dynamic_plan(DynamicPlanCommand(_request(), _identity())))
 
     assert isinstance(result, Issued)
-    assert isinstance(result.record.envelope.payload.execution, FullCiExecution)
+    assert result.record.envelope.payload.execution == FullCiExecution(
+        "full-ci", "unknown_changed_path"
+    )
     assert authority.calls == 0
     assert capacity.calls == 0
 

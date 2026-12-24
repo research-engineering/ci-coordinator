@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from inspect import getsource
 from io import StringIO
 from threading import Barrier
 from typing import Any, Literal, cast, get_args
@@ -36,6 +38,7 @@ from ci_coordinator.observability.runtime_metrics import (
     CI_ECONOMICS_COLLECTION_METRIC_OUTCOMES,
     CiEconomicsCollectionItemMetricOutcome,
 )
+from ci_coordinator.repo_context import dependency_graph, diff_builder, planning_input
 
 _ACTIVATION_STATES = (
     "applied",
@@ -472,6 +475,24 @@ def test_deterministic_verifier_reasons_keep_their_bounded_metric_identity(reaso
     ):
         assert samples[(metric, (("reason", reason),))] == 1
         assert samples[(metric, (("reason", "other"),))] == 0
+
+
+def test_every_planning_input_reason_keeps_its_fallback_metric_identity() -> None:
+    source = "".join(map(getsource, (dependency_graph, diff_builder, planning_input)))
+    reasons = set(re.findall(r'(?:reasons\.add\(|_sentinel\(input\.path, )"([a-z_]+)"', source))
+    assert {"graph_invalidated_by_diff", "missing_file_path", "graph_diff_mismatch"} <= reasons
+    reasons.add("unknown_changed_path")
+    metrics = RuntimeMetrics()
+
+    for reason in reasons:
+        metrics.full_ci_fallback(reason)
+
+    samples = prometheus_samples(metrics)
+    name = "ci_coordinator_full_ci_fallbacks_total"
+    assert reasons == {
+        reason for reason in reasons if samples.get((name, (("reason", reason),))) == 1
+    }
+    assert samples[(name, (("reason", "other"),))] == 0
 
 
 def test_runtime_metrics_project_bounded_operational_signals() -> None:

@@ -61,7 +61,7 @@ from ci_coordinator.plan_issuance import (
     verify_signed_plan,
 )
 from ci_coordinator.plan_issuance.trusted_identity import bind_trusted_identity
-from ci_coordinator.planning_core import plan
+from ci_coordinator.planning_core import full_ci_fallback_plan, plan
 from ci_coordinator.production_admission import (
     AuthorizedProductionAdmission,
     ProductionIssuanceGuard,
@@ -654,6 +654,56 @@ def test_signer_admits_exactly_the_key_ids_of_a_target_trust_root(
         construct()
     with pytest.raises(ValueError, match="trust-root key id"):
         render_plan_trust_root(key_id=key_id, public_key_pem=public_key)
+
+
+@pytest.mark.parametrize(
+    ("planner_reason", "signed_reason"),
+    [
+        ("graph_invalidated_by_diff", "graph_invalidated_by_diff"),
+        ("graph_diff_mismatch; graph_head_mismatch", "graph_diff_mismatch"),
+        ("planner_rejected:planning_policy_hash_mismatch", "planner_rejected"),
+        pytest.param(
+            "unknown changed paths: src/private.py, " + "p" * 4_096,
+            "unknown_changed_path",
+            id="unknown-paths",
+        ),
+        ("src/private.py", "verified_plan_fallback"),
+        ("unclassified text", "verified_plan_fallback"),
+        ("a" * 129, "verified_plan_fallback"),
+    ],
+)
+def test_signed_full_ci_names_the_planner_reason_without_its_text(
+    planner_reason: str, signed_reason: str
+) -> None:
+    planning_input = make_input(DiffFileChangeInput(path="docs/guide.md", status="modified"))
+    policy = make_policy()
+    verified = verify(
+        planning_input, policy, full_ci_fallback_plan(planning_input, policy, planner_reason)
+    )
+    assert verified.fallback.reason == planner_reason
+    signer = SignedPlanSigner(
+        key_id="test-key",
+        private_key_pem=Ed25519PrivateKey.generate().private_bytes(
+            Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+        ),
+        ttl_seconds=60,
+        clock=FixedClock(NOW),
+    )
+
+    issued = asyncio.run(
+        SignedPlanIssuer(store=InMemoryIssuanceStore(), signer=signer).issue(
+            _plan_request(),
+            _trusted_identity(),
+            PlanIssuanceContext(
+                RepositoryBinding(100, 200, "example-org", "ci-coordinator"), verified, None
+            ),
+        )
+    )
+
+    assert isinstance(issued, Issued)
+    payload = issued.record.envelope.payload
+    assert payload.fallback_reason == signed_reason
+    assert payload.execution == FullCiExecution("full-ci", signed_reason)
 
 
 @pytest.mark.parametrize(("change", "reason"), _IDENTITY_MISMATCH_CASES)

@@ -110,7 +110,42 @@ _CONFIG_ACTIVATION_RESULTS: Final = frozenset(
         "unavailable",
     }
 )
-_FALLBACK_REASONS: Final = frozenset(
+_PLANNER_FALLBACK_REASONS: Final = frozenset(
+    {
+        "dangling_graph_edge",
+        "diff_file_count_mismatch",
+        "diff_file_limit_exceeded",
+        "diff_source_incomplete",
+        "duplicate_file_identity",
+        "duplicate_graph_node",
+        "graph_compiled_policy_hash_mismatch",
+        "graph_config_epoch_mismatch",
+        "graph_diff_mismatch",
+        "graph_global_risk_paths_mismatch",
+        "graph_head_mismatch",
+        "graph_invalidated_by_diff",
+        "graph_invalidator_pattern_invalid",
+        "graph_policy_hash_mismatch",
+        "graph_provenance_incomplete",
+        "graph_provenance_untrusted",
+        "graph_repo_epoch_mismatch",
+        "graph_source_mismatch",
+        "incomplete_rename_evidence",
+        "invalid_global_risk_path",
+        "invalid_previous_file_path",
+        "missing_file_path",
+        "repo_epoch_diff_mismatch",
+        "unknown_changed_path",
+        "unknown_file_status",
+        "unknown_graph_risk_class",
+        "unsafe_file_path",
+        "unsafe_graph_edge",
+        "unsafe_graph_node_path",
+        "unsafe_patch",
+        "unsafe_previous_file_path",
+    }
+)
+_FALLBACK_REASONS: Final = _PLANNER_FALLBACK_REASONS | frozenset(
     {
         "deterministic_plan_mismatch",
         "dynamic_enforcement_disabled",

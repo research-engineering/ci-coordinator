@@ -106,6 +106,13 @@ SameRunDifferentRequest => conflict or signed FullCI fallback, never selected
 SignerUnavailable => explicit failure if bootstrap cannot fallback locally
 ```
 
+A signed FullCI fallback names its cause in this order: an explicit operator or
+service decision, an unavailable verified plan, the planner's own FullCI
+decision, then disabled enforcement or unavailable selected execution. For a
+planner decision the payload carries only its first machine code, for example
+`graph_invalidated_by_diff`, or `unknown_changed_path`. The planner text itself
+can name repository files and has no length limit, so it is never signed.
+
 `mode` is `selected` or `fallback`. A transition from selected issuance to
 disabled enforcement uses the fallback idempotency partition, so a retained
 selected envelope cannot bypass a current safety disablement.
