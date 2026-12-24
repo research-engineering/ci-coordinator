@@ -21,7 +21,7 @@
     {
       "requirementId": "REQ-CI-CONTROL-002",
       "ownerId": "ci-coordinator.control-plane",
-      "invariant": "Human administration uses the exact Keycloak issuer through a confidential authorization-code BFF with state, nonce, PKCE S256, exact callback, deployment-custodied client_secret_basic authentication and fail-closed replica rotation, bounded discovery and JWKS admission, exact ID-token validation, opaque server sessions containing no provider or Keycloak bearer, bounded expiry, local-first logout, back-channel logout tokens with required expiration, bounded lifetime, and durable replay rejection, and same-origin CSRF protection on every mutation.",
+      "invariant": "Human administration uses the exact Keycloak issuer through a confidential authorization-code BFF with state, nonce, PKCE S256, exact callback, deployment-custodied client_secret_basic authentication and fail-closed replica rotation, bounded discovery and JWKS admission, exact ID-token validation, opaque server sessions containing no provider or Keycloak bearer, bounded expiry, local-first logout, back-channel logout tokens with required expiration, bounded lifetime, durable replay rejection, and durable refusal of sessions from evidence issued no later than the logout, and same-origin CSRF protection on every mutation.",
       "claimLevel": "deferred",
       "riskClass": "critical",
       "proofBindingRefs": [],

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Any, Literal
@@ -12,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ci_coordinator.control_plane_identity import (
     BackChannelLogoutApplied,
+    BackChannelLogoutCompleted,
     BackChannelLogoutEvidence,
     BackChannelLogoutReplay,
     BackChannelLogoutTarget,
@@ -460,6 +463,120 @@ def test_back_channel_logout_uses_exact_issuer_and_target_conjunction(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("target_kind", ["sid", "subject", "both"])
+def test_logout_refuses_sessions_only_from_evidence_it_revoked(
+    runtime_postgres_database_url: str,
+    target_kind: Literal["sid", "subject", "both"],
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            sessions = PostgresControlPlaneSessionStore(engine)
+            now = await sessions.current_time()
+            logout_at = now.replace(microsecond=0)
+            target = BackChannelLogoutTarget(
+                keycloak_session_id=None if target_kind == "subject" else "sid-a",
+                subject=None if target_kind == "sid" else "subject-a",
+            )
+            assert await PostgresBackChannelLogoutStore(engine).consume_and_delete(
+                evidence=_logout_evidence(logout_at, target, token_id=f"fence-{target_kind}"),
+                replay_retained_until=now + timedelta(minutes=3),
+            ) == BackChannelLogoutApplied(0)
+
+            async def is_stored(
+                label: str,
+                evidence_issued_at: datetime | None,
+                *,
+                issuer: str = _ISSUER,
+                subject: str = "subject-a",
+                sid: str = "sid-a",
+            ) -> bool:
+                record = _record(label, now, issuer=issuer, subject=subject, sid=sid)
+                try:
+                    await sessions.replace(
+                        previous_handle_digest=None,
+                        record=record,
+                        evidence_issued_at=evidence_issued_at,
+                    )
+                except ControlPlaneSessionStoreRejected:
+                    assert await sessions.load(record.handle_digest) is None
+                    return False
+                return await sessions.load(record.handle_digest) == record
+
+            assert not await is_stored("fence-earlier", logout_at - timedelta(minutes=1))
+            assert not await is_stored("fence-same-second", logout_at)
+            assert not await is_stored("fence-unknown-time", None)
+            assert await is_stored("fence-later", logout_at + timedelta(seconds=1))
+            assert await is_stored("fence-other-issuer", logout_at, issuer=_OTHER_ISSUER)
+            assert await is_stored("fence-other-sid", logout_at, sid="sid-b") is (
+                target_kind != "subject"
+            )
+            assert await is_stored("fence-other-subject", logout_at, subject="subject-b") is (
+                target_kind != "sid"
+            )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_logout_during_a_sign_in_wins_over_the_session_it_would_create(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            sessions = PostgresControlPlaneSessionStore(engine)
+            logouts = PostgresBackChannelLogoutStore(engine)
+            now = (await sessions.current_time()).replace(microsecond=0)
+            evidence = KeycloakBrowserEvidence(
+                issuer=_ISSUER,
+                subject="subject-a",
+                keycloak_session_id="sid-a",
+                roles=_ROLES,
+                issued_at=now - timedelta(seconds=2),
+                expires_at=now + timedelta(minutes=10),
+                display=DisplayMetadata("operator", "Operator"),
+            )
+            provider = _BrowserProvider(evidence)
+            service = BrowserIdentityService(
+                provider=provider,
+                sessions=sessions,
+                back_channel_logouts=logouts,
+                crypto=ControlPlaneIdentityCrypto(b"c" * 32),
+                clock=FixedClock(now),
+                policy=BrowserIdentityPolicy(_ISSUER, _PROFILE_DIGEST),
+            )
+
+            async def sign_in() -> object:
+                started = service.start_login()
+                assert isinstance(started, BrowserLoginStart)
+                return await service.complete_login(
+                    code="authorization-code",
+                    state=provider.state,
+                    transaction_cookie=started.transaction_cookie,
+                    previous_session_handle=None,
+                )
+
+            async def log_out_after_the_exchange() -> None:
+                assert await service.apply_back_channel_logout(
+                    _logout_evidence(
+                        now, BackChannelLogoutTarget("sid-a", "subject-a"), token_id="overtaking"
+                    )
+                ) == BackChannelLogoutCompleted(0)
+
+            provider.on_exchange = log_out_after_the_exchange
+            assert await sign_in() == IdentityRejected("invalid_login")
+
+            provider.on_exchange = None
+            provider.evidence = replace(evidence, issued_at=now + timedelta(seconds=1))
+            assert isinstance(await sign_in(), BrowserLoginCompleted)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_logout_replay_marker_prevents_a_later_session_delete(
     runtime_postgres_database_url: str,
 ) -> None:
@@ -482,7 +599,11 @@ def test_logout_replay_marker_prevents_a_later_session_delete(
             ) == BackChannelLogoutApplied(1)
 
             later = _record("replay-later", now)
-            await sessions.replace(previous_handle_digest=None, record=later)
+            await sessions.replace(
+                previous_handle_digest=None,
+                record=later,
+                evidence_issued_at=now + timedelta(seconds=1),
+            )
             assert (
                 type(
                     await logouts.consume_and_delete(
@@ -707,7 +828,8 @@ def test_control_plane_identity_schema_and_runtime_acl_are_exact(
 class _BrowserProvider:
     def __init__(self, evidence: KeycloakBrowserEvidence) -> None:
         self.state = ""
-        self._evidence = evidence
+        self.evidence = evidence
+        self.on_exchange: Callable[[], Awaitable[None]] | None = None
 
     def authorization_url(self, *, state: str, nonce: str, code_challenge: str) -> str:
         del nonce, code_challenge
@@ -718,7 +840,9 @@ class _BrowserProvider:
         self, *, code: str, code_verifier: str, expected_nonce: str
     ) -> KeycloakBrowserEvidence:
         del code, code_verifier, expected_nonce
-        return self._evidence
+        if self.on_exchange is not None:
+            await self.on_exchange()
+        return self.evidence
 
     async def logout_url(self) -> str | None:
         return None
@@ -770,7 +894,10 @@ def _replay_token_ids(database_url: str) -> list[str]:
         psycopg.connect(to_psycopg_connection_string(database_url)) as connection,
         connection.cursor() as cursor,
     ):
-        cursor.execute("SELECT jti FROM ci_coordinator.control_plane_logout_replays ORDER BY jti")
+        cursor.execute(
+            "SELECT jti FROM ci_coordinator.control_plane_logout_replays "
+            "WHERE starts_with(issuer, 'https://') ORDER BY jti"
+        )
         return [row[0] for row in cursor.fetchall()]
 
 

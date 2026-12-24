@@ -210,7 +210,9 @@ handle plaintext, or CSRF secret.
 Session lookup uses trusted database time after compatibility admission.
 Expiry, profile mismatch, malformed state, logout, and key rotation all remove
 authority. Back-channel logout replay identity is durable until no accepted
-clock interpretation can make the token valid.
+clock interpretation can make the token valid. A logout also retains a
+revocation marker for its exact target, so a sign-in whose ID token was issued
+no later than that logout cannot create a session after it.
 
 Anonymous login diagnostics update only fixed hourly counters. They retain the
 bounded inline cleanup of expired diagnostic buckets but neither acquire the
@@ -393,6 +395,7 @@ identity or role policy.
 - key-selection, unknown-`kid`, stale-cache, response-bound, and timeout tests;
 - actor derivation and token-confusion laws;
 - session expiry, profile change, logout, replay, and concurrent replacement;
+- a logout that commits while an earlier sign-in is still in progress;
 - exact cookie, Origin, CSRF, callback multiplicity, and redaction tests;
 - machine role and workload-client allowlist tests;
 - break-glass operation matrix with every forbidden operation;

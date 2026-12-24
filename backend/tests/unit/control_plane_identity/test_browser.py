@@ -678,7 +678,9 @@ class _Sessions:
         *,
         previous_handle_digest: bytes | None,
         record: ControlPlaneSessionRecord,
+        evidence_issued_at: datetime,
     ) -> None:
+        del evidence_issued_at
         if self.replace_error is not None:
             raise self.replace_error
         if previous_handle_digest is not None:

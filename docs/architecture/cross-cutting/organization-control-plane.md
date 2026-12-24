@@ -209,14 +209,28 @@ skew. Its `jti` is retained durably until the token can no longer satisfy the
 expiration, maximum-age, and clock-skew policy. The admitted token then deletes
 every session matching the exact `(issuer, sid)` or authorized subject-wide
 form.
+
+Evidence acquired before a logout cannot create a later session. The logout
+transaction also retains a revocation marker for its exact target and `iat`.
+Session insertion takes the same lock and rejects an ID token whose `iat` is not
+later than a retained marker for its `(issuer, sid)`, `(issuer, sub)` or
+`(issuer, sid, sub)`; the browser then starts a new sign-in. Both instants come
+from the issuer, so coordinator clock skew does not affect the comparison, and
+an equal second is refused. A sign-in after the logout has a later `iat` and
+succeeds. A marker is kept for 15 minutes, far longer than one callback request
+can hold an ID token. Falsifiers are a session created from an ID token issued
+no later than an acknowledged logout of the same target, and a refused session
+for another target or for a later ID token.
+
 RP-initiated logout deletes local authority first, then uses the discovered
 logout endpoint with the exact client id and registered post-logout URI.
 Failure of remote logout cannot restore the local session.
 
 Short lifetime plus back-channel logout bounds the residual revocation window.
-Immediate revocation is not claimed. If an owner later requires a smaller
-window than this bound, token introspection or per-command reauthentication
-becomes a new requirement rather than an implicit implementation detail.
+Revocation before the provider's logout token arrives is not claimed. If an
+owner later requires a smaller window than this bound, token introspection or
+per-command reauthentication becomes a new requirement rather than an implicit
+implementation detail.
 
 ### 4.2 Browser Request Integrity
 
