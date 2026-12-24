@@ -244,9 +244,8 @@ async def _admit_override_request(
     if not dependencies.mutation_admission.admits(request, authentication):
         return ForbiddenIdentity()
     if isinstance(authentication, BreakGlassPrincipal):
-        return (
-            authentication if kind in {"force_full_ci", "disable_omission"} else ForbiddenIdentity()
-        )
+        # The override use case limits this actor and records every refusal.
+        return authentication
     required_roles: frozenset[ControlPlaneRole] = (
         frozenset({"activate", "override"})
         if kind == "enable_omission"

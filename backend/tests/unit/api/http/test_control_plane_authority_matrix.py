@@ -378,6 +378,8 @@ _CONTROL_PLANE_OPERATIONS = (
             "kind": "enable_omission",
             "overrideId": "override_" + "e" * 32,
         },
+        # Only its audited use case may refuse this command to the emergency credential.
+        emergency=True,
     ),
     # Ending the caller's own browser session needs identity and request binding, not a role.
     _Operation("POST", "/api/v1/auth/keycloak/logout", frozenset(), body={}, human_only=True),
@@ -537,7 +539,7 @@ def test_workload_mutation_rejects_a_browser_origin(operation: _Operation) -> No
 
 
 @pytest.mark.parametrize("operation", _CONTROL_PLANE_OPERATIONS, ids=str)
-def test_break_glass_reaches_only_emergency_overrides(operation: _Operation) -> None:
+def test_break_glass_reaches_only_the_override_use_case(operation: _Operation) -> None:
     _, reached = _send(operation, {"Authorization": f"Bearer {_BREAK_GLASS}"})
 
     assert reached is operation.emergency
