@@ -179,6 +179,40 @@ def test_process_admission_rejects_concurrent_work_without_queueing(
     asyncio.run(scenario())
 
 
+def test_cancelled_admission_releases_the_process_gate_for_the_next_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        command = webhook_command()
+        prepared = _prepare_webhook_in_worker(
+            command.headers, command.raw_body, SECRET, NOW, load_bundled_profile()
+        )
+        started = asyncio.Event()
+        cancelled_deliveries = ClaimingDeliveries()
+
+        async def run_until_cancelled(*_: object, **__: object) -> object:
+            started.set()
+            return await asyncio.Event().wait()
+
+        async def run_sync(*_: object, **__: object) -> object:
+            return prepared
+
+        monkeypatch.setattr(to_process, "run_sync", run_until_cancelled)
+        cancelled = asyncio.create_task(_admission(cancelled_deliveries)(command))
+        await started.wait()
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        assert cancelled_deliveries.claims == []
+
+        monkeypatch.setattr(to_process, "run_sync", run_sync)
+        accepted = ClaimingDeliveries()
+        assert isinstance(await _admission(accepted)(command), SeedIngestion)
+        assert len(accepted.claims) == 1
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("failure_type", [BrokenWorkerProcess, OSError])
 def test_worker_failure_is_typed_unavailability(
     monkeypatch: pytest.MonkeyPatch,
