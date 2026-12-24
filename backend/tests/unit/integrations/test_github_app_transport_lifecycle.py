@@ -216,7 +216,7 @@ def test_factory_bounds_failed_refresh_registry_and_does_not_render_secrets() ->
 def test_cache_ceiling_counts_all_grants_not_installations(monkeypatch: pytest.MonkeyPatch) -> None:
     assert GITHUB_MAXIMUM_CACHED_INSTALLATIONS == 1_024
 
-    def app_jwt(_app_id: str, _private_key: str, _now: datetime) -> str:
+    def app_jwt(_app_id: str, _signing_key: object, _now: datetime) -> str:
         return "synthetic-app-token"
 
     monkeypatch.setattr(credential_module, "_issue_app_jwt", app_jwt)

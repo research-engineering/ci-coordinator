@@ -288,7 +288,9 @@ The application JWT has `alg = RS256`, `iat = now - 60 seconds`, bounded
 `exp`, and the configured app identifier as `iss`. The implementation requests
 an installation token only from the fixed GitHub.com REST endpoint and sends
 that token only in the generated bearer header. It never returns, logs, or
-embeds either credential in a public result or exception.
+embeds either credential in a public result or exception. The private key is
+imported once per factory; a key that cannot be imported makes every credential
+unavailable.
 
 The versioned machine profile
 `docs/specs/ci-coordinator-runtime/github-app-transport-profile.v1.json` owns

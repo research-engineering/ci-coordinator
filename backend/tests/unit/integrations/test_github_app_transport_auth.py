@@ -7,6 +7,7 @@ from datetime import timedelta
 import httpx2 as httpx
 import jwt
 import pytest
+from joserfc.jwk import RSAKey
 
 from ci_coordinator.integrations.github import (
     GitHubAppTransportFactory,
@@ -112,6 +113,62 @@ def test_factory_issues_bound_app_jwt_and_authenticated_api_request() -> None:
         assert INSTALLATION_TOKEN not in repr(factory)
 
     asyncio.run(scenario())
+
+
+def test_factory_imports_its_private_key_once_for_all_app_and_installation_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    imports = 0
+
+    class CountingKey:
+        @staticmethod
+        def import_key(value: str) -> RSAKey:
+            nonlocal imports
+            imports += 1
+            return RSAKey.import_key(value)
+
+    monkeypatch.setattr(credential_module, "RSAKey", CountingKey)
+
+    async def scenario() -> None:
+        private_key = _private_key()
+        app_tokens: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.startswith("/app/"):
+                app_tokens.append(request.headers["Authorization"].removeprefix("Bearer "))
+            if request.url.path.endswith("/access_tokens"):
+                return _token_response()
+            return _api_response()
+
+        factory = _factory(private_key, httpx.MockTransport(handler))
+        try:
+            for repository_id in (11, 12):
+                result = await factory.for_installation(77, repository_id=repository_id).send(
+                    _request(path=f"/repositories/{repository_id}")
+                )
+                assert isinstance(result, GitHubResponse)
+            identity = GitHubRequest(
+                "app_identity.get_installation",
+                "GET",
+                "/app/installations/77",
+                GITHUB_API_VERSION,
+            )
+            assert isinstance(await factory.for_app().send(identity), GitHubResponse)
+        finally:
+            await factory.aclose()
+
+        assert len(app_tokens) == 3
+        for token in app_tokens:
+            claims = jwt.decode(
+                token,
+                private_key.public_key(),
+                algorithms=["RS256"],
+                options={"verify_exp": False},
+            )
+            assert claims["iss"] == APP_ID
+
+    asyncio.run(scenario())
+    assert imports == 1
 
 
 def test_factory_rejects_identity_before_allocating_an_http_client(
