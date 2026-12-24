@@ -96,7 +96,9 @@ timestamp emitted by its version command when available; that preliminary
 metadata does not prove the exact snapshot consumed by a later scan.
 Grype separately enforces its
 existing maximum database age of 24 hours and retains its database timestamp
-and checksum. A new advisory can invalidate an earlier observation even when
+and checksum. The database is rebuilt every day even when one source could not
+be refreshed, so the gate also requires Ubuntu data at most three days old and
+retains its age. A new advisory can invalidate an earlier observation even when
 the source and locks have not changed.
 
 Use GitHub Actions email/web notifications with failed-workflow notifications
