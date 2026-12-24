@@ -87,7 +87,11 @@ keyboard position in the content it changed:
 - a removed control hands focus to the closest surviving section declared with
   `tabindex="-1"`, or to the first rendered heading or field set legend there;
 - a control disabled during its request gets focus back when it is enabled and
-  no key is held, or yields to that content after one second;
+  no key is held, however long the request takes. After one second its container
+  holds the position until then, also when the control stays disabled;
+- neither of these moves scrolls the page away from the place where the operator
+  acted. A removed control scrolls to its landing content only if the operator
+  has not scrolled since acting;
 - focus never moves to another control, where a held Enter would activate it,
   and never returns after the operator focused or pressed something else.
 

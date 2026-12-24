@@ -9,8 +9,9 @@ const PENDING_LIMIT_MS = 1_000;
  *
  * A removed control hands focus to the closest content that survived it: a section with
  * tabindex -1 or a heading, never another control, because a held Enter would activate it.
- * A control disabled by its own action gets focus back once it is enabled and no key is held,
- * or yields to that same content after a second. An operator who moved on is not interrupted.
+ * A control disabled by its own action gets focus back once it is enabled and no key is held.
+ * After a second its container holds the position until then, so the page stays where it is.
+ * An operator who moved on is not interrupted, and one who scrolled on is not scrolled back.
  */
 export function useFocusContinuity(root: RefObject<HTMLElement | null>) {
   useEffect(() => {
@@ -18,12 +19,15 @@ export function useFocusContinuity(root: RefObject<HTMLElement | null>) {
     if (!region) return;
     let control: HTMLElement | undefined;
     let ancestors: HTMLElement[] = [];
+    let holder: HTMLElement | undefined;
     let keyHeld = false;
+    let scrolled = false;
     let pending: ReturnType<typeof setTimeout> | undefined;
 
     function track(element: HTMLElement | undefined) {
       clearTimeout(pending);
       pending = undefined;
+      release();
       control = element;
       ancestors = [];
       for (let parent = element?.parentElement; parent; parent = parent.parentElement) {
@@ -31,25 +35,48 @@ export function useFocusContinuity(root: RefObject<HTMLElement | null>) {
         if (parent === region) break;
       }
     }
+    function release() {
+      holder?.removeAttribute("tabindex");
+      holder = undefined;
+    }
     function land() {
+      release();
+      const targets = ancestors.filter((element) => element.isConnected).map(landing);
+      moveFocus(
+        targets.find((element) => element !== undefined),
+        scrolled,
+      );
+    }
+    function hold() {
+      pending = undefined;
       if (!focusIsLost()) return;
-      const target = ancestors.filter((element) => element.isConnected).map(landing);
-      target.find((element) => element !== undefined)?.focus();
+      release();
+      holder = ancestors.find((element) => !element.matches(":disabled, [tabindex]"));
+      moveFocus(holder, true);
     }
     function restore() {
-      if (!control || !focusIsLost()) return;
+      if (!control || !(focusIsLost() || document.activeElement === holder)) return;
       if (!control.isConnected) land();
-      else if (control.matches(":disabled")) pending ??= setTimeout(land, PENDING_LIMIT_MS);
-      else if (!keyHeld) control.focus();
+      else if (!control.matches(":disabled")) {
+        if (!keyHeld) control.focus({ preventScroll: true });
+      } else if (focusIsLost()) pending ??= setTimeout(hold, PENDING_LIMIT_MS);
     }
     function focused({ target }: FocusEvent) {
+      if (target === holder) return;
       track(target instanceof HTMLElement && region?.contains(target) ? target : undefined);
     }
     function pointed({ target }: PointerEvent) {
+      scrolled = false;
       if (!(target instanceof Node && control?.contains(target))) track(undefined);
+    }
+    function wheeled() {
+      scrolled = true;
     }
     function pressed() {
       keyHeld = true;
+      // Outside the Tab order there is no control, so the key can only scroll the page.
+      const active = document.activeElement;
+      scrolled = !(active instanceof HTMLElement && active.tabIndex >= 0);
     }
     function released() {
       keyHeld = false;
@@ -63,6 +90,7 @@ export function useFocusContinuity(root: RefObject<HTMLElement | null>) {
     });
     document.addEventListener("focusin", focused);
     document.addEventListener("pointerdown", pointed);
+    document.addEventListener("wheel", wheeled, { passive: true });
     document.addEventListener("keydown", pressed, true);
     document.addEventListener("keyup", released, true);
     return () => {
@@ -70,6 +98,7 @@ export function useFocusContinuity(root: RefObject<HTMLElement | null>) {
       updates.disconnect();
       document.removeEventListener("focusin", focused);
       document.removeEventListener("pointerdown", pointed);
+      document.removeEventListener("wheel", wheeled);
       document.removeEventListener("keydown", pressed, true);
       document.removeEventListener("keyup", released, true);
     };
@@ -82,11 +111,13 @@ function focusIsLost(): boolean {
 }
 
 function landing(container: HTMLElement): HTMLElement | undefined {
-  const target = container.matches("section[tabindex='-1']")
-    ? container
-    : Array.from(container.querySelectorAll<HTMLElement>(LANDINGS)).find(
-        (element) => element.closest(UNAVAILABLE) === null,
-      );
+  if (container.matches("section[tabindex='-1']")) return container;
+  return Array.from(container.querySelectorAll<HTMLElement>(LANDINGS)).find(
+    (element) => element.closest(UNAVAILABLE) === null,
+  );
+}
+
+function moveFocus(target: HTMLElement | undefined, preventScroll: boolean) {
   if (target && !target.hasAttribute("tabindex")) target.tabIndex = -1;
-  return target;
+  target?.focus({ preventScroll });
 }

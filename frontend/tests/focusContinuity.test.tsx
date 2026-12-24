@@ -9,6 +9,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -118,17 +119,79 @@ test("a control disabled by its own action gets focus back only after the key is
   active.mockRestore();
 });
 
-test("a control that stays disabled yields to its heading", async () => {
+test("the container of a disabled control holds its position until it is enabled", async () => {
   const view = render(<Shell>{action()}</Shell>);
-  button("Action").focus();
+  const control = button("Action");
+  const container = control.parentElement;
+  if (!container) throw new Error("The control has no container");
+  const focus = vi.spyOn(HTMLElement.prototype, "focus");
+  control.focus();
   await show(view, action(true));
   await act(() => vi.advanceTimersByTimeAsync(999));
-  expect(heading("Panel")).not.toHaveFocus();
+  expect(container).not.toHaveFocus();
   await act(() => vi.advanceTimersByTimeAsync(1));
-  expect(heading("Panel")).toHaveFocus();
+  expect(container).toHaveFocus();
+  fireEvent.keyDown(container, { key: "Enter" });
   await show(view, action());
-  expect(heading("Panel")).toHaveFocus();
+  expect(container).toHaveFocus();
+  fireEvent.keyUp(container, { key: "Enter" });
+  expect(control).toHaveFocus();
+  expect(container).not.toHaveAttribute("tabindex");
+  // Neither move scrolls the page away from the place where the operator acted.
+  expect(focus.mock.calls).toEqual([[], [{ preventScroll: true }], [{ preventScroll: true }]]);
 });
+
+test("a disabled field set does not hold the position of its own control", async () => {
+  const fields = (disabled: boolean) => (
+    <form aria-label="Settings">
+      <fieldset disabled={disabled}>
+        <button type="button">Add</button>
+      </fieldset>
+    </form>
+  );
+  const view = render(<Shell>{fields(false)}</Shell>);
+  button("Add").focus();
+  await show(view, fields(true));
+  await act(() => vi.advanceTimersByTimeAsync(1_000));
+  expect(screen.getByRole("form", { name: "Settings" })).toHaveFocus();
+  await show(view, fields(false));
+  expect(button("Add")).toHaveFocus();
+});
+
+const interim: readonly (readonly [string, boolean, () => unknown])[] = [
+  ["nothing else", false, () => undefined],
+  ["a second of waiting", false, () => act(() => vi.advanceTimersByTimeAsync(1_000))],
+  ["a wheel turn", true, () => fireEvent.wheel(document.body)],
+  [
+    "a scrolling key",
+    true,
+    async () => {
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "PageDown" });
+    },
+  ],
+];
+test.each(interim)(
+  "a control removed after %s hands focus to its heading with scrolling prevented: %s",
+  async (_, preventScroll, happen) => {
+    const view = render(<Shell>{action()}</Shell>);
+    button("Action").focus();
+    fireEvent.keyDown(button("Action"), { key: "Enter" });
+    fireEvent.keyUp(button("Action"), { key: "Enter" });
+    await show(view, action(true));
+    await happen();
+    const focus = vi.spyOn(heading("Panel"), "focus");
+    await show(
+      view,
+      <section>
+        <h2>Panel</h2>
+      </section>,
+    );
+    expect(focus).toHaveBeenCalledOnce();
+    expect(focus.mock.lastCall?.[0]?.preventScroll ?? false).toBe(preventScroll);
+    expect(heading("Panel")).toHaveFocus();
+  },
+);
 
 test.each(["Other", "Outside"])("focus moved to %s is not taken back", async (name) => {
   const view = render(<Shell>{action()}</Shell>);

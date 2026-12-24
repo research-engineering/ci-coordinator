@@ -12,6 +12,7 @@ import {
 } from "../configurationFixture";
 import { budgetPolicies, budgetSignals } from "../economicsBudgetFixture";
 import {
+  economicsDiscovery,
   economicsMeasurements,
   economicsReport,
   economicsReportPage,
@@ -35,17 +36,25 @@ import { purposeSnapshot } from "../purposeSettingsFixture";
 
 const SCOPE = { installationId: 1, repositoryId: 1 };
 const RESPONSE_DELAY_MS = 150;
+/** Outlasts the second after which its container holds the position of a disabled control. */
+const SLOW_RESPONSE_MS = 2_000;
 const latest = economicsSource(4220);
 
 /** Serves the read models of every exercised view and delays each response visibly. */
-async function serve(page: Page, command: (route: Route, url: URL) => object | undefined) {
+async function serve(
+  page: Page,
+  command: (route: Route, url: URL) => object | undefined,
+  commandDelay = RESPONSE_DELAY_MS,
+) {
   await page.clock.setFixedTime("2026-09-13T12:00:00Z");
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
-    await new Promise((resolve) => setTimeout(resolve, RESPONSE_DELAY_MS));
+    const isCommand = route.request().method() !== "GET";
+    const delay = isCommand ? commandDelay : RESPONSE_DELAY_MS;
+    await new Promise((resolve) => setTimeout(resolve, delay));
     const headers = { "cache-control": "no-store" };
-    if (route.request().method() !== "GET") {
+    if (isCommand) {
       const reply = command(route, url);
       if (!reply) throw new Error(`Unexpected command ${path}`);
       return route.fulfill({ headers, ...reply });
@@ -284,12 +293,9 @@ test("a saved or refused budget policy keeps the keyboard in the policy panel", 
   await open(page, `${repository("economics")}&economicsTab=budgets`);
   const policies = heading(page, "Budget policies");
   await press(page, button(page, "Edit backend-cpu"), button(page, "Save policy"), policies);
-  await press(
-    page,
-    button(page, "Save policy"),
-    page.getByText("The policy changed. Reload before editing again."),
-    heading(page, "Edit backend-cpu"),
-  );
+  const save = button(page, "Save policy");
+  const refusal = page.getByText("The policy changed. Reload before editing again.");
+  await press(page, save, refusal, save.locator(".."));
   outcome = "committed";
   await press(page, button(page, "Reload policies"), button(page, "Edit backend-cpu"), policies);
   await button(page, "Edit backend-cpu").click();
@@ -410,4 +416,95 @@ test("copying an identifier returns to the same control", async ({ context, page
   await page.getByText("Evidence identity", { exact: true }).click();
   const copy = button(page, /^Copy identifier/).first();
   await press(page, copy, page.getByText("Copied", { exact: true }), copy);
+});
+
+/** Discovers a full provider page and returns a control far below the panel heading. */
+async function discoverRuns(page: Page, commandDelay: number, run: number) {
+  const source = (id: number, runCreatedAt: string) => ({ ...economicsSource(id), runCreatedAt });
+  await serve(
+    page,
+    (route, url) => {
+      const body = route.request().postDataJSON();
+      if (url.pathname.endsWith("/source-discovery"))
+        return {
+          json: {
+            ...economicsDiscovery(
+              Array.from({ length: 100 }, (_, index) => source(4101 + index, body.createdFrom)),
+            ),
+            ...body,
+          },
+        };
+      return {
+        status: 201,
+        json: {
+          schemaVersion: "ci-economics-source-registration/v2",
+          source: economicsSource(body.workflowRunId),
+          outcome: "registered",
+        },
+      };
+    },
+    commandDelay,
+  );
+  await open(page, `${repository("economics")}&economicsTab=discover`);
+  await button(page, "Search").click();
+  const register = button(page, `Register run ${run}, attempt 2`);
+  await register.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  await expect(heading(page, "Discover runs")).not.toBeInViewport();
+  return register;
+}
+const scrollTop = (page: Page) => page.evaluate(() => scrollY);
+const registered = (page: Page) => page.getByText("Registered for collection", { exact: true });
+
+for (const device of ["keyboard", "pointer"] as const)
+  test(`a slow answer to the ${device} keeps the operator at the row of a long list`, async ({
+    page,
+  }) => {
+    const register = await discoverRuns(page, SLOW_RESPONSE_MS, 4180);
+    const position = await scrollTop(page);
+    if (device === "keyboard") {
+      await register.focus();
+      await page.keyboard.press("Enter");
+    } else await register.click();
+    await expect(register).toBeDisabled();
+    await expect(register.locator("..")).toBeFocused();
+    expect(await scrollTop(page)).toBe(position);
+    await expect(registered(page)).toBeVisible();
+    await expect(register).toBeFocused();
+    expect(await scrollTop(page)).toBe(position);
+    await page.keyboard.press("Tab");
+    await expect(button(page, "Register run 4181, attempt 2")).toBeFocused();
+  });
+
+test("an answer does not scroll an operator back who scrolled on", async ({ page }) => {
+  const register = await discoverRuns(page, 700, 4110);
+  await register.click();
+  await expect(register).toBeDisabled();
+  await page.mouse.wheel(0, 2_000);
+  await expect(register).not.toBeInViewport();
+  const position = await scrollTop(page);
+  await expect(registered(page)).toBeVisible();
+  await expect(register).toBeFocused();
+  expect(await scrollTop(page)).toBe(position);
+});
+
+test("an action in place gets its control back after a slow answer", async ({ page }) => {
+  await serve(
+    page,
+    (route) => {
+      const { source, sourceFormat } = route.request().postDataJSON();
+      return { json: configValidation(source, sourceFormat) };
+    },
+    SLOW_RESPONSE_MS,
+  );
+  await open(page, repository("configuration"));
+  await page.getByRole("combobox", { name: "Source format" }).selectOption("json");
+  await page.getByRole("textbox", { name: "Source", exact: true }).fill(configurationSource);
+  const validate = button(page, "Validate source");
+  await validate.focus();
+  const position = await scrollTop(page);
+  await page.keyboard.press("Enter");
+  await expect(button(page, "Reading source").locator("..")).toBeFocused();
+  await expect(page.getByText(/^Source validated for repository/)).toBeVisible();
+  await expect(validate).toBeFocused();
+  expect(await scrollTop(page)).toBe(position);
 });
