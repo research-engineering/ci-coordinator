@@ -49,9 +49,13 @@ from the build topology:
 - `noUncheckedSideEffectImports` rejects unresolved asset imports;
 - `vite/client` admits the supported CSS import contract;
 - `noImplicitReturns` rejects partial control-flow results;
-- `noPropertyAccessFromIndexSignature` preserves declared-key intent; and
+- `noPropertyAccessFromIndexSignature` preserves declared-key intent;
 - explicit `rootDir`, runtime libraries, and test-framework type entrypoints
-  prevent ambient or layout-dependent changes.
+  prevent ambient or layout-dependent changes; and
+- `tsconfig.app.json` compiles `src` alone and without Node.js or test-runner
+  types, so browser code cannot name a global that only those hosts provide.
+  `tsconfig.node.json` owns the tests, the development harness and the tool
+  configurations, and includes `src` because they import it.
 
 Native TypeScript 7 stable type ordering is mandatory and recorded explicitly.
 Third-party declarations remain inside the proof surface rather than being
