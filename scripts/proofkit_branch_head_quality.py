@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from scripts.bounded_git import capture_git_text
+from scripts.bounded_process import spawn
 from scripts.mutation.detached_worktree_lifecycle import DetachedWorktreeLifecycle
 from scripts.proofkit_branch_head_range import (
     BranchHeadReceipt,
@@ -22,6 +24,10 @@ from scripts.quality_plan import (
 ReceiptReader = Callable[[Path, Mapping[str, str]], BranchHeadReceipt]
 CommandExecutor = Callable[[WitnessCommand], None]
 ReceiptWriter = Callable[[str], None]
+
+_NATIVE_TIMEOUT_COMMAND_ID = "python.native-timeout"
+# Ubuntu keeps GNU timeout beside the uutils one as gnutimeout; Homebrew installs it as gtimeout.
+_GNU_TIMEOUT_CANDIDATES = ("/usr/bin/gnutimeout", "gtimeout", "timeout")
 
 
 def run_branch_head_quality(
@@ -47,8 +53,11 @@ def run_branch_head_quality(
         lifecycle.assert_running()
         assert_tracked_tree_clean(root, "before branch-head quality")
         lifecycle.assert_running()
+        commands = load_quality_plan(root).branch_head_commands()
+        if any(command.command_id == _NATIVE_TIMEOUT_COMMAND_ID for command in commands):
+            admit_gnu_timeout(environment.get("PATH", os.defpath))
         executor = execute_command or _lifecycle_executor(lifecycle, environment)
-        for command in load_quality_plan(root).branch_head_commands():
+        for command in commands:
             executor(command)
 
         if lifecycle.received_signal is None:
@@ -104,6 +113,34 @@ def assert_tracked_tree_clean(repository_root: Path, stage: str) -> None:
             f"{stage}: index flags hide tracked files from the cleanliness check: "
             + ", ".join(hidden[:10])
         )
+
+
+def admit_gnu_timeout(search_path: str) -> tuple[str, str]:
+    """Return the watchdog of the native timeout witness and its version line."""
+    for candidate in _GNU_TIMEOUT_CANDIDATES:
+        provider = shutil.which(candidate, path=search_path)
+        if provider is None:
+            continue
+        result = spawn(
+            provider,
+            ("--version",),
+            cwd=Path("/"),
+            env={"PATH": search_path},
+            max_buffer=4096,
+            timeout_seconds=5,
+        )
+        header = result.stdout.partition("\n")[0]
+        if (
+            result.status == 0
+            and result.error is None
+            and not result.stderr
+            and header.startswith("timeout (GNU coreutils) ")
+        ):
+            return provider, header
+    raise RuntimeError(
+        "the native timeout witness requires GNU timeout from GNU coreutils "
+        "(gnutimeout, gtimeout or timeout)"
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -11,6 +11,7 @@ import pytest
 import scripts.proofkit_branch_head_quality as branch_quality
 from scripts.mutation.detached_worktree_lifecycle import CleanupResult, DetachedWorktreeLifecycle
 from scripts.proofkit_branch_head_quality import (
+    admit_gnu_timeout,
     assert_tracked_tree_clean,
     run_branch_head_quality,
 )
@@ -113,12 +114,15 @@ def _run_plan(
     root: Path,
     monkeypatch: pytest.MonkeyPatch,
     execute: Callable[[WitnessCommand], None],
+    *,
+    command_id: str = "probe",
+    search_path: str = os.defpath,
 ) -> tuple[BranchHeadReceipt | BaseException, list[str]]:
     """Run the real owner over one command; only the command catalog is substituted."""
     base, head = _git(root, "rev-parse", "HEAD^"), _git(root, "rev-parse", "HEAD")
     command = WitnessCommand(
         cache_policy="read-only",
-        command_id="probe",
+        command_id=command_id,
         credential_class="none",
         environment_allowlist=("PATH",),
         environment_classes=("local-python",),
@@ -135,6 +139,7 @@ def _run_plan(
         result: BranchHeadReceipt | BaseException = run_branch_head_quality(
             root,
             environment={
+                "PATH": search_path,
                 "PROOFKIT_BASE_REF": base,
                 "PROOFKIT_HEAD_REF": head,
             },
@@ -249,6 +254,50 @@ def test_failed_cleanup_suppresses_the_receipt_and_keeps_an_earlier_failure(
         else "branch-head quality lifecycle cleanup failed"
     )
     assert receipts == []
+
+
+def _install_program(directory: Path, name: str, version: str) -> Path:
+    directory.mkdir(exist_ok=True)
+    program = directory / name
+    program.write_text(f"#!/bin/sh\nprintf '%s\\n' '{version}'\n", encoding="utf-8")
+    program.chmod(0o755)
+    return program
+
+
+def test_branch_head_rejects_a_host_without_gnu_timeout_before_the_first_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "repository"
+    root.mkdir()
+    base, head = _repository(root)
+    # The absolute Ubuntu path is outside the search path that this probe controls.
+    searched = [name for name in branch_quality._GNU_TIMEOUT_CANDIDATES if "/" not in name]
+    monkeypatch.setattr(branch_quality, "_GNU_TIMEOUT_CANDIDATES", searched)
+    programs = tmp_path / "bin"
+    _install_program(programs, "timeout", "timeout (uutils coreutils) 0.9.0")
+    executed: list[str] = []
+
+    def run() -> tuple[BranchHeadReceipt | BaseException, list[str]]:
+        return _run_plan(
+            root,
+            monkeypatch,
+            lambda command: executed.append(command.command_id),
+            command_id="python.native-timeout",
+            search_path=str(programs),
+        )
+
+    result, receipts = run()
+    assert isinstance(result, RuntimeError)
+    assert "requires GNU timeout" in str(result)
+    assert (executed, receipts) == ([], [])
+
+    header = "timeout (GNU coreutils) 9.7"
+    provider = _install_program(programs, "gtimeout", header)
+    assert admit_gnu_timeout(str(programs)) == (str(provider), header)
+    result, receipts = run()
+    assert result == BranchHeadReceipt(base, 1, head)
+    assert executed == ["python.native-timeout"]
+    assert len(receipts) == 1
 
 
 def test_branch_head_installs_signal_authority_before_preflight_and_always_cleans_up(

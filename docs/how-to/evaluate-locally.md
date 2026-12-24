@@ -187,8 +187,9 @@ CI=true PROOFKIT_BASE_REF="$BASE_SHA" PROOFKIT_HEAD_REF="$HEAD_SHA" \
 ```
 
 `browser:install` explicitly provisions the admitted Chromium provider before
-the branch-head browser witness. The full plan requires Docker and external
-registries. `dependency_audit` is a separate network-dependent advisory
+the branch-head browser witness. The full plan requires Docker, external
+registries and GNU `timeout`; on macOS install GNU coreutils, which provides it
+as `gtimeout`. `dependency_audit` is a separate network-dependent advisory
 witness and must be reported unavailable, not silently omitted, when its
 provider cannot be reached.
 

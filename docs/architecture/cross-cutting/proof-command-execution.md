@@ -34,7 +34,9 @@ sessions such as Compose Watch, target-repository workflow jobs, provider
 runners, or deployment isolation.
 
 Supported hosts are Linux and macOS. Windows and musl remain outside the
-tooling support contract.
+tooling support contract. The branch-head sequence also needs GNU `timeout`,
+which macOS does not include. Its owner admits that program before the first
+command, so a host without it is rejected before the plan starts.
 
 ## 3. Model
 
