@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { GovernanceComparisonResult } from "../../api/governanceComparison/client";
 import type { WorkbenchScope } from "../../api/workbench/client";
+import { IdentityDisclosure } from "../../components/IdentityDisclosure";
 import { LoadingState } from "../../components/LoadingState";
 import { StatusBadge } from "../../components/StatusBadge";
 import { formatDateTime } from "../../domain/format";
@@ -129,7 +130,7 @@ function GovernanceResult({
         <SummaryItem label="Classic branch protection" value="Not observed" />
         <SummaryItem label="GitHub API" value={observation.apiVersion} />
         <SummaryItem label="Observed" value={formatDateTime(observation.observedAt)} />
-        <SummaryItem label="State digest" value={observation.stateDigest} code />
+        <SummaryItem label="State digest" value={observation.stateDigest} identity />
       </dl>
       <div className="governance-boundary" role="status">
         <AlertTriangle aria-hidden="true" />
@@ -169,18 +170,18 @@ function GovernanceResult({
 }
 
 function SummaryItem({
-  code = false,
+  identity = false,
   label,
   value,
 }: {
-  readonly code?: boolean;
+  readonly identity?: boolean;
   readonly label: string;
   readonly value: string;
 }) {
   return (
     <div>
       <dt>{label}</dt>
-      <dd>{code ? <code>{value}</code> : value}</dd>
+      <dd>{identity ? <IdentityDisclosure value={value} /> : value}</dd>
     </div>
   );
 }

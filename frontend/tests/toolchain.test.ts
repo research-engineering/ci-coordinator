@@ -63,6 +63,20 @@ test("binds the OpenAPI generator to bounded brace expansion", () => {
   expect(minimatch("service/api.yaml", "service/{api,worker}.yaml")).toBe(true);
 });
 
+test("keeps Node.js and test-runner types out of the browser project", () => {
+  const compiled = (project: string) =>
+    execFileSync(
+      resolve(frontendRoot, "node_modules/.bin/tsc"),
+      ["--project", project, "--listFilesOnly"],
+      processOptions,
+    ).split("\n");
+  const foreign = /\/(?:@types\/node|vitest)\//;
+  const browser = compiled("tsconfig.app.json");
+  expect(browser).toContain(resolve(frontendRoot, "src/main.tsx"));
+  expect(browser.filter((file) => foreign.test(file))).toEqual([]);
+  expect(compiled("tsconfig.node.json").some((file) => foreign.test(file))).toBe(true);
+});
+
 function readManifest(relativePath: string): PackageManifest {
   return JSON.parse(readFileSync(resolve(frontendRoot, relativePath), "utf8")) as PackageManifest;
 }

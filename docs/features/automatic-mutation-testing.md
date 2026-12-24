@@ -26,7 +26,7 @@ that merely matches the current implementation.
 | Owner                       | Initial scope                   | Native mechanism                                               |
 |-----------------------------|---------------------------------|----------------------------------------------------------------|
 | Python configuration        | `kernel/admission.py`           | mutmut 3.8.0 with pytest                                       |
-| Frontend configuration      | `api/shared/operationId.ts`     | StrykerJS 10.0.0 with Vitest                                   |
+| Frontend configuration      | `api/shared/operationId.ts`     | StrykerJS 10.1.1 with Vitest                                   |
 | Execution and observation   | `scripts/automatic_mutation.py` | Existing bounded process executor; Pydantic report projections |
 | Mandatory domain falsifiers | Existing eight mutation suites  | Unchanged curated manifests and runner                         |
 
@@ -43,9 +43,12 @@ or silently reused. No incremental result cache is restored.
 The Python native report is an exact nine-counter projection. Unknown, empty,
 inconsistent, interrupted, suspicious or crashed results are rejected. The
 Stryker version-1.0 projection requires the configured file, unique mutant IDs,
-known statuses and no pending or runtime-error results. Both profiles require
-at least one normally resolved mutant. Missing reports and failed commands
-cannot become observations.
+known statuses and no pending or runtime-error results. Every killed or survived
+Stryker mutant must also report at least one completed test: a runner whose test
+filter matches nothing would otherwise report every mutant as survived. Stryker
+10.1.1 is the first release whose Vitest adapter selects suite-scoped tests by
+the names Vitest 5 uses. Both profiles require at least one normally resolved
+mutant. Missing reports and failed commands cannot become observations.
 
 These projections are intentionally not a second complete upstream schema.
 Additional Stryker source, location and presentation metadata remains in its

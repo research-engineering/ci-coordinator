@@ -42,7 +42,10 @@ const cases = [
   ["awaited thenable", "await thenable;", 0],
   ["imported socket close", "socket.close();", 1],
   ["returned socket close with error owner", "return socket.close().catch(report);", 0],
+  ["waived promise", `// eslint-disable-next-line ${rule}\nwork();`, 1],
 ];
+// The notice about a refused source comment accompanies the verdict and does not replace it.
+const refusedComment = /^'.+' has no effect because you have 'noInlineConfig' setting in /;
 
 for (const path of ["src/App.tsx", "tests/historyRead.test.tsx", "dev/network.ts"]) {
   const config = await eslint.calculateConfigForFile(resolve(root, path));
@@ -59,11 +62,13 @@ for (const [name, statement, errors] of cases) {
   );
   assert.equal(results.length, 1, `${name}: exactly one lint result`);
   assert.deepEqual(
-    results[0].messages.map(({ ruleId, severity, fatal }) => ({
-      ruleId,
-      severity,
-      fatal: !!fatal,
-    })),
+    results[0].messages
+      .filter(({ ruleId, message }) => ruleId !== null || !refusedComment.test(message))
+      .map(({ ruleId, severity, fatal }) => ({
+        ruleId,
+        severity,
+        fatal: !!fatal,
+      })),
     Array.from({ length: errors }, () => ({ ruleId: rule, severity: 2, fatal: false })),
     name,
   );

@@ -130,6 +130,18 @@ test.each(["capacity_reached", "revision_conflict", "unsupported_gap"])(
   },
 );
 
+test("a refusal for another operation is not the outcome of this one", async () => {
+  const value = { outcome: "revision_conflict", operationId: "other", receipt: null };
+  expect(gapRepairResultSchema.safeParse(value).success).toBe(true);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(value, { status: 409 })),
+  );
+  expect((await retryArchiveGaps(request, intervals, "c".repeat(43))).kind).toBe(
+    "invalid-response",
+  );
+});
+
 test.each([
   { gapIds: [] },
   { gapIds: ["d".repeat(64), "d".repeat(64)] },

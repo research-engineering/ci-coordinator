@@ -6,6 +6,7 @@ import {
   logoutControlPlaneSession,
 } from "../src/api/controlPlaneIdentity/client";
 import { proxyRequestIsAdmitted } from "../src/api/development/proxyPolicy";
+import { canonicalJsonText } from "../src/api/governanceObservation/canonicalJson";
 import { fetchGovernanceObservation } from "../src/api/governanceObservation/client";
 import {
   fetchInstallationCatalog,
@@ -14,6 +15,7 @@ import {
 import { startRepositoryAttestation } from "../src/api/repositoryAttestation/client";
 import { fetchWorkbenchSnapshot } from "../src/api/workbench/client";
 import { fetchWorkflowDiscovery } from "../src/api/workflowDiscovery/client";
+import type { WorkflowDiscoveryReport } from "../src/api/workflowDiscovery/schema";
 import {
   configActivationFixture,
   controlPlaneSessionFixture,
@@ -24,6 +26,7 @@ import {
   workbenchFixture,
   workflowDiscoveryFixture,
 } from "./fixture";
+import { scopedGovernanceObservation } from "./governanceBaselineFixture";
 import numericResponse from "./workbenchNumericResponse.json?raw";
 
 const scope = { installationId: 1, limit: 10, repositoryId: 1 } as const;
@@ -42,6 +45,10 @@ const attestationCommand = {
   scope,
 } as const;
 const csrfToken = "c".repeat(43);
+const foreignScopes = [
+  ["installation", { installationId: 2, repositoryId: 1 }],
+  ["repository", { installationId: 1, repositoryId: 2 }],
+] as const;
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -452,13 +459,14 @@ describe("workbench client", () => {
     await expect(fetchWorkbenchSnapshot(scope)).resolves.toEqual({ kind: "invalid-response" });
   });
 
-  test("rejects a cross-scope response", async () => {
+  test.each(foreignScopes)("rejects a coherent snapshot of another %s", async (_name, foreign) => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        Response.json(workbenchFixture({ scope: { installationId: 1, repositoryId: 2 } })),
-      ),
+      vi.fn(async () => Response.json(workbenchFixture({ scope: foreign }))),
     );
+    await expect(fetchWorkbenchSnapshot({ ...foreign, limit: 10 })).resolves.toMatchObject({
+      kind: "ready",
+    });
     await expect(fetchWorkbenchSnapshot(scope)).resolves.toEqual({ kind: "invalid-response" });
   });
 
@@ -748,6 +756,44 @@ describe("workflow discovery client", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  test("reseals an unchanged report with its published manifest identity", async () => {
+    await expect(scopedDiscovery({})).resolves.toEqual(workflowDiscoveryFixture());
+  });
+
+  test.each(foreignScopes)(
+    "rejects a coherent discovery report of another %s",
+    async (_name, foreign) => {
+      const report = await scopedDiscovery({
+        policy: foreign,
+        provenance: foreign,
+        repository: foreign,
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json(report)),
+      );
+
+      await expect(fetchWorkflowDiscovery(foreign)).resolves.toEqual({ kind: "ready", report });
+      await expect(fetchWorkflowDiscovery(scope)).resolves.toEqual({ kind: "invalid-response" });
+    },
+  );
+
+  test.each(foreignScopes)(
+    "rejects discovery provenance and policy from another %s",
+    async (_name, foreign) => {
+      for (const report of [
+        await scopedDiscovery({ provenance: foreign }),
+        await scopedDiscovery({ policy: foreign }),
+      ]) {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async () => Response.json(report)),
+        );
+        await expect(fetchWorkflowDiscovery(scope)).resolves.toEqual({ kind: "invalid-response" });
+      }
+    },
+  );
+
   test("rejects a cross-scope discovery report", async () => {
     vi.stubGlobal(
       "fetch",
@@ -817,6 +863,25 @@ describe("governance observation client", () => {
 
     await expect(fetchGovernanceObservation(scope)).resolves.toMatchObject({ kind });
   });
+
+  test.each(foreignScopes)(
+    "rejects a coherent observation of another %s",
+    async (_name, foreign) => {
+      const observation = await scopedGovernanceObservation(foreign);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json(observation)),
+      );
+
+      await expect(fetchGovernanceObservation(foreign)).resolves.toEqual({
+        kind: "ready",
+        observation,
+      });
+      await expect(fetchGovernanceObservation(scope)).resolves.toEqual({
+        kind: "invalid-response",
+      });
+    },
+  );
 
   test.each([
     [
@@ -931,3 +996,44 @@ describe("development proxy authority", () => {
     expect(proxyRequestIsAdmitted(method, url)).toBe(expected);
   });
 });
+
+type RepositoryScope = WorkflowDiscoveryReport["repository"]["scope"];
+
+async function scopedDiscovery(scopes: {
+  readonly policy?: RepositoryScope;
+  readonly provenance?: RepositoryScope;
+  readonly repository?: RepositoryScope;
+}): Promise<WorkflowDiscoveryReport> {
+  const original = workflowDiscoveryFixture();
+  const home = original.repository.scope;
+  const { manifestId: _manifestId, policySource, ...proposal } = original.proposal;
+  if (policySource === null) throw new TypeError("discovery fixture must propose a policy");
+  const policy = JSON.parse(policySource) as { repository: RepositoryScope };
+  const movedSource = JSON.stringify({
+    ...policy,
+    repository: { ...policy.repository, ...(scopes.policy ?? home) },
+  });
+  const manifest = canonicalJsonText({ ...proposal, policySourceHash: await sha256(movedSource) });
+  const move = <T extends { readonly provenance: { readonly scope: RepositoryScope } }>(
+    entry: T,
+  ): T => ({
+    ...entry,
+    provenance: { ...entry.provenance, scope: scopes.provenance ?? home },
+  });
+  return {
+    ...original,
+    facts: original.facts.map(move),
+    proposal: {
+      ...proposal,
+      manifestId: `proposal:${(await sha256(manifest)).slice(0, 32)}`,
+      policySource: movedSource,
+    },
+    repository: { ...original.repository, scope: scopes.repository ?? home },
+    unknowns: original.unknowns.map(move),
+  };
+}
+
+async function sha256(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}

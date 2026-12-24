@@ -25,7 +25,7 @@ afterEach(() => {
 const scope = { installationId: 1, repositoryId: 1, limit: 10 };
 const session = controlPlaneSessionFixture({ roles: ["audit", "configure", "read"] });
 
-function mockReads() {
+function mockReads(report = economicsReport()) {
   const requests: Request[] = [];
   vi.stubGlobal(
     "fetch",
@@ -37,7 +37,6 @@ function mockReads() {
       if (path.includes("/sources/") && path.endsWith("/reports"))
         return Response.json(economicsReportPage());
       if (path.endsWith("/budget")) {
-        const report = economicsReport();
         return Response.json({
           schemaVersion: "ci-economics-report-budget/v1",
           ok: true,
@@ -49,7 +48,7 @@ function mockReads() {
           outcome: "within_budget",
         });
       }
-      if (path.includes("/reports/")) return Response.json(economicsReport());
+      if (path.includes("/reports/")) return Response.json(report);
       if (path.endsWith("/attempts"))
         return Response.json(ciEconomicsAttemptPageFixture({ items: [] }));
       return Response.json(economicsSourcePage());
@@ -74,6 +73,15 @@ test("navigates retained runs, report evidence and explicit budget without provi
   await userEvent.click(screen.getByRole("button", { name: "Evaluate" }));
   expect(await screen.findByText("within budget")).toBeVisible();
   expect(requests.every((request) => request.method === "GET")).toBe(true);
+});
+test("run and job identifiers are never grouped as quantities", async () => {
+  const report = economicsReport();
+  mockReads({ ...report, payload: { ...report.payload, providerJobId: 43_210 } });
+  render(<EconomicsConsole scope={scope} authorityRevision={1} session={session} />);
+  expect(await screen.findByText("Run 4201", { exact: true })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Inspect run 4201, attempt 2" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Inspect report/ }));
+  expect(await screen.findByText("Job 43210", { exact: true })).toBeVisible();
 });
 test("tabs expose only the selected operation and support keyboard navigation", async () => {
   const requests = mockReads();

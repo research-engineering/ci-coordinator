@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "../src/App";
+import { shortIdentity } from "../src/domain/format";
 import { ciEconomicsAttemptPageFixture } from "./ciEconomicsFixture";
 import { economicsSourcePage } from "./economicsConsoleFixture";
 import {
@@ -532,6 +533,9 @@ test.each([false, true])(
     expect(screen.getByText("Classic branch protection").nextElementSibling).toHaveTextContent(
       /^Not observed$/,
     );
+    const { stateDigest } = body.observation;
+    await user.click(screen.getByLabelText(`Inspect identifier ${shortIdentity(stateDigest)}`));
+    expect(screen.getByText(stateDigest)).toBeVisible();
     if (empty) {
       expect(screen.getByText("No active ruleset rules reported")).toBeVisible();
       expect(screen.getByText("Branch protection remains unverified.")).toBeVisible();
@@ -1059,30 +1063,86 @@ test("invalidates personalized repository evidence after logout", async () => {
   expect(installationCalls).toBeGreaterThanOrEqual(2);
 });
 
+test("a selected repository label does not survive the authority that disclosed it", async () => {
+  let signedOut = false;
+  renderApp(async (request) => {
+    const path = requestUrl(request).pathname;
+    if (path === "/api/v1/auth/keycloak/logout") {
+      signedOut = true;
+      return Response.json({ ok: true, redirectUrl: "/workbench" });
+    }
+    if (path === "/api/v1/auth/session" && !signedOut)
+      return Response.json(controlPlaneSessionFixture());
+    return admittedResponse(request);
+  });
+  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  const navigation = screen.getByRole("navigation", { name: "Primary navigation" });
+  expect(within(navigation).getByText("example-org/ci-coordinator")).toBeVisible();
+
+  await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+  expect(await within(navigation).findByText("Repository 1")).toBeVisible();
+  expect(within(navigation).queryByText("example-org/ci-coordinator")).not.toBeInTheDocument();
+});
+
+test("selected repository metadata does not follow navigation to another repository", async () => {
+  renderApp(async (request) => {
+    const path = requestUrl(request).pathname;
+    const read = path.match(/^\/api\/v2\/economics\/repositories\/1\/([12])\/history$/);
+    if (read) return Response.json({ ...historyStatus(null), repositoryId: Number(read[1]) });
+    if (path === "/api/v1/workbench/repositories/1/2")
+      return Response.json(workbenchFixture({ scope: { installationId: 1, repositoryId: 2 } }));
+    return admittedResponse(request);
+  });
+  const openHistory = (repositoryId: number) =>
+    act(async () => {
+      history.pushState(
+        null,
+        "",
+        `/workbench?installationId=1&repositoryId=${repositoryId}&limit=10` +
+          "&view=economics&economicsTab=history",
+      );
+      dispatchEvent(new PopStateEvent("popstate"));
+    });
+  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  const navigation = screen.getByRole("navigation", { name: "Primary navigation" });
+
+  await openHistory(1);
+  const shortcut = { name: "Use repository creation date (2020-01-01)" };
+  expect(await screen.findByRole("button", shortcut)).toBeVisible();
+  expect(within(navigation).getByText("example-org/ci-coordinator")).toBeVisible();
+
+  await openHistory(2);
+  expect(await screen.findByLabelText("Import runs created since (UTC)")).toBeVisible();
+  expect(screen.queryByRole("button", shortcut)).not.toBeInTheDocument();
+  expect(within(navigation).getByText("Repository 2")).toBeVisible();
+});
+
 test("invalidates personalized repository evidence at session expiry", async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  let expired = false;
   let installationCalls = 0;
-  const expiresAt = Date.now() + 750;
   sessionStorage.setItem(
     "ci-coordinator.session-return.v1",
-    JSON.stringify({ version: 1, attemptedAt: Date.now(), returnTo: null }),
+    JSON.stringify({ version: 1, attemptedAt: now, returnTo: null }),
   );
   renderApp(async (request) => {
     const path = requestUrl(request).pathname;
     if (path === "/api/v1/auth/session") {
-      if (Date.now() >= expiresAt)
-        return Response.json({ ok: false, error: "unauthenticated" }, { status: 401 });
+      if (expired) return Response.json({ ok: false, error: "unauthenticated" }, { status: 401 });
       return Response.json(
-        controlPlaneSessionFixture({ expiresAt: new Date(expiresAt).toISOString() }),
+        controlPlaneSessionFixture({ expiresAt: new Date(now + 60_000).toISOString() }),
       );
     }
     if (path === "/api/v1/workbench/installations") {
       installationCalls += 1;
-      return Date.now() < expiresAt
-        ? Response.json(installationCatalogFixture())
-        : Response.json(
+      return expired
+        ? Response.json(
             { error: "unauthenticated", ok: false, retryAfterSeconds: null },
             { status: 401 },
-          );
+          )
+        : Response.json(installationCatalogFixture());
     }
     if (path === "/api/v1/workbench/installations/1/repositories") {
       return Response.json(repositoryPageFixture());
@@ -1091,6 +1151,13 @@ test("invalidates personalized repository evidence at session expiry", async () 
   });
 
   expect(await screen.findByText("ci-coordinator")).toBeVisible();
+  expect(await screen.findByRole("button", { name: "Sign out" })).toBeVisible();
+  // The session ends when the test says so: a real deadline can pass before a slow page is ready.
+  const expire = timers.mock.calls.findLast(([, delay]) => delay === 60_000)?.[0];
+  if (typeof expire !== "function") throw new TypeError("session expiry timer was not installed");
+  expired = true;
+  clock.mockReturnValue(now + 62_000);
+  await act(async () => expire());
   expect(
     await screen.findByText(/Repositories authentication required/, undefined, {
       timeout: 4_000,

@@ -45,6 +45,7 @@ class _Mutant(BaseModel):
     model_config = ConfigDict(strict=True)
     id: str = Field(min_length=1)
     status: StrykerStatus
+    testsCompleted: Count = 0
 
 
 class _FileReport(BaseModel):
@@ -79,6 +80,10 @@ def admit_counts(tool: str, payload: bytes) -> dict[str, int]:
     counts = dict(Counter(mutant.status for mutant in mutants))
     if counts.get("Pending", 0) or counts.get("RuntimeError", 0):
         raise ValueError("Stryker reported an incomplete or failed execution")
+    if any(
+        mutant.status in {"Killed", "Survived"} and mutant.testsCompleted == 0 for mutant in mutants
+    ):
+        raise ValueError("Stryker resolved a mutant without completing a test")
     if counts.get("Killed", 0) + counts.get("Survived", 0) == 0:
         raise ValueError("Stryker did not report any normally resolved mutants")
     return {"total": len(mutants), **counts}

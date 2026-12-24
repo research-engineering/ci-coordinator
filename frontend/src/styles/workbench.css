@@ -57,6 +57,8 @@
   text-decoration: none;
   font-size: 0.88rem;
   border-left: 3px solid transparent;
+  /* The scrolling navigation would clip an outline drawn outside the link. */
+  outline-offset: -3px;
 }
 .sidebar nav a:hover {
   color: var(--sidebar-text);
@@ -241,10 +243,12 @@ main {
 .sidebar-account {
   grid-column: 1 / -1;
   min-width: 0;
-  width: 100%;
+  /* This region scrolls too: the inset leaves room for the outline of its controls. */
+  width: calc(100% + 12px);
+  margin: 0 -6px -6px;
   max-height: 40vh;
   overflow-y: auto;
-  padding-top: 12px;
+  padding: 12px 6px 6px;
   border-top: 1px solid var(--sidebar-active);
 }
 .sidebar-account .identity-stack {
@@ -562,6 +566,15 @@ main {
   .brand-copy span {
     color: CanvasText;
   }
+  /* Transparent edges are painted here too, so every link and tab would look selected. */
+  .sidebar nav a,
+  .evidence-tabs button {
+    border-color: Canvas;
+  }
+  .sidebar nav a[aria-current="page"],
+  .evidence-tabs button[aria-selected="true"] {
+    border-color: Highlight;
+  }
   .catalog-organization-select select {
     appearance: auto;
     padding-inline-end: 10px;
@@ -630,9 +643,10 @@ main {
 .repository-name strong,
 .repository-name span {
   max-width: 320px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+/* Names wrap in full. The cell sets this, so a narrower column can override it. */
+:where(.repository-catalog) :where(td) {
+  overflow-wrap: break-word;
 }
 .repository-name span {
   color: var(--text-muted);

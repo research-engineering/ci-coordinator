@@ -25,8 +25,8 @@
     "stableTypeOrdering": true,
     "strict": true,
     "target": "ES2024",
-    "types": ["vite/client", "vitest/globals"],
+    "types": ["vite/client"],
     "verbatimModuleSyntax": true
   },
-  "include": ["src", "tests", "dev/**/*.ts", "vite.config.ts"]
+  "include": ["src"]
 }

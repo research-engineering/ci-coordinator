@@ -203,6 +203,18 @@ test("incomparable and insufficient evidence remain admitted negative outcomes",
     reportBudgetSchema.safeParse({ ...budget(), outcome: "insufficient_evidence" }).success,
   ).toBe(false);
 });
+test.each(["baseline", "treatment"] as const)(
+  "rejects a coherent comparison that replaces only the selected %s",
+  async (role) => {
+    const value = { ...comparison(), [role]: economicsReport(economicsSource(4203)) };
+    expect(reportComparisonSchema.safeParse(value).success).toBe(true);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(value)),
+    );
+    expect((await compareMeasurementReports(baseline, treatment)).kind).toBe("invalid-response");
+  },
+);
 test("binds budget counter, threshold and both selected comparison identities", async () => {
   vi.stubGlobal(
     "fetch",
