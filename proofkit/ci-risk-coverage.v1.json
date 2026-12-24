@@ -217,7 +217,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "b96a5bef5a3d1f08c65c6affdf75e78da98ec8f83d5df4823cc618b1f75714ce"
+          "sourceSha256": "96dd5a5d123c1c3bd35a137f86ad94f4aacf16c11a75fb5373d6b5007f2dac42"
         },
         {
           "requirementId": "REQ-CI-CORE-002",
@@ -2574,7 +2574,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "d158062a883ec1ce62e3e297169a9079a8ee6a38a4de258982b6585d45a4549c"
+          "sourceSha256": "bb2cefd09e80d93cfb7450f6abede73181b32348c05c3dc9a9b8566da81d3e72"
         }
       ]
     },
