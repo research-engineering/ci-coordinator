@@ -3,7 +3,7 @@
   "validFrom": "2026-12-24T18:50:33Z",
   "validUntil": "2027-01-07T18:50:33Z",
   "sourceInputs": {
-    "Dockerfile": "5c4f1086762dc39dfa6eb37cbd67b97ded414fb880105695cff596c30ee336f8",
+    "Dockerfile": "ee575a66f1c750cf5d1d644a47669b63f1f183aab4333558d36ed2bb177e9fe1",
     "docker/runtime/application_layer.py": "0426900dce8aa693b24b74b211188f6c5303d924e7636f3ff6df574548334e60",
     "docker/runtime/assemble.sh": "7a528f7c664a57d12c985d4976bd4ec079d0781e3d3587018409d9258a6d2c32",
     "docker/runtime/install.sh": "8db831be1f711642b03b5b0312c8fda0839e9bce57a4d0078f5dcf62db4006ae",

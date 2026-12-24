@@ -73,7 +73,10 @@ RUN --mount=type=cache,id=runtime-uv-amd64-313,target=/root/.cache/uv,sharing=lo
     uv sync --frozen --no-dev
 COPY docker/runtime/application_layer.py /tmp/application_layer.py
 RUN .venv/bin/python -I -B /tmp/application_layer.py
-COPY LICENSE NOTICE /application-layer/usr/share/licenses/ci-coordinator/
+COPY LICENSE NOTICE frontend/src/assets/fonts/OFL.txt \
+    /application-layer/usr/share/licenses/ci-coordinator/
+COPY --from=operator-ui /workspace/frontend/dist/assets/third-party-licenses.json \
+    /application-layer/usr/share/licenses/ci-coordinator/
 
 FROM dependencies AS runtime-files
 RUN /bin/sh /tmp/install-runtime.sh assembly

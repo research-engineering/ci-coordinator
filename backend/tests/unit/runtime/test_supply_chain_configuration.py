@@ -226,6 +226,19 @@ def test_operator_ui_build_can_use_only_provider_supplied_node_proxy_settings() 
     assert "HTTPS_PROXY" not in dockerfile
 
 
+def test_image_keeps_the_license_texts_of_the_bundled_ui_next_to_the_notice() -> None:
+    build = _repo_path("frontend/dev/production.vite.config.ts").read_text(encoding="utf-8")
+    dockerfile = _repo_path("Dockerfile").read_text(encoding="utf-8").replace(" \\\n   ", "")
+    destination = "/application-layer/usr/share/licenses/ci-coordinator/"
+
+    assert 'license: { fileName: "assets/third-party-licenses.json" }' in build
+    assert f"COPY LICENSE NOTICE frontend/src/assets/fonts/OFL.txt {destination}\n" in dockerfile
+    assert (
+        "COPY --from=operator-ui /workspace/frontend/dist/assets/third-party-licenses.json "
+        f"{destination}\n"
+    ) in dockerfile
+
+
 def test_image_build_executes_the_build_identity_renderer_once() -> None:
     dockerfile = _repo_path("Dockerfile").read_text(encoding="utf-8")
 

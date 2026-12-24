@@ -91,6 +91,20 @@ test("production modules and built assets exclude the development harness", asyn
   await assertProductionAssets(join(FRONTEND_ROOT, "dist"));
 });
 
+test("built assets carry the license text of every bundled package", async () => {
+  const read = async (path: string): Promise<unknown> =>
+    JSON.parse(await readFile(join(FRONTEND_ROOT, path), "utf8"));
+  const { dependencies } = (await read("package.json")) as { dependencies: object };
+  const licenses = (await read("dist/assets/third-party-licenses.json")) as {
+    name: string;
+    text?: string;
+  }[];
+  expect(licenses.map(({ name }) => name)).toEqual(
+    expect.arrayContaining(Object.keys(dependencies)),
+  );
+  for (const { name, text } of licenses) expect(text ?? "", name).toMatch(/copyright \(c\)/i);
+});
+
 test("native build rejects aliased fixtures and copied synthetic assets", async () => {
   test.skip(test.info().project.name !== "desktop-chromium");
   const root = await mkdtemp(join(tmpdir(), "ci-production-boundary-"));

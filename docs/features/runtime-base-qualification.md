@@ -52,8 +52,10 @@ the same support, runtime, performance and admission predicates at lower cost.
    libgcc, then verify every ELF through the actual glibc loader in a chroot.
    Retain CA certificates, timezone data, C.UTF-8 locale and fixed NSS policy.
 4. Verify copied system-library bytes against their package-owned originals.
-   Retain package/version and license inventory. Remove package managers,
-   shells, compiler, Node, pip, development dependencies and build caches.
+   Retain package/version and license inventory. The UI build lists the packages
+   in its bundle with their license texts; the image keeps that list and the font
+   license next to `NOTICE`. Remove package managers, shells, compiler, Node,
+   pip, development dependencies and build caches.
 5. Keep three content layers: runtime, frozen third-party Python dependencies,
    application/UI/build identity. Application-only changes must preserve both
    lower-layer digests; measure the rebuild rather than assuming cache benefit.
