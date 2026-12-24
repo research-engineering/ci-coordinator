@@ -80,25 +80,22 @@ def changed_path_context_from_git_context(
         for label, value in (("base", base_ref), ("head", head_ref)):
             if value is not None and _FULL_LOWERCASE_SHA.fullmatch(value) is None:
                 raise ValueError(f"CI proofkit {label} ref must be a full lowercase commit SHA")
-        if base_ref is not None and head_ref is None:
-            raise ValueError("CI proofkit range requires an explicit head commit SHA")
-    if head_ref is not None and base_ref is None:
-        raise ValueError("proofkit range head requires a base ref")
+    if (base_ref is None) != (head_ref is None):
+        raise ValueError("proofkit range requires both a base ref and a head ref")
 
     worktree_paths = [
         *git_paths(("diff", "--name-only", "--no-renames", "-z")),
         *git_paths(("diff", "--cached", "--name-only", "--no-renames", "-z")),
         *git_paths(("ls-files", "--others", "--exclude-standard", "-z")),
     ]
-    if base_ref is not None:
-        selected_head_ref = head_ref if head_ref is not None else "HEAD"
+    if base_ref is not None and head_ref is not None:
         return ChangedPathContext(
             base_ref=base_ref,
-            head_ref=selected_head_ref,
+            head_ref=head_ref,
             paths=tuple(
                 sorted(
                     {
-                        *committed_paths_since(base_ref, selected_head_ref),
+                        *committed_paths_since(base_ref, head_ref),
                         *worktree_paths,
                         *explicit_paths,
                     }
