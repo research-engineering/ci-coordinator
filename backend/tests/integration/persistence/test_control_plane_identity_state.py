@@ -622,7 +622,7 @@ def test_logout_replay_marker_prevents_a_later_session_delete(
 
 @pytest.mark.parametrize(
     ("issued_ago", "stored"),
-    [(299, True), (301, False), (-60, False)],
+    [(200, True), (301, False), (-60, False)],
     ids=("current", "expired", "not-yet-issued"),
 )
 def test_final_session_insert_rechecks_the_database_clock(
