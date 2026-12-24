@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import cast
 
 import pytest
 from ruamel.yaml import YAML
+from scripts.bounded_git import run_git
+from scripts.ci_utility_inventory import is_dockerfile
+from scripts.dev_environment.toolchain import _instructions
 from scripts.workflow_lint import commands as workflow_lint_commands
 
 _DEPENDENCY_REVIEW_ACTION = (
@@ -15,6 +19,8 @@ _ACTIONLINT_IMAGE = (
     "docker.io/rhysd/actionlint:1.7.12@"
     "sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
 )
+_DATED_ARCHIVE = re.compile(r"https?://snapshot\.debian\.org/archive/[a-z-]+/[0-9]{8}T[0-9]{6}Z")
+_APT_INSTALL = re.compile(r"(?:^|\s)(?:/\S*/)?apt(?:-get)?\s(?:.*?\s)??install\s(.*)")
 _EXPECTED_UPDATE_ROOTS = {
     ("docker", "/"),
     ("github-actions", "/"),
@@ -110,8 +116,8 @@ def test_workflow_linters_are_exact_and_part_of_the_provider_quality_gate() -> N
     commands = workflow_lint_commands(_repo_path("."))
 
     assert [line for line in dockerfile.splitlines() if line.startswith("FROM ")] == [
-        "FROM docker.io/library/golang:1.27.1-alpine@"
-        "sha256:4cb7ac979db5fcc41cae44b2227ba5ab8a51e8807f40d9ba4dee20a0ad960b5b AS build",
+        "FROM docker.io/library/golang:1.27.5-alpine@"
+        "sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build",
         f"FROM {_ACTIONLINT_IMAGE}",
     ]
     assert "go test -mod=readonly ./..." in dockerfile
@@ -132,7 +138,6 @@ def test_workflow_linters_are_exact_and_part_of_the_provider_quality_gate() -> N
 
 
 def test_standalone_shell_lint_inventory_has_no_unowned_source() -> None:
-    from scripts.bounded_git import run_git
     from scripts.workflow_lint import SHELL_SOURCES, shell_source_paths
 
     root = _repo_path(".")
@@ -210,9 +215,9 @@ def test_node_recipes_require_bundled_carrier_and_fresh_corepack_home(path: str)
     source = _repo_path(path).read_text(encoding="utf-8")
     spec = json.loads(_repo_path("package.json").read_text(encoding="utf-8"))["packageManager"]
     assert spec == (
-        "pnpm@12.5.1+sha512."
-        "e3f305bc784a2bc89f5ad3b6138889470fae8d2af5f36b61216ec91c2c3d64089775f"
-        "9de38aac331044ea40f245cb0d5666392dfdf65824e1907ef6a2c62de5f"
+        "pnpm@12.10.1+sha512."
+        "ba40a37eb1a370d60fea8c4cf1d364c13bcccef518e98ad2bcee954f539d38da37458"
+        "e58261a3fa55e06523450ea0ffff9f497b135be41f2c15c1642bacace6c"
     )
     guards = (
         'test "$(node --version)" = v24.21.0',
@@ -228,6 +233,88 @@ def test_node_recipes_require_bundled_carrier_and_fresh_corepack_home(path: str)
     assert 'rm -rf "$COREPACK_HOME"' not in source
     assert 'mkdir -p "$COREPACK_HOME"' not in source
     assert not any("target=/opt/corepack" in line for line in source.splitlines())
+
+
+def test_exact_distribution_packages_resolve_from_a_dated_archive() -> None:
+    tracked = run_git(_repo_path("."), ("ls-files", "-z")).stdout.rstrip("\0").split("\0")
+    sources = {
+        name: _repo_path(name).read_text(encoding="utf-8")
+        for name in tracked
+        if is_dockerfile(name)
+    }
+
+    assert "libnss3-tools=2:3.110-1+deb13u4" in sources["docker/ci/connected-browser.Dockerfile"]
+    assert {name: pins for name, text in sources.items() if (pins := _undated_pins(text))} == {}
+
+
+@pytest.mark.parametrize(
+    ("stages", "expected"),
+    [
+        (("DATED", "PIN"), []),
+        (("PIN",), ["tool=1.2-3"]),
+        (("PIN", "DATED"), ["tool=1.2-3"]),
+        (("LIVE", "PIN"), ["tool=1.2-3"]),
+        (("DATED", "FROM other", "PIN"), ["tool=1.2-3"]),
+        (("FROM other", "UNPINNED"), []),
+        (("MOUNTED",), []),
+    ],
+)
+def test_undated_package_pin_detection_distinguishes_stage_and_order(
+    stages: tuple[str, ...], expected: list[str]
+) -> None:
+    lines = {
+        "DATED": "RUN echo 'http://snapshot.debian.org/archive/debian/20261012T000000Z' > list",
+        "LIVE": "RUN echo 'http://deb.debian.org/debian' > list",
+        "PIN": "RUN apt-get update \\\n    && apt-get install --yes tool=1.2-3 other",
+        "UNPINNED": "RUN apt-get install --yes tool && KEY=value pip install tool==1.2",
+        "MOUNTED": "RUN --mount=type=cache,target=/var/cache/apt pip install tool==1.2",
+    }
+
+    assert _undated_pins("\n".join(("FROM base", *(lines.get(x, x) for x in stages)))) == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "set -eux; apt-get update; apt-get install --yes tool=1.2-3",
+        "DEBIAN_FRONTEND=noninteractive apt-get install --yes tool=1.2-3",
+        "--mount=type=cache,target=/var/cache/apt apt-get install --yes tool=1.2-3",
+        "if test -d /opt; then /usr/bin/apt-get -qq install tool=1.2-3; fi",
+        "(apt-get install --yes 'tool=1.2-3')",
+        "apt install --yes tool=1.2-3",
+        "apt-get install --yes tool=1.2-3 install",
+        "sh -c 'apt-get update && apt-get install --yes tool=1.2-3'",
+        '["apt-get","install","--yes","tool=1.2-3"]',
+        "apt-get install --yes tool=1.2-3 && echo http://snapshot.debian.org/archive/debian/20261012T000000Z",
+    ],
+)
+def test_undated_package_pin_detection_covers_command_forms(command: str) -> None:
+    dated = "RUN echo http://snapshot.debian.org/archive/debian/20261012T000000Z > list"
+
+    assert _undated_pins(f"FROM base\nRUN {command}") == ["tool=1.2-3"]
+    assert _undated_pins(f"FROM base\n{dated}\nRUN {command}") == []
+
+
+def _undated_pins(dockerfile: str) -> list[str]:
+    """Return exact apt pins whose stage has not itself selected a dated archive before them.
+
+    Live mirrors keep only the newest version, so an exact pin on them expires.
+    """
+    dated = False
+    pins = []
+    for _line, instruction, argument in _instructions(dockerfile):
+        if instruction == "FROM":
+            dated = False
+        elif instruction == "RUN":
+            # Quotes and brackets must not hide a nested `sh -c`, subshell or exec-form command.
+            plain = re.sub(r"[\[\](),]", " ", re.sub(r"[\"']", "", argument))
+            for command in re.split(r"[;&|]", plain):
+                install = _APT_INSTALL.search(command)
+                if install and not dated:
+                    words = install[1].split()
+                    pins += [word for word in words if "=" in word and not word.startswith("-")]
+                dated = dated or _DATED_ARCHIVE.search(command) is not None
+    return pins
 
 
 def _yaml_mapping(path: Path) -> dict[str, object]:

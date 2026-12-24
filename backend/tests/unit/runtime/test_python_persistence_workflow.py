@@ -296,7 +296,7 @@ def test_provider_workflow_provisions_tools_before_their_first_use() -> None:
     setup_node = next(step for step in operator_steps if step.get("name") == "Set up Node.js")
     setup_pnpm = next(step for step in operator_steps if step.get("name") == "Set up pnpm")
     assert _mapping(setup_node["with"])["node-version"] == "24.21.0"
-    assert _mapping(setup_pnpm["with"])["version"] == "12.5.1"
+    assert _mapping(setup_pnpm["with"])["version"] == "12.10.1"
     developer_container_steps = _sequence(_mapping(jobs["developer-container"])["steps"])
     developer_container_names = [step.get("name") for step in developer_container_steps]
     assert developer_container_names.index("Set up pnpm") < developer_container_names.index(
@@ -312,7 +312,7 @@ def test_provider_workflow_provisions_tools_before_their_first_use() -> None:
         step for step in developer_container_steps if step.get("name") == "Set up pnpm"
     )
     assert _mapping(developer_setup_node["with"])["node-version"] == "24.21.0"
-    assert _mapping(developer_setup_pnpm["with"])["version"] == "12.5.1"
+    assert _mapping(developer_setup_pnpm["with"])["version"] == "12.10.1"
     devcontainer = next(
         step
         for step in developer_container_steps

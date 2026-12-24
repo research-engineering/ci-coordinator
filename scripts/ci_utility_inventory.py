@@ -240,7 +240,7 @@ def admit_go_effective_inputs(module_root: Path, expected: tuple[str, ...], stdo
         package, offset = decoder.raw_decode(stdout, offset)
         if not isinstance(package, dict) or "Dir" not in package:
             raise ValueError("native Go inventory has an incomplete package record")
-        # Go 1.27.1 marshals PackagePublic with omitempty even for requested
+        # Go 1.27.5 marshals PackagePublic with omitempty even for requested
         # -json fields. Absent lists and error flags therefore carry zero values;
         # the exact source-cohort equality below still rejects lost input files.
         if package.get("Error") is not None or package.get("Incomplete", False) is not False:

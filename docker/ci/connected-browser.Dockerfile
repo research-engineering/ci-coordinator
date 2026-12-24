@@ -12,12 +12,28 @@ RUN test "$(node --version)" = v24.21.0 \
     mkdir "$COREPACK_HOME" \
     || { echo "Corepack home must be fresh" >&2; exit 1; }; \
     mkdir -p "$PNPM_HOME" && corepack enable \
-    && corepack prepare pnpm@12.5.1+sha512.e3f305bc784a2bc89f5ad3b6138889470fae8d2af5f36b61216ec91c2c3d64089775f9de38aac331044ea40f245cb0d5666392dfdf65824e1907ef6a2c62de5f --activate
+    && corepack prepare pnpm@12.10.1+sha512.ba40a37eb1a370d60fea8c4cf1d364c13bcccef518e98ad2bcee954f539d38da37458e58261a3fa55e06523450ea0ffff9f497b135be41f2c15c1642bacace6c --activate
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY frontend/package.json ./frontend/package.json
 COPY patches ./patches
 RUN pnpm install --frozen-lockfile
-RUN apt-get update \
+# Live Debian mirrors drop superseded versions; a dated archive keeps the exact pin available.
+RUN printf '%s\n' \
+        'Types: deb' \
+        'URIs: http://snapshot.debian.org/archive/debian/20261012T000000Z' \
+        'Suites: trixie trixie-updates' \
+        'Components: main' \
+        'Check-Valid-Until: no' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
+        '' \
+        'Types: deb' \
+        'URIs: http://snapshot.debian.org/archive/debian-security/20261012T000000Z' \
+        'Suites: trixie-security' \
+        'Components: main' \
+        'Check-Valid-Until: no' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
+        > /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install --yes --no-install-recommends libnss3-tools=2:3.110-1+deb13u4 \
     && pnpm --dir frontend exec playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*

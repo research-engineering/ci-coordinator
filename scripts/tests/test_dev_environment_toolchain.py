@@ -329,7 +329,7 @@ def test_comments_cannot_supply_missing_corepack_pin(repository: Path) -> None:
     "suffix", ["", "+sha256." + "a" * 64, "+sha512." + "a" * 127, "+sha512." + "G" * 128]
 )
 def test_root_manager_requires_a_complete_native_sha512_spec(repository: Path, suffix: str) -> None:
-    _set_json(repository, "package.json", "packageManager", "pnpm@12.5.1" + suffix)
+    _set_json(repository, "package.json", "packageManager", "pnpm@12.10.1" + suffix)
 
     report = check_toolchain(repository)
 
@@ -347,7 +347,7 @@ def test_each_early_prepare_must_match_the_full_owner_hash(
     repository: Path, path: str, mutation: str
 ) -> None:
     spec = json.loads((repository / "package.json").read_text())["packageManager"]
-    replacement = "pnpm@12.5.1" + ("+sha512." + "0" * 128 if mutation == "different" else "")
+    replacement = "pnpm@12.10.1" + ("+sha512." + "0" * 128 if mutation == "different" else "")
     _replace(repository, path, spec, replacement)
 
     report = check_toolchain(repository)
@@ -363,7 +363,7 @@ def test_optional_frontend_manager_cannot_override_root_content(repository: Path
     _set_json(repository, "frontend/package.json", "packageManager", spec)
     assert check_toolchain(repository).state == "passed"
     _set_json(
-        repository, "frontend/package.json", "packageManager", "pnpm@12.5.1+sha512." + "0" * 128
+        repository, "frontend/package.json", "packageManager", "pnpm@12.10.1+sha512." + "0" * 128
     )
 
     report = check_toolchain(repository)
