@@ -16,6 +16,7 @@ import ssl
 import struct
 import sys
 import warnings
+from collections.abc import Iterable
 from email import policy
 from email.parser import Parser
 from pathlib import Path
@@ -56,6 +57,22 @@ def distrusted_roots(bundle: bytes) -> list[str]:
     )
 
 
+ZLIB_ROOTS = ("/lib", "/usr/lib", "/usr/lib64", "/usr/local", "/app/backend/.venv")
+
+
+def zlib_libraries(directories: Iterable[Path]) -> list[Path]:
+    """List each named copy once, although some directories are links to others."""
+    return sorted(
+        {
+            path.resolve()
+            for directory in directories
+            for path in directory.rglob("libz*.so*")
+            if (path.name == "libz.so" or path.name.startswith(("libz.so.", "libz-")))
+            and path.is_file()
+        }
+    )
+
+
 class _RepairRecord(TypedDict):
     cve: str
     path: str
@@ -93,27 +110,18 @@ for record in repair_manifest["repairs"]:
             bytecode
         ).hexdigest()
 zlib_copies: list[dict[str, str]] = []
-for directory in (
-    Path("/lib"),
-    Path("/usr/lib"),
-    Path("/usr/local"),
-    Path("/app/backend/.venv"),
-):
-    paths = {path.resolve() for path in directory.rglob("libz*.so*") if path.is_file()}
-    for path in sorted(paths):
-        if not (path.name.startswith("libz.so.") or path.name.startswith("libz-")):
-            continue
-        library = ctypes.CDLL(str(path))
-        library.zlibVersion.restype = ctypes.c_char_p
-        version: str = library.zlibVersion().decode("ascii")
-        zlib_copies.append(
-            {
-                "path": str(path),
-                "version": version,
-                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            }
-        )
-        assert version != "1.3.2", "unpatched zlib 1.3.2 copy needs independent repair"
+for path in zlib_libraries(map(Path, ZLIB_ROOTS)):
+    library = ctypes.CDLL(str(path))
+    library.zlibVersion.restype = ctypes.c_char_p
+    version: str = library.zlibVersion().decode("ascii")
+    zlib_copies.append(
+        {
+            "path": str(path),
+            "version": version,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
+    )
+    assert version != "1.3.2", "unpatched zlib 1.3.2 copy needs independent repair"
 for name in (
     "_ssl",
     "_ctypes",
@@ -228,7 +236,7 @@ print(
             "securityRepairs": repair_manifest,
             "zlibCopies": zlib_copies,
             "zlibInventoryScope": {
-                "roots": ["/lib", "/usr/lib", "/usr/local", "/app/backend/.venv"],
+                "roots": list(ZLIB_ROOTS),
                 "namedSharedLibraries": "enumerated",
                 "staticOrRenamedEmbeddedCopies": "unverified",
             },

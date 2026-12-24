@@ -273,24 +273,49 @@ def test_node_recipes_require_bundled_carrier_and_fresh_corepack_home(path: str)
     assert not any("target=/opt/corepack" in line for line in source.splitlines())
 
 
-def _distrusted_roots() -> Callable[[bytes], list[str]]:
+def _image_verifier(*names: str) -> dict[str, object]:
+    """Load the named functions and constants without running the image checks."""
     source = ast.parse(_repo_path("docker/runtime/verify.py").read_text(encoding="utf-8"))
-    names = {"DISTRUSTED_ROOT_KEYS", "distrusted_roots"}
     selected: list[ast.stmt] = [
         node
         for node in source.body
-        if (isinstance(node, ast.FunctionDef) and node.name in names)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        or (isinstance(node, ast.FunctionDef) and node.name in names)
         or (isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) in names)
-        or (
-            isinstance(node, ast.ImportFrom)
-            and node.module is not None
-            and node.module.startswith("cryptography")
-        )
-        or (isinstance(node, ast.Import) and node.names[0].name in {"hashlib", "warnings"})
     ]
     namespace: dict[str, object] = {}
     exec(compile(ast.Module(selected, []), "verify.py", "exec"), namespace)  # noqa: S102 - owned image witness
-    return cast(Callable[[bytes], list[str]], namespace["distrusted_roots"])
+    return namespace
+
+
+def _distrusted_roots() -> Callable[[bytes], list[str]]:
+    verifier = _image_verifier("DISTRUSTED_ROOT_KEYS", "distrusted_roots")
+    return cast(Callable[[bytes], list[str]], verifier["distrusted_roots"])
+
+
+def test_image_verifier_finds_every_named_zlib_copy_once(tmp_path: Path) -> None:
+    verifier = _image_verifier("ZLIB_ROOTS", "zlib_libraries")
+    find = cast(Callable[[list[Path]], list[Path]], verifier["zlib_libraries"])
+    root = tmp_path.resolve()
+    libraries = root / "usr/lib"
+    libraries64 = root / "usr/lib64"
+    for name in ("libz.so.1.3.1", "nested/libz.so", "nested/libz-0a1b2c3d.so.1.3", "libzstd.so.1"):
+        (libraries / name).parent.mkdir(parents=True, exist_ok=True)
+        (libraries / name).write_bytes(b"")
+    (libraries / "libz.so.1").symlink_to("libz.so.1.3.1")
+    (root / "lib").symlink_to("usr/lib")
+    libraries64.mkdir()
+    (libraries64 / "libz.so").write_bytes(b"")
+
+    assert find([root / "lib", libraries, libraries64]) == [
+        libraries / "libz.so.1.3.1",
+        libraries / "nested/libz-0a1b2c3d.so.1.3",
+        libraries / "nested/libz.so",
+        libraries64 / "libz.so",
+    ]
+    assert {"/usr/lib", "/usr/lib64", "/usr/local"} <= set(
+        cast(tuple[str, ...], verifier["ZLIB_ROOTS"])
+    )
 
 
 def _unrelated_root() -> bytes:
