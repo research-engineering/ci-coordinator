@@ -103,6 +103,7 @@ function AuthorizedConfiguration({
   }, []);
   const command = useConfigurationCommand(session, onConfirmed);
   function tabKey(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const next =

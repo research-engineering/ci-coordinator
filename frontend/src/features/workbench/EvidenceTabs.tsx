@@ -18,6 +18,7 @@ export function EvidenceTabs({
   const buttons = useRef<Partial<Record<EvidenceTab, HTMLButtonElement | null>>>({});
 
   function keyDown(event: KeyboardEvent<HTMLButtonElement>, tab: EvidenceTab) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const current = EVIDENCE_TABS.indexOf(tab);
     const index =
       event.key === "Home"

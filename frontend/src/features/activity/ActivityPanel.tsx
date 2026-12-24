@@ -66,6 +66,7 @@ export function ActivityPanel({
             }}
             onClick={() => onSource(value === "security" ? "security" : "business")}
             onKeyDown={(event) => {
+              if (event.altKey || event.ctrlKey || event.metaKey) return;
               if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
               event.preventDefault();
               const next =

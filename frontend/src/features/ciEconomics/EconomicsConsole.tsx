@@ -73,6 +73,7 @@ function ScopedEconomicsConsole({
     onSelectTab(next);
   }
   function navigate(event: KeyboardEvent<HTMLButtonElement>, current: Tab) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const index = TABS.indexOf(current);
     const target =
       event.key === "Home"
