@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from copy import deepcopy
 from importlib.resources import files
@@ -115,6 +116,24 @@ def test_invoke_proofkit_preserves_status_and_streams(tmp_path: Path) -> None:
     assert result.returncode == 4
     assert result.stdout == "out\n"
     assert result.stderr == "err\n"
+
+
+def test_invoke_proofkit_passes_only_the_declared_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UNDECLARED_CREDENTIAL", "ambient")
+
+    result = invoke_proofkit(
+        sys.executable,
+        "-c",
+        (
+            "import os; print(os.environ.get('UNDECLARED_CREDENTIAL', 'absent'), "
+            "os.environ['PATH'], sep='\\n')",
+        ),
+        cwd=tmp_path,
+    )
+
+    assert result.stdout == f"absent\n{os.environ['PATH']}\n"
 
 
 def test_invoke_proofkit_enforces_output_bound_while_process_runs(

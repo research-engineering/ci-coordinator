@@ -205,7 +205,13 @@ def _spawn(
     *,
     max_buffer: int,
 ) -> CommandResult:
-    return spawn(command, args, cwd=_REPO_ROOT, max_buffer=max_buffer)
+    return spawn(
+        command,
+        args,
+        cwd=_REPO_ROOT,
+        env={"PATH": os.environ.get("PATH", os.defpath)},
+        max_buffer=max_buffer,
+    )
 
 
 def _monotonic_ms() -> int:

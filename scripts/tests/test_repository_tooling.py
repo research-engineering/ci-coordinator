@@ -6,12 +6,13 @@ import os
 import re
 import stat
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
 from ruamel.yaml import YAML
+from scripts import container_smoke_runner, prometheus_rules, proofkit_dependency, workflow_lint
 from scripts.bounded_git import capture_git_text
 from scripts.bounded_process import CommandResult, current_process_scope
 from scripts.command_sequence import Command, run_commands
@@ -31,8 +32,9 @@ from scripts.workflow_lint import shell_source_paths
 def test_command_sequence_stops_at_first_failure(tmp_path: Path) -> None:
     observed: list[tuple[str, ...]] = []
 
-    def run(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str] | None = None) -> int:
-        del cwd, env
+    def run(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str]) -> int:
+        del cwd
+        assert env == {"DECLARED": "value"}
         observed.append(tuple(argv))
         return 7 if len(observed) == 2 else 0
 
@@ -42,6 +44,7 @@ def test_command_sequence_stops_at_first_failure(tmp_path: Path) -> None:
             Command(("second",), tmp_path),
             Command(("third",), tmp_path),
         ],
+        env={"DECLARED": "value"},
         runner=run,
     )
 
@@ -65,11 +68,51 @@ def test_default_command_sequence_enforces_process_bounds(
 
     monkeypatch.setattr("scripts.command_sequence.spawn", bounded_spawn)
 
-    assert run_commands((Command(("probe", "argument"), tmp_path),)) == 0
+    assert run_commands((Command(("probe", "argument"), tmp_path),), env={"PATH": "/bin"}) == 0
+    assert observed["env"] == {"PATH": "/bin"}
     assert observed["command"] == "probe"
     assert observed["args"] == ("argument",)
     assert observed["max_buffer"] == 16 * 1024 * 1024
     assert observed["timeout_seconds"] == 600.0
+
+
+@pytest.mark.parametrize(
+    ("command_id", "launch", "executor"),
+    [
+        ("workflow.lint", workflow_lint.main, "scripts.command_sequence.spawn"),
+        ("observability.rules", prometheus_rules.main, "scripts.prometheus_rules.spawn"),
+        (
+            "container.smoke",
+            lambda: container_smoke_runner._spawn("docker", ("version",), max_buffer=1_024),
+            "scripts.container_smoke_runner.spawn",
+        ),
+        ("dependency.check", proofkit_dependency.main, "scripts.proofkit_dependency.spawn"),
+    ],
+    ids=("workflow-lint", "prometheus-rules", "container-smoke", "proofkit-dependency"),
+)
+def test_directly_started_tool_receives_only_its_declared_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    command_id: str,
+    launch: Callable[[], object],
+    executor: str,
+) -> None:
+    observed: list[object] = []
+
+    def bounded_spawn(_command: str, _args: Sequence[str], **kwargs: object) -> CommandResult:
+        observed.append(kwargs.get("env"))
+        return CommandResult(status=0, stdout="Usage:\n", stderr="")
+
+    monkeypatch.setattr(executor, bounded_spawn)
+    source = {"PATH": "/declared/bin", "UNDECLARED_CREDENTIAL": "ambient"}
+    for name, value in source.items():
+        monkeypatch.setenv(name, value)
+
+    launch()
+
+    declared = project_command_environment(load_quality_plan().commands[command_id], source)
+    assert declared == {"PATH": "/declared/bin"}
+    assert observed
+    assert all(environment == declared for environment in observed)
 
 
 def test_install_check_compiles_only_locked_dependency_bytecode(
