@@ -144,13 +144,25 @@ def test_admit_verified_actions_oidc_claims_accepts_revision_bound_workflow_path
     assert isinstance(trusted, TrustedActionsRun)
 
 
+@pytest.mark.parametrize(
+    ("claim_name", "sha_name"),
+    [
+        ("workflow_ref", "workflow_sha"),
+        ("job_workflow_ref", "job_workflow_sha"),
+    ],
+    ids=["top-level", "reusable-job"],
+)
 @pytest.mark.parametrize("workflow_sha", [None, "", "A" * 40, "a" * 39, "a" * 65])
 def test_path_admitted_oidc_identity_requires_canonical_immutable_workflow_sha(
+    claim_name: str,
+    sha_name: str,
     workflow_sha: str | None,
 ) -> None:
+    workflow_path = "example/ci/.github/workflows/dynamic-ci.yml"
     claims = valid_claims()
-    claims["workflow_ref"] = "example/ci/.github/workflows/dynamic-ci.yml@refs/pull/42/merge"
-    claims["workflow_sha"] = workflow_sha
+    claims["workflow_ref"] = None
+    claims[claim_name] = f"{workflow_path}@refs/pull/42/merge"
+    claims[sha_name] = workflow_sha
     expected = ExpectedActionsOidcClaims(
         issuer=EXPECTED.issuer,
         audience=EXPECTED.audience,
@@ -162,7 +174,8 @@ def test_path_admitted_oidc_identity_requires_canonical_immutable_workflow_sha(
         event_name=EXPECTED.event_name,
         expected_execution_sha=EXPECTED.expected_execution_sha,
         allowed_workflow_refs=(),
-        allowed_workflow_paths=("example/ci/.github/workflows/dynamic-ci.yml",),
+        allowed_workflow_paths=(workflow_path,) if claim_name == "workflow_ref" else (),
+        allowed_job_workflow_paths=(workflow_path,) if claim_name == "job_workflow_ref" else (),
     )
 
     rejected = admit_verified_actions_oidc_claims(claims, expected, FixedClock(NOW))
