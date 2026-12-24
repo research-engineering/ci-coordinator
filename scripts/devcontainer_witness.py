@@ -9,6 +9,7 @@ import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from traceback import format_exception_only
@@ -16,6 +17,7 @@ from typing import Final, Protocol
 
 from scripts.bounded_process import CommandResult, ResidualProcessGroupPolicy, spawn
 from scripts.dev_environment.identity import derive_instance_identity
+from scripts.dev_environment.lifecycle import TerminationRequest, sigterm_guard
 from scripts.dev_environment.private_files import (
     bounded_private_lock,
     ensure_private_directory,
@@ -652,6 +654,7 @@ def _run(
     argv: Sequence[str],
     *,
     timeout_seconds: float,
+    inherited_fds: Sequence[int] = (),
 ) -> CommandResult:
     residual_policy: ResidualProcessGroupPolicy = "reject"
     if tuple(argv[:3]) == (
@@ -667,17 +670,16 @@ def _run(
         max_buffer=_MAX_OUTPUT_BYTES,
         timeout_seconds=timeout_seconds,
         residual_process_group_policy=residual_policy,
+        inherited_fds=inherited_fds,
     )
-    print(
-        json.dumps(
-            {
-                "devcontainerOperation": list(argv[:3]),
-                "elapsedSeconds": monotonic() - started,
-                "status": result.status,
-            }
-        ),
-        flush=True,
-    )
+    record = {
+        "devcontainerOperation": list(argv[:3]),
+        "elapsedSeconds": monotonic() - started,
+        "status": result.status,
+    }
+    # The reader can stop before cleanup does; a lost record must not end cleanup.
+    with suppress(OSError):
+        print(json.dumps(record), flush=True)
     return result
 
 
@@ -737,16 +739,22 @@ def main() -> int:
         ensure_private_directory(identity.state_home)
         ensure_private_directory(lock_directory)
         with (
-            bounded_private_lock(lock_directory / f"{identity.project_name}.lock"),
+            sigterm_guard(),
+            bounded_private_lock(lock_directory / f"{identity.project_name}.lock") as descriptor,
             admitted_devcontainer_source(
                 REPO_ROOT, execution_deadline=execution_deadline
             ) as workspace,
         ):
             verify_devcontainer(
+                # A provider command that outlives a killed witness still holds the lock.
+                runner=partial(_run, inherited_fds=(descriptor,)),
                 witness_id=identity.project_name,
                 workspace_root=workspace,
                 execution_deadline=execution_deadline,
             )
+    except TerminationRequest as request:
+        print("".join(format_exception_only(request)).rstrip(), file=sys.stderr)
+        return 128 + request.signal_number
     except (OSError, RuntimeError, ValueError) as error:
         print("".join(format_exception_only(error)).rstrip(), file=sys.stderr)
         return 1

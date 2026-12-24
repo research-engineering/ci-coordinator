@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
-from collections.abc import Sequence
+import sys
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,8 +15,13 @@ import pytest
 from scripts import devcontainer_witness, quality_plan
 from scripts.bounded_process import CommandResult, ResidualProcessGroupPolicy
 from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
-from scripts.dev_environment.private_files import bounded_private_lock, ensure_private_directory
+from scripts.dev_environment.private_files import (
+    PrivateLockBusy,
+    bounded_private_lock,
+    ensure_private_directory,
+)
 from scripts.devcontainer_witness import (
+    Runner,
     admitted_devcontainer_source,
     verify_devcontainer,
 )
@@ -976,7 +986,10 @@ def test_main_shares_work_deadline_and_finalizes_source_before_success(
         assert tuple(arguments) == ("status", "--porcelain", "--untracked-files=all")
         return CommandResult(0, "", "")
 
-    def witness(*, witness_id: str, workspace_root: Path, execution_deadline: float) -> None:
+    def witness(
+        *, runner: Runner, witness_id: str, workspace_root: Path, execution_deadline: float
+    ) -> None:
+        assert runner is not None
         assert witness_id == identity.project_name
         assert workspace_root == identity.repo_root
         assert now[0] == 25
@@ -1009,6 +1022,144 @@ def test_busy_main_ownership_rejects_before_source_or_provider_access(
     captured = capsys.readouterr()
     assert "lock is busy" in captured.err
     assert captured.out == ""
+
+
+_WITNESS_PROGRAM = """
+import sys
+from pathlib import Path
+from scripts import devcontainer_witness
+
+devcontainer_witness.REPO_ROOT = Path(sys.argv[1])
+devcontainer_witness._admit_portable_proof_deadlines = lambda _workspace: ()
+raise SystemExit(devcontainer_witness.main())
+"""
+_TOOL_PROGRAM = """#!{python}
+import os, sys, time
+from pathlib import Path
+
+home = Path(__file__).resolve().parent
+
+
+def note(event):
+    with (home / "events").open("a") as log:
+        log.write(event + "\\n")
+
+
+if Path(sys.argv[0]).name == "node":
+    note("provisioning " + str(os.getpid()))
+    deadline = time.monotonic() + 60
+    while not (home / "release").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+elif sys.argv[1] == "ps":
+    print({container!r})
+elif sys.argv[1] == "rm":
+    note("removed " + sys.argv[-1])
+else:
+    raise SystemExit(2)
+"""
+
+
+class _RunningWitness:
+    """The real entrypoint with stand-in `node` and `docker` tools, stopped while provisioning."""
+
+    def __init__(self, process: subprocess.Popen[str], tools: Path, lock: Path) -> None:
+        self.process = process
+        self.tools = tools
+        self.lock = lock
+
+    def events(self) -> list[str]:
+        path = self.tools / "events"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def wait_until_provisioning(self) -> int:
+        deadline = time.monotonic() + 30
+        while not self.events():
+            assert self.process.poll() is None and time.monotonic() < deadline
+            time.sleep(0.02)
+        return int(self.events()[0].removeprefix("provisioning "))
+
+    def release(self) -> None:
+        (self.tools / "release").touch()
+
+
+@contextmanager
+def _running_witness(tmp_path: Path) -> Iterator[_RunningWitness]:
+    repository = tmp_path / "repository"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("node", "docker"):
+        tool = tools / name
+        tool.write_text(_TOOL_PROGRAM.format(python=sys.executable, container=_CONTAINER_ID))
+        tool.chmod(0o700)
+    _git(tmp_path, "init", str(repository))
+    _git(repository, "config", "user.name", "Test")
+    _git(repository, "config", "user.email", "test@example.invalid")
+    _git(repository, "commit", "--allow-empty", "-m", "initial")
+    identity = derive_instance_identity(repository, state_home=tmp_path / "state")
+    process = subprocess.Popen(
+        (sys.executable, "-c", _WITNESS_PROGRAM, str(repository)),
+        cwd=_REPOSITORY_ROOT,
+        env={
+            **os.environ,
+            "CI_COORDINATOR_DEV_STATE_HOME": str(identity.state_home),
+            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+            "PYTHONPATH": f"{_REPOSITORY_ROOT / 'backend/src'}{os.pathsep}{_REPOSITORY_ROOT}",
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    witness = _RunningWitness(
+        process, tools, identity.state_home / "witness-locks" / f"{identity.project_name}.lock"
+    )
+    try:
+        yield witness
+    finally:
+        witness.release()
+        process.kill()
+        process.wait(timeout=10)
+        for stream in (process.stdout, process.stderr):
+            assert stream is not None
+            stream.close()
+
+
+@pytest.mark.parametrize("closed_terminal", [False, True])
+def test_a_termination_signal_stops_the_provider_and_removes_the_owned_container(
+    tmp_path: Path, closed_terminal: bool
+) -> None:
+    number = signal.SIGHUP if closed_terminal else signal.SIGTERM
+    with _running_witness(tmp_path) as witness:
+        provider = witness.wait_until_provisioning()
+        if closed_terminal:
+            assert witness.process.stdout is not None
+            witness.process.stdout.close()
+
+        witness.process.send_signal(number)
+
+        # Python itself exits with 120 when the last flush of a closed output fails.
+        assert witness.process.wait(timeout=30) == (120 if closed_terminal else 128 + number)
+        assert witness.events() == [f"provisioning {provider}", f"removed {_CONTAINER_ID}"]
+        with pytest.raises(ProcessLookupError):
+            os.kill(provider, 0)
+        with bounded_private_lock(witness.lock):
+            pass
+
+
+def test_a_provider_command_holds_the_witness_lock_after_the_witness_is_killed(
+    tmp_path: Path,
+) -> None:
+    with _running_witness(tmp_path) as witness:
+        witness.wait_until_provisioning()
+
+        witness.process.kill()
+        witness.process.wait(timeout=10)
+
+        with pytest.raises(PrivateLockBusy), bounded_private_lock(witness.lock):
+            raise AssertionError("a live provider command released the witness lock")
+        witness.release()
+        with bounded_private_lock(witness.lock, timeout_seconds=10):
+            pass
 
 
 def test_witness_rejects_untrusted_cleanup_identity() -> None:
@@ -1215,8 +1366,10 @@ def test_run_scopes_residual_cleanup_to_the_devcontainer_up_operation(
         max_buffer: int,
         timeout_seconds: float,
         residual_process_group_policy: ResidualProcessGroupPolicy = "reject",
+        inherited_fds: Sequence[int] = (),
     ) -> CommandResult:
         assert command == argv[0]
+        assert tuple(inherited_fds) == ()
         assert tuple(args) == argv[1:]
         assert cwd == _REPOSITORY_ROOT
         assert max_buffer == devcontainer_witness._MAX_OUTPUT_BYTES
