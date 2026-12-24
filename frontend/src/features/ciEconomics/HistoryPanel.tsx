@@ -126,6 +126,7 @@ export function HistoryPanel({
               status={state.value}
               session={session}
               stale={state.failure !== undefined}
+              active={active && settingsVisible}
               onSaved={refresh}
               onWriteChange={setWrite}
             />

@@ -33,6 +33,7 @@ export function HistoryEditor({
   status,
   session,
   stale,
+  active = true,
   onSaved,
   onWriteChange,
 }: {
@@ -41,6 +42,7 @@ export function HistoryEditor({
   readonly status: HistoryStatus;
   readonly session: ControlPlaneSession | undefined;
   readonly stale: boolean;
+  readonly active?: boolean;
   readonly onSaved: () => void;
   /** Lets the panel announce a write whose form is not on screen. */
   readonly onWriteChange?: (kind: HistoryWriteKind) => void;
@@ -247,6 +249,7 @@ export function HistoryEditor({
             scope={scope}
             selected={draft.workflowIds}
             onChange={(ids) => setDraft({ ...draft, workflowIds: ids })}
+            active={active}
           />
         ) : null}
         <HistorySettings

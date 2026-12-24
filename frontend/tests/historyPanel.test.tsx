@@ -7,10 +7,12 @@ import { HistoryPanel } from "../src/features/ciEconomics/HistoryPanel";
 import { archiveDetailPage, archivePage, archiveQuery } from "./archiveFixture";
 import { controlPlaneSessionFixture } from "./fixture";
 import {
+  historyConfiguration,
   historyDataset,
   historyMutation,
   historyStatus,
 } from "./historyFixture";
+import { observationWorkflows } from "./observationFixture";
 
 beforeEach(() => {
   vi.stubGlobal("crypto", webcrypto);
@@ -21,9 +23,12 @@ afterEach(() => vi.unstubAllGlobals());
 const scope = { installationId: 1, repositoryId: 2, limit: 10 };
 const session = controlPlaneSessionFixture({ roles: ["read", "audit", "configure"] });
 
-function serveHistory(save: (command: HistoryCommand) => Promise<Response>) {
-  const dataset = { ...historyDataset(), repositoryId: 2, generation: 3 };
-  const server = { snapshot: dataset, statusReads: 0 };
+function serveHistory(
+  save: (command: HistoryCommand) => Promise<Response>,
+  configuration = historyConfiguration(),
+) {
+  const dataset = { ...historyDataset(configuration), repositoryId: 2, generation: 3 };
+  const server = { snapshot: dataset, statusReads: 0, catalogReads: [] as Request[] };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (request: Request) => {
@@ -32,6 +37,10 @@ function serveHistory(save: (command: HistoryCommand) => Promise<Response>) {
       if (path.endsWith("/history")) {
         server.statusReads += 1;
         return Response.json(historyStatus(server.snapshot));
+      }
+      if (path.endsWith("/workflows")) {
+        server.catalogReads.push(request);
+        return Response.json({ ...observationWorkflows(), repositoryId: 2 });
       }
       if (path.endsWith("/detail")) return Response.json(archiveDetailPage());
       return Response.json(archivePage(archiveQuery(path.endsWith("/jobs") ? "jobs" : "records")));
@@ -87,3 +96,24 @@ test.each([
     expect(screen.queryByText(/Open Collection settings/)).not.toBeInTheDocument();
   },
 );
+
+test("the provider workflow list is read only for the collection settings", async () => {
+  const { catalogReads } = serveHistory(() => Promise.reject(new Error("unexpected write")), {
+    ...historyConfiguration(),
+    workflowIds: [101],
+  });
+  render(<HistoryPanel scope={scope} session={session} />);
+  await screen.findByRole("button", { name: /#101/ });
+  await userEvent.click(await view("Collection gaps"));
+  await screen.findByRole("region", { name: "Collection gaps" });
+  expect(catalogReads).toHaveLength(0);
+
+  await userEvent.click(await view("Collection settings"));
+  expect(await screen.findByRole("checkbox", { name: /Full Check/ })).toBeChecked();
+  expect(catalogReads).toHaveLength(1);
+
+  await userEvent.click(await view("Retained runs"));
+  await userEvent.click(await view("Collection settings"));
+  expect(screen.getByRole("checkbox", { name: /Full Check/ })).toBeVisible();
+  expect(catalogReads).toHaveLength(1);
+});
