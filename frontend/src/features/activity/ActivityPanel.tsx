@@ -12,6 +12,32 @@ import { LoadingState } from "../../components/LoadingState";
 import type { ActivitySource } from "../../domain/consoleSelection";
 import { ActivityTable, actionLabel } from "./ActivityTable";
 
+const FAILURES = {
+  forbidden: {
+    description: "Refresh the page after checking your activity access.",
+    title: "Activity access denied",
+  },
+  "invalid-response": {
+    description: "The response or continuation could not be validated. Refresh the first page.",
+    title: "Activity could not be loaded",
+  },
+  "network-failure": {
+    description: "The server could not be reached. Check your connection and retry.",
+    title: "Activity connection failed",
+  },
+  unauthenticated: {
+    description: "Refresh the page after checking your session.",
+    title: "Authentication required",
+  },
+  unavailable: {
+    description: "Activity data is temporarily unavailable. Retry shortly.",
+    title: "Activity unavailable",
+  },
+} as const satisfies Record<
+  Exclude<ActivityResult["kind"], "ready">,
+  { readonly title: string; readonly description: string }
+>;
+
 export function ActivityPanel({
   scope,
   source,
@@ -40,6 +66,7 @@ export function ActivityPanel({
             }}
             onClick={() => onSource(value === "security" ? "security" : "business")}
             onKeyDown={(event) => {
+              if (event.altKey || event.ctrlKey || event.metaKey) return;
               if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
               event.preventDefault();
               const next =
@@ -177,6 +204,7 @@ function ActivityResults({ query }: { readonly query: ActivityQuery }) {
   }, [query, request]);
   useEffect(() => () => exportRequest.current?.abort(), []);
   const page = result?.kind === "ready" ? result.page : undefined;
+  const failure = result && result.kind !== "ready" ? FAILURES[result.kind] : undefined;
   function restart() {
     setRequest({ cursor: null });
     setPageNumber(1);
@@ -287,26 +315,16 @@ function ActivityResults({ query }: { readonly query: ActivityQuery }) {
             </button>
           </nav>
         </>
-      ) : (
+      ) : failure ? (
         <div role="alert" className="activity-error">
-          <strong>
-            {result.kind === "unauthenticated"
-              ? "Authentication required"
-              : result.kind === "forbidden"
-                ? "Activity access denied"
-                : "Activity could not be loaded"}
-          </strong>
-          <p>
-            {result.kind === "invalid-response"
-              ? "The response or continuation could not be validated. Refresh the first page."
-              : "Refresh the page after checking your session and activity access."}
-          </p>
+          <strong>{failure.title}</strong>
+          <p>{failure.description}</p>
           <button type="button" className="button button--secondary" onClick={restart}>
             <RefreshCw aria-hidden="true" className="button-icon" />
             Retry from first page
           </button>
         </div>
-      )}
+      ) : null}
     </>
   );
 }

@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 
 export interface DataColumn<Row> {
   readonly header: string;
-  readonly presentation?: "identity" | "time" | "prose";
+  /** `pinned` keeps the row identity in view while the table scrolls sideways. */
+  readonly presentation?: "identity" | "time" | "prose" | "pinned";
   readonly render: (row: Row) => ReactNode;
 }
 

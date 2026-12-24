@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { attemptSummaryCursor } from "../src/api/ciEconomics/schema";
@@ -10,8 +10,10 @@ import {
   ciEconomicsAttemptPageFixture,
   ciEconomicsAttemptSummaryFixture,
 } from "./ciEconomicsFixture";
+import { applyStylesheets } from "./fixture";
 
 afterEach(() => {
+  document.head.replaceChildren();
   vi.unstubAllGlobals();
 });
 
@@ -135,8 +137,11 @@ test("discards late job evidence after selecting another retained attempt", asyn
   );
 
   await userEvent.click(await screen.findByRole("button", { name: /View jobs for run 4201/ }));
+  expect(screen.getByRole("heading", { name: "Run 4201, attempt 2" })).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: /View jobs for run 4200/ }));
   expect(await screen.findByText("Selected jobs")).toBeVisible();
+  expect(screen.getByRole("heading", { name: "Run 4200, attempt 2" })).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Run 4201, attempt 2" })).not.toBeInTheDocument();
 
   await act(async () => {
     firstJobs.resolve(
@@ -150,6 +155,47 @@ test("discards late job evidence after selecting another retained attempt", asyn
   );
   expect(screen.getByText(secondSummary.subjectId)).toBeVisible();
   expect(screen.queryByText(firstSummary.subjectId)).not.toBeInTheDocument();
+});
+
+test("the selected attempt is visually distinct and its run number stays in view", async () => {
+  applyStylesheets("workbench", "ciEconomics");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) =>
+      Response.json(
+        new URL(request.url).pathname.endsWith("/jobs")
+          ? ciEconomicsAttemptJobsFixture()
+          : ciEconomicsAttemptPageFixture({
+              items: [
+                ciEconomicsAttemptSummaryFixture(),
+                ciEconomicsAttemptSummaryFixture({
+                  attempt: ciEconomicsAttemptIdentityFixture({ workflowRunId: 4_200 }),
+                  recordedAt: "2026-09-04T11:00:00.000000Z",
+                  subjectId: "7".repeat(64),
+                }),
+              ],
+            }),
+      ),
+    ),
+  );
+  render(
+    <CiEconomicsPanel
+      authorityRevision={1}
+      scope={{ installationId: 1, limit: 10, repositoryId: 1 }}
+    />,
+  );
+  const other = await screen.findByRole("button", { name: /View jobs for run 4200/ });
+  const chosen = screen.getByRole("button", { name: /View jobs for run 4201/ });
+  const row = chosen.closest("tr");
+  expect(row?.cells[0]).toHaveTextContent("4201 / 2");
+  expect([...(row?.cells ?? [])].map((cell) => getComputedStyle(cell).position)).toEqual([
+    "sticky",
+    ...Array(5).fill("static"),
+  ]);
+  const background = (button: HTMLElement) => getComputedStyle(button).background;
+  expect(background(chosen)).toBe(background(other));
+  await userEvent.click(chosen);
+  expect(background(chosen)).not.toBe(background(other));
 });
 
 test("does not request attempt jobs when authentication is rejected", async () => {
@@ -210,6 +256,46 @@ test("advances one bounded attempt page only after an operator action", async ()
   expect(await screen.findByText("4000 / 2")).toBeVisible();
   expect(screen.queryByText("4201 / 2")).not.toBeInTheDocument();
   expect(requestedCursors).toEqual([null, attemptSummaryCursor(newest)]);
+});
+
+test("attempt pages go from newest to older, job pages from first to next", async () => {
+  const all = ciEconomicsAttemptJobsFixture();
+  const requested: Array<string | null> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      if (!url.pathname.endsWith("/jobs")) return Response.json(ciEconomicsAttemptPageFixture());
+      const after = url.searchParams.get("afterJobId");
+      requested.push(after);
+      return Response.json(
+        ciEconomicsAttemptJobsFixture(
+          after === null
+            ? { jobs: all.jobs.slice(0, 1), nextJobId: 101 }
+            : { jobs: all.jobs.slice(1) },
+        ),
+      );
+    }),
+  );
+  render(
+    <CiEconomicsPanel
+      authorityRevision={1}
+      scope={{ installationId: 1, limit: 10, repositoryId: 1 }}
+    />,
+  );
+  await userEvent.click(await screen.findByRole("button", { name: /View jobs for run 4201/ }));
+  await screen.findByText("Backend tests");
+  const controls = (name: string) =>
+    within(screen.getByRole("navigation", { name }))
+      .getAllByRole("button")
+      .map((button) => button.textContent);
+  expect(controls("Attempt page navigation")).toEqual(["Latest", "Older"]);
+  expect(controls("Job page navigation")).toEqual(["First", "Next"]);
+  await userEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(await screen.findByText("Frontend checks")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "First" }));
+  expect(await screen.findByText("Backend tests")).toBeVisible();
+  expect(requested).toEqual([null, "101", null]);
 });
 
 function exactDuration(knownValueMs: number) {

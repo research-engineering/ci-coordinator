@@ -8,16 +8,25 @@ import {
   rollbackCommandSchema,
 } from "../../api/configLifecycle/schema";
 
+export interface RollbackReasonDraft {
+  readonly targetEpochId: string;
+  readonly reason: string;
+}
+
 export function RollbackReview({
   status,
   target,
+  reasonDraft,
+  onReasonDraft,
   onSubmit,
 }: {
   readonly status: ConfigStatus;
   readonly target: ConfigEpoch;
+  readonly reasonDraft: RollbackReasonDraft | undefined;
+  readonly onReasonDraft: (draft: RollbackReasonDraft) => void;
   readonly onSubmit: (command: RollbackCommand) => void;
 }) {
-  const [reason, setReason] = useState("");
+  const reason = reasonDraft?.targetEpochId === target.epochId ? reasonDraft.reason : "";
   const [review, setReview] = useState<RollbackCommand>();
   const confirm = useRef<HTMLButtonElement>(null);
   const reasonInput = useRef<HTMLTextAreaElement>(null);
@@ -47,7 +56,7 @@ export function RollbackReview({
         value={reason}
         aria-invalid={reason.length > 0 && !valid}
         onChange={(event) => {
-          setReason(event.target.value);
+          onReasonDraft({ targetEpochId: target.epochId, reason: event.target.value });
           setReview(undefined);
         }}
       />
@@ -58,6 +67,10 @@ export function RollbackReview({
         <>
           <h4>Confirm rollback</h4>
           <dl>
+            <dt>Repository</dt>
+            <dd>
+              Repository {review.body.repositoryId}, installation {review.body.installationId}
+            </dd>
             <dt>Current epoch</dt>
             <dd>
               <code>{review.currentEpochId}</code>
@@ -76,7 +89,16 @@ export function RollbackReview({
             coverage and accept this revision.
           </p>
           <div className="configuration-actions">
-            <button ref={confirm} type="button" className="button" onClick={() => onSubmit(review)}>
+            <button
+              ref={confirm}
+              type="button"
+              className="button"
+              onKeyDown={(event) => {
+                // Focus arrives while Enter may still be held from the review button.
+                if (event.repeat && event.key === "Enter") event.preventDefault();
+              }}
+              onClick={() => onSubmit(review)}
+            >
               <RotateCcw className="button-icon" aria-hidden="true" />
               Confirm rollback
             </button>

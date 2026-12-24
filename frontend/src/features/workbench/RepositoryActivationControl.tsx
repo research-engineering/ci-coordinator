@@ -157,6 +157,11 @@ function AdmittedRepositoryActivationControl({
   const freshVerification =
     reviewInvalidated ||
     (attestation.state.kind === "settled" && !attestation.uncertain && !canAttemptActivation);
+  const awaitingConfirmation =
+    callbackOperationId !== undefined &&
+    callbackOperationId !== consumedHint &&
+    !freshVerification &&
+    !canAttemptActivation;
   function verify(forceFresh = false) {
     if (!baselineReady || locked || !canConfigure) return;
     setReviewInvalidated(false);
@@ -258,7 +263,7 @@ function AdmittedRepositoryActivationControl({
               ? "Opening GitHub"
               : freshVerification
                 ? "Verify authority again"
-                : callbackOperationId && callbackOperationId !== consumedHint
+                : awaitingConfirmation
                   ? "Confirm review"
                   : "Verify authority"}
           </button>
@@ -294,7 +299,7 @@ function AdmittedRepositoryActivationControl({
         )}
       </div>
 
-      {callbackOperationId && callbackOperationId !== consumedHint ? (
+      {awaitingConfirmation ? (
         <div className="proposal-activation-notice" role="status">
           <ShieldCheck aria-hidden="true" />
           <span>GitHub returned control. Confirm the retained review before activation.</span>

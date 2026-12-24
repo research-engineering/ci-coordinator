@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { combinedSignal } from "../../api/shared/boundedFetch";
 import { consoleHref, readConsoleRoute } from "../workbench/navigation";
 
 export const LOGIN_PATH = "/api/v1/auth/keycloak/start";
@@ -6,6 +7,8 @@ const STORAGE_KEY = "ci-coordinator.session-return.v1";
 const HINT_TTL_MS = 600_000;
 const AUTOMATIC_COOLDOWN_MS = 120_000;
 const MAX_HINT_LENGTH = 1024;
+const RECOVERY_LOCK = "ci-coordinator.session-recovery";
+const RECOVERY_WAIT_MS = 30_000;
 const hintSchema = z.strictObject({
   version: z.literal(1),
   attemptedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -14,6 +17,7 @@ const hintSchema = z.strictObject({
     .max(MAX_HINT_LENGTH)
     .refine((value) => canonicalDestination(value) !== undefined)
     .nullable(),
+  interrupted: z.boolean().optional(),
 });
 
 function canonicalDestination(value: string): string | undefined {
@@ -25,7 +29,12 @@ function canonicalDestination(value: string): string | undefined {
   return canonical === value ? canonical : undefined;
 }
 
-export function beginSessionLogin(returnTo: string, automatic: boolean): boolean {
+/** `interrupted` tells the page after the login that admitted session access was lost before it. */
+export function beginSessionLogin(
+  returnTo: string,
+  automatic: boolean,
+  interrupted = automatic,
+): boolean {
   const destination = canonicalDestination(returnTo);
   if (!destination) return false;
   try {
@@ -39,7 +48,7 @@ export function beginSessionLogin(returnTo: string, automatic: boolean): boolean
     }
     sessionStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ version: 1, attemptedAt: now, returnTo: destination }),
+      JSON.stringify({ version: 1, attemptedAt: now, returnTo: destination, interrupted }),
     );
   } catch {
     if (automatic) return false;
@@ -48,18 +57,44 @@ export function beginSessionLogin(returnTo: string, automatic: boolean): boolean
   return true;
 }
 
-export function consumeSessionReturn(): string | undefined {
+/** Lets one window of this browser recover at a time, because all of them share one session. */
+export async function recoverExclusively(
+  signal: AbortSignal,
+  recover: () => Promise<void>,
+): Promise<void> {
+  // Browsers offer locks only in a secure context.
+  if (!navigator.locks) return recover();
+  let admitted = false;
+  try {
+    await navigator.locks.request(
+      RECOVERY_LOCK,
+      { signal: combinedSignal(signal, RECOVERY_WAIT_MS) },
+      () => {
+        admitted = true;
+        return recover();
+      },
+    );
+  } catch (error) {
+    if (admitted || signal.aborted) throw error;
+    // A refused or overdue lock loses the coordination, not the recovery itself.
+    await recover();
+  }
+}
+
+export function consumeSessionReturn():
+  | { readonly returnTo: string; readonly interrupted: boolean }
+  | undefined {
   try {
     const raw = sessionStorage.getItem(STORAGE_KEY);
     if (raw === null) return;
     if (raw.length > MAX_HINT_LENGTH) return;
     const parsed = hintSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) return;
-    const hint = parsed.data;
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...hint, returnTo: null }));
-    const age = Date.now() - hint.attemptedAt;
-    if (age < 0 || age > HINT_TTL_MS || hint.returnTo === null) return;
-    return hint.returnTo;
+    const { version, attemptedAt, returnTo, interrupted = false } = parsed.data;
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ version, attemptedAt, returnTo: null }));
+    const age = Date.now() - attemptedAt;
+    if (age < 0 || age > HINT_TTL_MS || returnTo === null) return;
+    return { returnTo, interrupted };
   } catch {
     return;
   }

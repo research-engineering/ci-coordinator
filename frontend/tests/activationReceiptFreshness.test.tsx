@@ -174,6 +174,32 @@ test("attestation retry preserves its original baseline and cannot authorize act
   });
 });
 
+test.each([
+  ["a later revision of the same epoch", { expectedActive: { ...A1, revision: 3 } }],
+  ["another manifest", { manifestId: "proposal:ffffffffffffffffffffffffffffffff" }],
+])("a completed review does not cover %s", async (_name, change) => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ ok: false, error: "already_reviewed" }, { status: 409 })),
+  );
+  const props = {
+    scope,
+    expectedActive: A1,
+    manifestId,
+    csrfToken: session.csrfToken,
+    authorityRevision: 1,
+    expiresAt: session.expiresAt,
+    allowed: true,
+  };
+  const view = renderHook(useRepositoryAttestation, { initialProps: props });
+  act(() => view.result.current.start("review-1"));
+  await waitFor(() => expect(view.result.current.reviewed).toBe(true));
+  expect(view.result.current.reviewOperationId).toBe("review-1");
+  view.rerender({ ...props, ...change });
+  expect(view.result.current.reviewed).toBe(false);
+  expect(view.result.current.reviewOperationId).toBeUndefined();
+});
+
 test("a failed confirmation cannot erase uncertainty or permit a new activation", async () => {
   const bodies: string[] = [];
   vi.stubGlobal(
@@ -344,11 +370,16 @@ test("definitive conflict requires a fresh read and consumes the old callback hi
     onLockedChange: vi.fn(),
   };
   const view = render(<RepositoryActivationControl {...props} />);
+  const confirmationRequest = /Confirm the retained review before activation/;
+  expect(screen.getByText(confirmationRequest)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Confirm review" }));
-  await userEvent.click(await screen.findByRole("button", { name: "Activate proposal" }));
+  const activate = await screen.findByRole("button", { name: "Activate proposal" });
+  expect(screen.queryByText(confirmationRequest)).not.toBeInTheDocument();
+  await userEvent.click(activate);
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Verify authority again" })).toBeDisabled(),
   );
+  expect(screen.queryByText(confirmationRequest)).not.toBeInTheDocument();
   expect(bodies[0]?.operationId).toBe("old-review");
   view.rerender(
     <RepositoryActivationControl {...props} expectedActive={C3} snapshotReadRevision={1} />,

@@ -21,7 +21,7 @@ afterEach(() => {
 test("fresh SSO returns once to a canonical scope and keeps its automatic loop budget", () => {
   expect(beginSessionLogin(DESTINATION, true)).toBe(true);
   expect(location.assign).toHaveBeenCalledWith(LOGIN_PATH);
-  expect(consumeSessionReturn()).toBe(DESTINATION);
+  expect(consumeSessionReturn()).toEqual({ returnTo: DESTINATION, interrupted: true });
   expect(consumeSessionReturn()).toBeUndefined();
   expect(beginSessionLogin(DESTINATION, true)).toBe(false);
   expect(beginSessionLogin(DESTINATION, false)).toBe(true);
@@ -36,9 +36,20 @@ test.each([
   `${ACTIVITY}&activitySource=business`,
 ])("restores only the admitted subview once: %s", (destination) => {
   expect(beginSessionLogin(destination, true)).toBe(true);
-  expect(consumeSessionReturn()).toBe(destination);
+  expect(consumeSessionReturn()).toEqual({ returnTo: destination, interrupted: true });
   expect(consumeSessionReturn()).toBeUndefined();
   expect(beginSessionLogin(destination, true)).toBe(false);
+});
+
+test.each([true, false])("a manual login reports its own interruption once: %s", (interrupted) => {
+  expect(beginSessionLogin(DESTINATION, false, interrupted)).toBe(true);
+  expect(consumeSessionReturn()).toEqual({ returnTo: DESTINATION, interrupted });
+  expect(consumeSessionReturn()).toBeUndefined();
+  expect(JSON.parse(sessionStorage.getItem(KEY) ?? "")).toEqual({
+    version: 1,
+    attemptedAt: expect.any(Number),
+    returnTo: null,
+  });
 });
 
 test.each([
@@ -73,6 +84,7 @@ test.each([
   JSON.stringify({ version: 2, attemptedAt: 0, returnTo: "/workbench" }),
   JSON.stringify({ version: 1, attemptedAt: "0", returnTo: "/workbench" }),
   JSON.stringify({ version: 1, attemptedAt: 0, returnTo: "/workbench", csrfToken: "private" }),
+  JSON.stringify({ version: 1, attemptedAt: 0, returnTo: "/workbench", interrupted: "yes" }),
 ])("malformed storage never becomes automatic recovery authority: %s", (raw) => {
   sessionStorage.setItem(KEY, raw);
   expect(beginSessionLogin(DESTINATION, true)).toBe(false);
@@ -90,7 +102,9 @@ test.each([-1, 0, 119_999, 120_000, 600_000, 600_001])("time boundary %i", (age)
     KEY,
     JSON.stringify({ version: 1, attemptedAt: now - age, returnTo: DESTINATION }),
   );
-  expect(consumeSessionReturn()).toBe(age >= 0 && age <= 600_000 ? DESTINATION : undefined);
+  expect(consumeSessionReturn()?.returnTo).toBe(
+    age >= 0 && age <= 600_000 ? DESTINATION : undefined,
+  );
   expect(beginSessionLogin(DESTINATION, true)).toBe(age >= 120_000);
 });
 
@@ -109,7 +123,7 @@ test.each(
   expect(location.assign).not.toHaveBeenCalled();
   expect(beginSessionLogin(DESTINATION, false)).toBe(true);
   expect(location.assign).toHaveBeenCalledOnce();
-  expect(consumeSessionReturn()).toBe(DESTINATION);
+  expect(consumeSessionReturn()).toEqual({ returnTo: DESTINATION, interrupted: false });
 });
 
 test.each(["getItem", "setItem"] as const)("blocked %s permits only explicit sign-in", (method) => {

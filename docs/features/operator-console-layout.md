@@ -53,7 +53,10 @@ Named icon links retain current-page semantics and visible focus. Desktop
 collapse controls have explicit action labels and tooltips. Mobile links keep
 their visible text and touch targets. Existing scope/session invalidation,
 catalog filtering, failures, disabled states and backend permissions remain
-protected. Revisit the preference lifetime only after an explicit cross-visit
+protected. On a narrow screen a wide table still scrolls inside its own region,
+but the column that identifies a row (repository name, run and attempt) stays in
+view, so the row action is never shown without the identity it applies to.
+Revisit the preference lifetime only after an explicit cross-visit
 personalization requirement; add a custom select only for a proved interaction
 need that native selection cannot satisfy.
 

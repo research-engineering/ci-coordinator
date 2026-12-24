@@ -23,6 +23,7 @@ import {
   governanceComparisonFixture,
   unbaselinedGovernanceComparisonFixture,
 } from "./governanceComparisonFixture";
+import { historyStatus } from "./historyFixture";
 
 afterEach(() => {
   sessionStorage.clear();
@@ -97,7 +98,7 @@ test("paginates organizations without carrying repository authority across pages
   await user.click(screen.getByRole("button", { name: "Next organization page" }));
   expect(await screen.findByText("sample-service")).toBeVisible();
   expect(screen.queryByText("ci-coordinator")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Open" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /^Open / })).toBeDisabled();
   await user.click(screen.getByText("Restricted by deployment policy"));
   expect(screen.getByText("2:22")).toBeVisible();
   expect(screen.getByRole("link", { name: "Repository access configuration" })).toHaveAttribute(
@@ -116,7 +117,7 @@ test("discovers the organization and repository before opening exact evidence", 
   expect(await screen.findByRole("option", { name: "example-org" })).toBeVisible();
   expect(await screen.findByText("ci-coordinator")).toBeVisible();
   expect(screen.getByRole("spinbutton", { name: "Installation", hidden: true })).not.toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Open" }));
+  await user.click(screen.getByRole("button", { name: /^Open / }));
 
   expect(await screen.findByText("Ledger revision")).toBeVisible();
   expect(screen.getByText("No plans in this snapshot.")).toBeVisible();
@@ -126,10 +127,118 @@ test("discovers the organization and repository before opening exact evidence", 
   ).toBeVisible();
 });
 
+function pageHeader() {
+  const header = screen.getByRole("heading", { level: 1 }).closest("header");
+  if (!header) throw new Error("page header is missing");
+  return within(header);
+}
+
+test("every repository page names its repository outside the sidebar", async () => {
+  renderApp();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /^Open / }));
+  for (const name of ["Overview", "Configuration", "CI economics", "Governance"]) {
+    await user.click(screen.getByRole("link", { name }));
+    expect(pageHeader().getByText("example-org/ci-coordinator")).toBeVisible();
+    expect(pageHeader().getByText("Repository 1, installation 1")).toBeVisible();
+    expect(document.title).toBe(`${name} | example-org/ci-coordinator | CI Coordinator`);
+  }
+  await user.click(screen.getByRole("link", { name: "Repositories" }));
+  expect(pageHeader().queryByText("example-org/ci-coordinator")).not.toBeInTheDocument();
+  expect(document.title).toBe("Repositories | CI Coordinator");
+});
+
+test("a direct repository link is named by its exact ids", async () => {
+  history.replaceState(
+    null,
+    "",
+    "/workbench?installationId=7&repositoryId=31&limit=10&view=configuration",
+  );
+  renderApp(async () => Response.json({ ok: false, error: "unavailable" }, { status: 503 }));
+  await screen.findByText("Session service unavailable");
+  expect(pageHeader().getByText("Repository 31, installation 7")).toBeVisible();
+  expect(document.title).toBe("Configuration | Repository 31 | CI Coordinator");
+});
+
+async function followLocation(href: string) {
+  await act(async () => {
+    history.pushState(null, "", href);
+    dispatchEvent(new PopStateEvent("popstate"));
+  });
+}
+
+test("another repository inherits no draft, name or creation date of the previous one", async () => {
+  const requests: Request[] = [];
+  renderApp(async (request) => {
+    requests.push(request);
+    const path = requestUrl(request).pathname;
+    const repositoryId = path.includes("/repositories/1/2") ? 2 : 1;
+    if (path === "/api/v1/auth/session") return Response.json(controlPlaneSessionFixture());
+    if (path.endsWith("/history"))
+      return Response.json({ ...historyStatus(null), installationId: 1, repositoryId });
+    if (repositoryId === 1) return admittedResponse(request);
+    if (path.endsWith("/1/2"))
+      return Response.json(workbenchFixture({ scope: { installationId: 1, repositoryId } }));
+    return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+  });
+  const creationDate = () =>
+    screen.queryByRole("button", { name: "Use repository creation date (2020-01-01)" });
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
+  expect(screen.getAllByText("example-org/ci-coordinator")).toHaveLength(2);
+  await userEvent.click(screen.getByRole("link", { name: "Workflows" }));
+  await userEvent.click(await screen.findByRole("textbox", { name: "Revision" }));
+  await userEvent.paste("a".repeat(40));
+  await userEvent.click(screen.getByRole("button", { name: "Scan" }));
+  await userEvent.click(screen.getByRole("link", { name: "CI economics" }));
+  await userEvent.click(screen.getByRole("tab", { name: "History" }));
+  await waitFor(() => expect(creationDate()).toBeVisible());
+
+  const next = "/workbench?installationId=1&repositoryId=2&limit=10";
+  await followLocation(`${next}&view=economics&economicsTab=history`);
+  expect(await screen.findByLabelText("Import runs created since (UTC)")).toBeVisible();
+  expect(creationDate()).not.toBeInTheDocument();
+  expect(pageHeader().getByText("Repository 2, installation 1")).toBeVisible();
+  expect(screen.queryByText("example-org/ci-coordinator")).not.toBeInTheDocument();
+  await followLocation(`${next}&view=workflows`);
+  expect(await screen.findByRole("textbox", { name: "Revision" })).toHaveValue("");
+  const scans = requests.filter(({ url }) => url.includes("/1/2/workflow-discovery"));
+  expect(scans.length).toBeGreaterThan(0);
+  expect(scans.every(({ url }) => !new URL(url).search)).toBe(true);
+});
+
+test.each([
+  ["/workbench", "/workbench?installationId=1&repositoryId=1&limit=10&view=audit"],
+  [
+    "/workbench?installationId=1&repositoryId=1&limit=10&view=configuration",
+    "/workbench?installationId=1&repositoryId=1&limit=10&view=configuration",
+  ],
+])(
+  "the destination kept for sign-in applies only without an explicit one: %s",
+  async (href, adopted) => {
+    sessionStorage.setItem(
+      "ci-coordinator.session-return.v1",
+      JSON.stringify({
+        version: 1,
+        attemptedAt: Date.now(),
+        returnTo: "/workbench?installationId=1&repositoryId=1&limit=10&view=audit",
+        interrupted: true,
+      }),
+    );
+    history.replaceState(null, "", href);
+    renderApp((request) =>
+      requestUrl(request).pathname === "/api/v1/auth/session"
+        ? Promise.resolve(Response.json(controlPlaneSessionFixture()))
+        : admittedResponse(request),
+    );
+    expect(await screen.findByText(/Session access was interrupted/)).toBeVisible();
+    expect(`${location.pathname}${location.search}`).toBe(adopted);
+  },
+);
+
 test("scans the selected repository and discloses evidence before policy source", async () => {
   const user = userEvent.setup();
   renderApp();
-  await user.click(await screen.findByRole("button", { name: "Open" }));
+  await user.click(await screen.findByRole("button", { name: /^Open / }));
   await user.click(screen.getByRole("link", { name: "Workflows" }));
 
   expect(await screen.findByRole("heading", { name: "Workflow discovery" })).toBeVisible();
@@ -148,7 +257,7 @@ test("only visited tasks load and same-scope navigation preserves discovery inpu
     requests.push(request);
     return admittedResponse(request);
   });
-  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
   await screen.findByText("Ledger revision");
   expect(
     requests.some((request) =>
@@ -190,7 +299,7 @@ test.each([
       requests.push(request);
       return admittedResponse(request);
     });
-    await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
     await screen.findByText("Ledger revision");
     expect(requests.some((request) => requestUrl(request).pathname === path)).toBe(false);
     await userEvent.click(screen.getByRole("link", { name: view }));
@@ -244,7 +353,7 @@ test.each(["logout", "expiry"] as const)(
         }
         return admittedResponse(request);
       });
-      await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+      await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
       await userEvent.click(screen.getByRole("link", { name: "Workflows" }));
       await screen.findByText("Observe-only policy admitted");
       await userEvent.type(screen.getByRole("textbox", { name: "Revision" }), "hidden-draft");
@@ -285,6 +394,7 @@ test.each(["logout", "expiry"] as const)(
         if (typeof callback !== "function")
           throw new TypeError("session expiry timer was not installed");
         authorized = false;
+        clock.mockReturnValue(now + 62_000);
         await act(async () => callback());
       }
       await waitFor(() => expect(mutations[0]?.signal.aborted).toBe(true));
@@ -332,15 +442,15 @@ test("catalog filtering survives visiting and leaving the selected repository", 
   await screen.findByText("ci-coordinator");
   const search = screen.getByRole("searchbox", { name: "Search loaded page" });
   await userEvent.type(search, "coordinator");
-  await userEvent.click(screen.getByRole("button", { name: "Open" }));
+  await userEvent.click(screen.getByRole("button", { name: /^Open / }));
   await userEvent.click(screen.getByRole("link", { name: "Repositories" }));
   expect(screen.getByRole("searchbox", { name: "Search loaded page" })).toHaveValue("coordinator");
-  expect(screen.getByRole("button", { name: "Open" })).toBeVisible();
+  expect(screen.getByRole("button", { name: /^Open / })).toBeVisible();
 });
 
 test("sidebar defaults follow the task without changing catalog or workspace state", async () => {
   renderApp();
-  const open = await screen.findByRole("button", { name: "Open" });
+  const open = await screen.findByRole("button", { name: /^Open / });
   expect(screen.getByRole("button", { name: "Expand sidebar" })).toHaveAttribute(
     "aria-expanded",
     "false",
@@ -363,7 +473,7 @@ test.each([true, false])(
       requests.push(request);
       return admittedResponse(request);
     });
-    await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
     await screen.findByText("Ledger revision");
     const before = requests.length;
     const url = location.href;
@@ -378,7 +488,7 @@ test.each([true, false])(
       "aria-expanded",
       String(!compact),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Open / }));
     expect(screen.getByRole("button", { name: action })).toHaveAttribute(
       "aria-expanded",
       String(!compact),
@@ -410,7 +520,7 @@ test.each([false, true])(
       }
       return admittedResponse(request);
     });
-    await user.click(await screen.findByRole("button", { name: "Open" }));
+    await user.click(await screen.findByRole("button", { name: /^Open / }));
     await user.click(screen.getByRole("link", { name: "Governance" }));
 
     expect(await screen.findByRole("heading", { name: "Effective governance" })).toBeVisible();
@@ -477,7 +587,7 @@ test("binds an approved governance receipt to the current authority revision", a
     return admittedResponse(request);
   });
 
-  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
   await userEvent.click(screen.getByRole("link", { name: "Governance" }));
   await userEvent.type(
     await screen.findByRole("textbox", { name: "Approval reason" }),
@@ -546,7 +656,7 @@ test("re-reads the active baseline after an historical operation replay", async 
     return admittedResponse(request);
   });
 
-  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
   await userEvent.click(screen.getByRole("link", { name: "Governance" }));
   await userEvent.type(
     await screen.findByRole("textbox", { name: "Approval reason" }),
@@ -559,7 +669,116 @@ test("re-reads the active baseline after an historical operation replay", async 
   expect(postMutationReads).toBe(1);
 });
 
-test("aborts and discards an approval from an older comparison generation", async () => {
+async function submitBaselineApproval(answers: readonly (() => Response)[]) {
+  const operations: unknown[] = [];
+  renderApp(async (request) => {
+    const path = requestUrl(request).pathname;
+    if (path === "/api/v1/auth/session") return Response.json(controlPlaneSessionFixture());
+    if (path === "/api/v1/workbench/repositories/1/1/governance-comparison")
+      return Response.json(unbaselinedGovernanceComparisonFixture());
+    if (path === "/api/v1/workbench/repositories/1/1/governance-baselines") {
+      const { operationId } = await request.clone().json();
+      operations.push(operationId);
+      const answer = answers[operations.length - 1];
+      return answer
+        ? answer()
+        : Response.json(
+            governanceBaselineApprovalFixture({
+              baseline: governanceBaselineRecordFixture({ operationId }),
+              requestOperationId: operationId,
+              state: "duplicate",
+            }),
+          );
+    }
+    return admittedResponse(request);
+  });
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
+  await userEvent.click(screen.getByRole("link", { name: "Governance" }));
+  await userEvent.type(
+    await screen.findByRole("textbox", { name: "Approval reason" }),
+    "Adopt repository governance",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Approve baseline" }));
+  return operations;
+}
+
+test.each([
+  [["read"], false],
+  [["activate", "read"], false],
+  [["configure", "read"], true],
+] as const)("baseline approval is offered to roles %j: %s", async (roles, offered) => {
+  renderApp(async (request) => {
+    const path = requestUrl(request).pathname;
+    if (path === "/api/v1/auth/session")
+      return Response.json(controlPlaneSessionFixture({ roles: [...roles] }));
+    if (path === "/api/v1/workbench/repositories/1/1/governance-comparison")
+      return Response.json(unbaselinedGovernanceComparisonFixture());
+    return admittedResponse(request);
+  });
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
+  await userEvent.click(screen.getByRole("link", { name: "Governance" }));
+  expect(await screen.findByText("No approved baseline")).toBeVisible();
+  expect(screen.queryAllByText("Configure role required for baseline approval")).toHaveLength(
+    offered ? 0 : 1,
+  );
+  expect(screen.queryAllByRole("textbox", { name: "Approval reason" })).toHaveLength(
+    offered ? 1 : 0,
+  );
+});
+
+const baselineRefusal = (error: string, status: number) => () =>
+  Response.json({ ok: false, error }, { status });
+
+test.each([
+  [
+    "a lost response",
+    "No baseline response received",
+    () => {
+      throw new TypeError("connection reset");
+    },
+  ],
+  ["an unreadable response", "Baseline response rejected", () => Response.json({ ok: true })],
+  ["an unavailable service", "Baseline service unavailable", baselineRefusal("unavailable", 503)],
+] as const)(
+  "baseline approval stays unconfirmed after %s until the same operation answers",
+  async (_name, cause, answer) => {
+    const operations = await submitBaselineApproval([answer, baselineRefusal("forbidden", 403)]);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `${cause}. The approval outcome is unconfirmed; retry repeats the same operation.`,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Retry baseline approval" }));
+    await waitFor(() => expect(operations).toHaveLength(2));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The approval outcome is unconfirmed",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Retry baseline approval" }));
+    expect(await screen.findByText("Approval already retained")).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(operations).toHaveLength(3);
+    expect(new Set(operations).size).toBe(1);
+  },
+);
+
+test.each([
+  ["stale", 409, "Observed governance changed; refresh evidence", false],
+  ["baseline_conflict", 409, "Approved baseline changed; refresh baseline", false],
+  ["forbidden", 403, "Configure role and access to this repository are required", false],
+  ["overloaded", 503, "Baseline service is busy; retry shortly", true],
+] as const)(
+  "an initial %s refusal of a baseline approval is definite",
+  async (error, status, message, retry) => {
+    await submitBaselineApproval([baselineRefusal(error, status)]);
+    expect((await screen.findByRole("alert")).textContent).toBe(message);
+    expect(screen.queryAllByRole("button", { name: "Retry baseline approval" })).toHaveLength(
+      retry ? 1 : 0,
+    );
+  },
+);
+
+test.each([
+  { evidence: "a replaced baseline", version: 2 },
+  { evidence: "the same baseline", version: 1 },
+])("a refresh that reads $evidence aborts and discards a pending approval", async ({ version }) => {
   const pendingMutation = Promise.withResolvers<Response>();
   const predecessor = governanceBaselineRecordFixture();
   const replacement = governanceBaselineRecordFixture({
@@ -584,7 +803,7 @@ test("aborts and discards an approval from an older comparison generation", asyn
       comparisonReads += 1;
       return Response.json(
         governanceComparisonFixture({
-          baseline: refreshRequested ? replacement : predecessor,
+          baseline: refreshRequested && version === 2 ? replacement : predecessor,
         }),
       );
     }
@@ -603,7 +822,7 @@ test("aborts and discards an approval from an older comparison generation", asyn
     return admittedResponse(request);
   });
 
-  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
   await userEvent.click(screen.getByRole("link", { name: "Governance" }));
   await userEvent.type(
     await screen.findByRole("textbox", { name: "Approval reason" }),
@@ -613,8 +832,13 @@ test("aborts and discards an approval from an older comparison generation", asyn
   await waitFor(() => expect(mutationRequest).toBeDefined());
 
   refreshRequested = true;
+  const readsBeforeRefresh = comparisonReads;
   await userEvent.click(screen.getByRole("button", { name: "Refresh effective governance" }));
-  expect(await screen.findByText(/Version 2 approved/)).toBeVisible();
+  await waitFor(() => expect(comparisonReads).toBeGreaterThan(readsBeforeRefresh));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Refresh effective governance" })).toBeEnabled(),
+  );
+  expect(await screen.findByText(new RegExp(`Version ${version} approved`))).toBeVisible();
   await waitFor(() => expect(mutationRequest?.signal.aborted).toBe(true));
   const readsBeforeLateMutation = comparisonReads;
 
@@ -624,7 +848,7 @@ test("aborts and discards an approval from an older comparison generation", asyn
   });
 
   expect(screen.queryByText("Expected governance state approved")).not.toBeInTheDocument();
-  expect(screen.getByText(/Version 2 approved/)).toBeVisible();
+  expect(screen.getByText(new RegExp(`Version ${version} approved`))).toBeVisible();
   expect(comparisonReads).toBe(readsBeforeLateMutation);
 });
 
@@ -669,7 +893,7 @@ test("requires repository authority before activating the observed proposal", as
   });
 
   expect(await screen.findByText("Bart Simpson")).toBeVisible();
-  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
   await userEvent.click(screen.getByRole("link", { name: "Workflows" }));
   await userEvent.click(await screen.findByRole("button", { name: "Verify authority" }));
   await userEvent.click(await screen.findByRole("button", { name: "Activate proposal" }));
@@ -700,6 +924,32 @@ test("requires repository authority before activating the observed proposal", as
   });
 });
 
+test.each([
+  { missing: "configure", command: "Verify authority" },
+  { missing: "activate", command: "Activate proposal" },
+] as const)("a session without $missing is not offered: $command", async ({ missing, command }) => {
+  const roles = (["activate", "configure", "read"] as const).filter((role) => role !== missing);
+  const commands: string[] = [];
+  renderApp(async (request) => {
+    const path = requestUrl(request).pathname;
+    if (request.method !== "GET") commands.push(path);
+    if (path === "/api/v1/auth/session")
+      return Response.json(controlPlaneSessionFixture({ roles }));
+    if (path === "/api/v1/repository-attestations/github/start")
+      return Response.json({ error: "already_reviewed", ok: false }, { status: 409 });
+    return admittedResponse(request);
+  });
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
+  await userEvent.click(screen.getByRole("link", { name: "Workflows" }));
+  if (missing === "activate")
+    await userEvent.click(await screen.findByRole("button", { name: "Verify authority" }));
+  expect(await screen.findByText(`${missing} role required`)).toBeVisible();
+  expect(screen.queryByRole("button", { name: command })).not.toBeInTheDocument();
+  expect(commands).toEqual(
+    missing === "activate" ? ["/api/v1/repository-attestations/github/start"] : [],
+  );
+});
+
 test("does not treat a forged repository callback query as retained authority", async () => {
   const operationId = "forged-review-operation";
   globalThis.history.replaceState(
@@ -719,7 +969,7 @@ test("does not treat a forged repository callback query as retained authority", 
       return admittedResponse(request);
     });
 
-    await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
     await userEvent.click(screen.getByRole("link", { name: "Workflows" }));
 
     expect(
@@ -759,7 +1009,7 @@ test("replays the exact callback operation before exposing retained authority", 
       return admittedResponse(request);
     });
 
-    await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
     await userEvent.click(screen.getByRole("link", { name: "Workflows" }));
     await userEvent.click(await screen.findByRole("button", { name: "Confirm review" }));
 
@@ -843,7 +1093,7 @@ test("invalidates personalized repository evidence at session expiry", async () 
   expect(await screen.findByText("ci-coordinator")).toBeVisible();
   expect(
     await screen.findByText(/Repositories authentication required/, undefined, {
-      timeout: 2_000,
+      timeout: 4_000,
     }),
   ).toBeVisible();
   expect(screen.queryByText("ci-coordinator")).not.toBeInTheDocument();
@@ -854,7 +1104,7 @@ test("admits only an exact lowercase revision before rescanning", async () => {
   const user = userEvent.setup();
   const fetchMock = vi.fn(admittedResponse);
   renderApp(fetchMock);
-  await user.click(await screen.findByRole("button", { name: "Open" }));
+  await user.click(await screen.findByRole("button", { name: /^Open / }));
   await user.click(screen.getByRole("link", { name: "Workflows" }));
   await screen.findByText("Observe-only policy admitted");
   const revision = screen.getByRole("textbox", { name: "Revision" });

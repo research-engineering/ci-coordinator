@@ -69,6 +69,7 @@ export function RepositoryCatalog({ itemLimit, onSelect }: RepositoryCatalogProp
   const columns: readonly DataColumn<Repository>[] = [
     {
       header: "Repository",
+      presentation: "pinned",
       render: (repository) => (
         <div className="repository-name">
           <strong>{repository.name}</strong>
@@ -124,6 +125,7 @@ export function RepositoryCatalog({ itemLimit, onSelect }: RepositoryCatalogProp
           type="button"
           className="button button--compact"
           disabled={!repository.workbenchAuthorized}
+          aria-label={`Open ${repository.fullName}`}
           title={
             repository.workbenchAuthorized
               ? `Open ${repository.fullName}`
@@ -294,7 +296,8 @@ export function RepositoryCatalog({ itemLimit, onSelect }: RepositoryCatalogProp
               <div className="catalog-count" aria-live="polite">
                 <FolderGit2 aria-hidden="true" />
                 <span>
-                  {filteredRepositories.length} loaded of {repositoryPage.totalCount}
+                  {repositoryPage.repositories.length} loaded of {repositoryPage.totalCount}
+                  {search.trim() ? `; ${filteredRepositories.length} matching the search` : null}
                 </span>
               </div>
               <DataTable

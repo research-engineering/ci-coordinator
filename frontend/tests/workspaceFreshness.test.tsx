@@ -8,6 +8,7 @@ import type { WorkbenchSnapshot } from "../src/api/workbench/schema";
 import { useConfigurationCommand } from "../src/features/configuration/useConfigurationCommand";
 import { useConfigurationStatus } from "../src/features/configuration/useConfigurationStatus";
 import { RepositoryWorkspace } from "../src/features/workbench/RepositoryWorkspace";
+import { useGovernanceComparison } from "../src/features/workbench/useGovernanceComparison";
 import { useWorkbenchSnapshot } from "../src/features/workbench/useWorkbenchSnapshot";
 import { useWorkflowDiscovery } from "../src/features/workbench/useWorkflowDiscovery";
 import { configEpoch, configJson, configStatus, validatedSource } from "./configurationFixture";
@@ -18,6 +19,10 @@ import {
   workbenchFixture,
   workflowDiscoveryFixture,
 } from "./fixture";
+import {
+  governanceComparisonFixture,
+  unbaselinedGovernanceComparisonFixture,
+} from "./governanceComparisonFixture";
 
 const scope = { installationId: 1, repositoryId: 1, limit: 10 };
 const lifecycleScope = { installationId: 1, repositoryId: 1 };
@@ -58,6 +63,49 @@ afterEach(() => {
   sessionStorage.clear();
   history.replaceState(null, "", "/workbench");
 });
+
+test.each([
+  {
+    name: "comparison",
+    useRead: () => useGovernanceComparison(scope),
+    older: unbaselinedGovernanceComparisonFixture,
+    newer: governanceComparisonFixture,
+  },
+  {
+    name: "discovery",
+    useRead: () => useWorkflowDiscovery(scope, undefined),
+    older: workflowDiscoveryFixture,
+    newer: workflowDiscoveryFixture,
+  },
+])(
+  "an older $name still in its identity check cannot replace the refreshed one",
+  async ({ useRead, older, newer }) => {
+    const check = Promise.withResolvers<void>();
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const checks = vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(async (...input) => {
+      await check.promise;
+      return digest(...input);
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<(request: Request) => Promise<Response>>()
+        .mockImplementationOnce(async () => Response.json(older()))
+        .mockImplementation(async () => Response.json(newer())),
+    );
+    const { result } = renderHook<{ refresh: () => void; state: unknown }, unknown>(useRead);
+    await waitFor(() => expect(checks).toHaveBeenCalledTimes(1));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.state).toMatchObject({ result: { kind: "ready" } }));
+    const refreshed = result.current.state;
+    await act(async () => {
+      check.resolve();
+      await checks.mock.results[0]?.value;
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    expect(result.current.state).toBe(refreshed);
+  },
+);
 
 test("discovery ignores display limit and scope allocation but still replaces an explicit refresh", async () => {
   const replacement = Promise.withResolvers<Response>();
@@ -317,6 +365,51 @@ test("shared and local configuration read revisions remain independent, includin
   expect(fetch).toHaveBeenCalledTimes(2);
   rerender({ local: 0, shared: 2, enabled: true });
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+});
+
+test.each([
+  ["repositories", undefined],
+  ["activity", undefined],
+  ["overview", "Refresh repository snapshot"],
+  ["workflows", "Refresh active configuration"],
+  ["configuration", "Refresh repository snapshot"],
+  ["economics", undefined],
+  ["governance", undefined],
+  ["audit", "Refresh repository snapshot"],
+] as const)("the snapshot refresh on %s is %s", async (view, name) => {
+  let snapshots = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      if (new URL(request.url).pathname !== "/api/v1/workbench/repositories/1/1")
+        return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
+      snapshots += 1;
+      return Response.json(snapshot(A1));
+    }),
+  );
+  render(
+    <RepositoryWorkspace
+      authorityRevision={1}
+      economicsTab="registered"
+      onEconomicsTab={vi.fn()}
+      onTab={vi.fn()}
+      scope={scope}
+      session={session}
+      tab="plans"
+      view={view}
+    />,
+  );
+  await waitFor(() => expect(snapshots).toBe(1));
+  const labels = /^Refresh (repository snapshot|active configuration)$/;
+  if (name === undefined) {
+    expect(screen.queryByRole("button", { name: labels })).not.toBeInTheDocument();
+    return;
+  }
+  const refresh = screen.getByRole("button", { name: labels });
+  expect(refresh).toHaveAccessibleName(name);
+  await waitFor(() => expect(refresh).toBeEnabled());
+  await userEvent.click(refresh);
+  await waitFor(() => expect(snapshots).toBe(2));
 });
 
 test("Workspace refresh supplies B/2 to the real verification command without a navigation POST", async () => {
