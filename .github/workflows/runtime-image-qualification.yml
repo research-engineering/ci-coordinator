@@ -136,16 +136,6 @@ jobs:
             --policy docker/runtime/security/repaired-matches.v1.json \
             --observation-output "${root}/repair-observation.json" \
             --output "${root}/repair-evidence.json"
-          cleanup() {
-            docker rm --force runtime-stdlib-witness > /dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
-          timeout 40 docker run --rm -i --name runtime-stdlib-witness --network none --read-only \
-            --cap-drop ALL --security-opt no-new-privileges \
-            --memory 128m --pids-limit 32 --cpus 1 \
-            --tmpfs /tmp:rw,noexec,nosuid,size=16m \
-            --entrypoint python "${image_id}" -I -B - after \
-            < docker/runtime/security/check_stdlib.py > "${root}/stdlib-final.json"
           docker save "${image_id}" | gzip -n > "${root}/image.tar.gz"
           compressed="$(stat --format=%s "${root}/image.tar.gz")"
           jq --argjson compressed "${compressed}" \
@@ -183,7 +173,8 @@ jobs:
             -v "${tls}:/tls" "${POSTGRES}" \
             -c 'chown postgres:postgres /tls/server.key; chmod 600 /tls/server.key'
           cleanup() {
-            docker rm --force runtime-candidate runtime-database > /dev/null 2>&1 || true
+            docker rm --force runtime-candidate runtime-database runtime-stdlib-witness \
+              > /dev/null 2>&1 || true
             docker network rm runtime-qualification > /dev/null 2>&1 || true
           }
           trap cleanup EXIT
@@ -247,6 +238,12 @@ jobs:
           jq -e -s "${SHUTDOWN_LOG_QUERY}" "${root}/shutdown.log" > /dev/null
           jq -e '(.ExitCode == 0 or .ExitCode == 143) and .OOMKilled == false and .Error == ""' \
             "${root}/shutdown.json" > /dev/null
+          bounded stdlib-witness 40 docker run --rm -i --name runtime-stdlib-witness \
+            --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --memory 128m --pids-limit 32 --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+            --entrypoint python "$(jq -r .Id "${root}/image.json")" -I -B - after \
+            < docker/runtime/security/check_stdlib.py > "${root}/stdlib-final.json"
       - name: Compare bounded runtime workloads with exact baseline source
         if: ${{ !cancelled() && steps.capture.outputs.built == 'true' }}
         env:

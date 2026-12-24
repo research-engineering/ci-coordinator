@@ -15,24 +15,24 @@ ROOT = Path(__file__).resolve().parents[2]
 SUCCESS = '{"event":"server_log","level":"INFO","reason":"shutdown_complete"}\n'
 
 
-def _qualification_script() -> str:
+def _step_scripts() -> dict[str, str]:
     workflow: dict[str, Any] = YAML(typ="safe").load(
         (ROOT / ".github/workflows/runtime-image-qualification.yml").read_text()
     )
-    script = next(
-        step["run"]
-        for step in workflow["jobs"]["qualify"]["steps"]
-        if step.get("name") == "Qualify read-only runtime and PostgreSQL TLS"
-    )
-    assert isinstance(script, str)
-    return script
+    return {
+        step["name"]: step["run"] for step in workflow["jobs"]["qualify"]["steps"] if "run" in step
+    }
+
+
+def _qualification_script() -> str:
+    return _step_scripts()["Qualify read-only runtime and PostgreSQL TLS"]
 
 
 def _configured_bounds() -> dict[str, int]:
-    script = _qualification_script()
     bounds = {
         name: int(limit)
-        for name, limit in re.findall(r"^bounded (\S+) (\d+) ", script, re.MULTILINE)
+        for script in _step_scripts().values()
+        for name, limit in re.findall(r"^\s*bounded (\S+) (\d+) ", script, re.MULTILINE)
     }
     comparison = runpy.run_path(str(ROOT / "docker/runtime/compare.py"))
     bounds["benchmark-sample"] = comparison["SAMPLE_LIMIT_SECONDS"]
@@ -58,10 +58,31 @@ def test_emulated_command_bounds_keep_a_threefold_margin() -> None:
         assert limit >= 3 * slowest, name
 
 
+def test_unrecorded_runs_of_the_stdlib_witness_keep_the_same_margin() -> None:
+    slowest, _bound = _known_durations()["stdlib-witness"]
+    build = (ROOT / "docker/runtime/security/build.sh").read_text()
+    collector = (ROOT / "scripts/release_repair_evidence.py").read_text()
+    limits = [
+        *re.findall(r"^timeout (\d+) python \S+ \S+ \S*/check_stdlib\.py ", build, re.MULTILINE),
+        *re.findall(r'"/proof/check_stdlib\.py",\s+"after",\s+timeout=(\d+),', collector),
+    ]
+    assert len(limits) == 3
+    assert min(map(int, limits)) >= 3 * slowest
+
+
 def test_qualification_bounds_every_command_through_the_recorder() -> None:
-    script = _qualification_script()
-    assert re.findall(r"^.*\btimeout\b.*$", script, re.MULTILINE) == [
+    lines = "\n".join(_step_scripts().values()).splitlines()
+    assert [line for line in lines if re.search(r"\btimeout\s", line)] == [
         '  timeout "${limit}" "$@" || status=$?'
+    ]
+    containers = [line.strip() for line in lines if re.search(r"\bdocker (run|exec)\b", line)]
+    # Native PostgreSQL commands, the detached start and the health poll have no own bound.
+    assert [line for line in containers if not line.startswith("bounded ")] == [
+        "docker run --rm --user 0 --entrypoint /bin/sh \\",
+        "docker run -d --name runtime-database --network runtime-qualification \\",
+        "if docker exec runtime-database pg_isready -U postgres -d qualification; then",
+        "docker run -d --name runtime-candidate --network runtime-qualification \\",
+        "if docker exec runtime-candidate python -m ci_coordinator.runtime.healthcheck; then",
     ]
 
 

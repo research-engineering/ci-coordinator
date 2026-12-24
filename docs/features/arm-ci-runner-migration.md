@@ -90,16 +90,23 @@ duration of its command:
 | `migration-upgrade` | 23 s | 120 s |
 | `migration-current` | 20 s | 90 s |
 | `shutdown-wait` | 3 s | 15 s |
+| `stdlib-witness` | 10 s | 40 s |
 | `benchmark-sample` | 31 s | 120 s |
 
 These first values are not per-command CI records, because earlier runs kept
 only step totals. The `migration-current` value is the former bound that
 expired. The benchmark value is the slowest comparison step divided by its ten
-samples. The others were timed with the same pinned emulator on a developer
-host and scaled to the 98-113 s step total. Each qualification run now records
-every bounded command, passed or failed, in `command-durations.jsonl`, and each
-sample and the baseline build in `performance.json`. When a run records a longer
-duration, update its row and then the bound.
+samples. The `stdlib-witness` value is an upper limit: a step that ran it twice,
+besides other work, took less than 20 s. The others were timed with the same
+pinned emulator on a developer host and scaled to the 98-113 s step total.
+
+Each qualification run now records the commands of this table, passed or failed,
+in `command-durations.jsonl`, except the benchmark samples. The durations of the
+samples and of the baseline, warm and layer-reuse builds are kept only when
+their step passes, in `performance.json`, `build-timing.json` and
+`layer-reuse.json`. The image build and the repair evidence collector also run
+the standard-library witness; they keep the margin but record no duration. When a
+run records a longer duration, update its row and then the bound.
 
 Uncached emulated image builds took 487-1192 s. The container smoke and the
 baseline comparison allow 1500 s for one build; the smoke report states the
