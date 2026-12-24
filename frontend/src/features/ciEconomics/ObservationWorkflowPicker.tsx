@@ -9,17 +9,20 @@ export function ObservationWorkflowPicker({
   scope,
   selected,
   onChange,
+  active = true,
 }: {
   readonly scope: WorkbenchScope;
   readonly selected: readonly number[];
   readonly onChange: (ids: readonly number[]) => void;
+  /** A form that is not on screen must not query the provider. */
+  readonly active?: boolean;
 }) {
   const [page, setPage] = useState(1);
   const read = useCallback(
     (signal: AbortSignal) => fetchObservationWorkflows(scope, page, signal),
     [scope, page],
   );
-  const catalog = useEconomicsRead(read);
+  const catalog = useEconomicsRead(read, 0, active);
   return (
     <section className="observation-workflows" aria-label="Workflow selection">
       <div className="economics-subheading">

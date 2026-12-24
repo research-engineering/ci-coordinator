@@ -724,6 +724,61 @@ def test_http_owns_only_request_shaped_protocols() -> None:
     }
 
 
+def test_identical_protocols_have_one_owner(tmp_path: Path) -> None:
+    repository_root = Path(__file__).resolve().parents[2]
+    source_root = repository_root / "backend" / "src" / "ci_coordinator"
+
+    # Admitted copies: exact attested-command equality, the activity error
+    # algebra, and the output of two process entry points that never share code.
+    assert _identical_protocols(source_root) == {
+        frozenset(
+            {
+                ("app/proposal_review.py", "ProposalReviewAuthorizer"),
+                ("config_control/contracts.py", "ScopeAuthorizer"),
+                ("control_plane_identity/activity_query.py", "ActivityRepositoryAuthorizer"),
+            }
+        ),
+        frozenset(
+            {
+                ("database_access_cli/__init__.py", "TextOutput"),
+                ("replay_cli/__init__.py", "TextOutput"),
+            }
+        ),
+    }
+
+    member = "    async def allows(self, *, actor: str) -> {}: ...\n"
+    for name, body in (
+        ("Owner", member.format("bool")),
+        ("Alias", '    """Another caller."""\n\n' + member.format("bool")),
+        ("Other", member.format("str")),
+    ):
+        source = f"class {name}(Protocol):\n{body}"
+        (tmp_path / f"{name.lower()}.py").write_text(source, encoding="utf-8")
+    assert _identical_protocols(tmp_path) == {
+        frozenset({("alias.py", "Alias"), ("owner.py", "Owner")})
+    }
+
+
+def _identical_protocols(root: Path) -> set[frozenset[tuple[str, str]]]:
+    owners: dict[tuple[frozenset[str], frozenset[str]], set[tuple[str, str]]] = {}
+    for source in root.rglob("*.py"):
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            bases = frozenset(ast.unparse(base) for base in node.bases)
+            if not any(base == "Protocol" or base.startswith("Protocol[") for base in bases):
+                continue
+            members = frozenset(
+                ast.dump(member)
+                for member in node.body
+                if not (isinstance(member, ast.Expr) and isinstance(member.value, ast.Constant))
+            )
+            owners.setdefault((bases, members), set()).add(
+                (source.relative_to(root).as_posix(), node.name)
+            )
+    return {frozenset(group) for group in owners.values() if len(group) > 1}
+
+
 def test_every_python_source_has_a_contextual_import_rule(tmp_path: Path) -> None:
     repository_root = Path(__file__).resolve().parents[2]
     source_root = repository_root / "backend" / "src" / "ci_coordinator"

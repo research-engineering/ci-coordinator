@@ -9,6 +9,15 @@ Last verified: 2026-07-29
 Exercise candidate planning, FullCI fallback, provider observation, and durable
 shadow projection without omitting native validation.
 
+**Current limit:** no supported command can activate a policy with a `dynamicCi`
+section. Review and activation accept only the generated workflow proposal,
+which sets `dynamicCi` to `null`, and rollback to an unproven policy is refused.
+Reviewing a registered custom policy is open work under
+[CI-018](../../ROADMAP.md). Until it is delivered, every plan request returns
+signed FullCI and no candidate or shadow comparison is recorded. Use this
+procedure now only for identity, signing, provider wiring and fallback. Do not
+change the active policy in the database.
+
 The adopted target-workflow contract binds the candidate and its FullCI or
 selected static jobs to one authenticated workflow run id and attempt. This
 procedure can
@@ -57,11 +66,17 @@ export CI_COORDINATOR_SHADOW_ROLLOUT_PROFILE_ID='<64-lowercase-hex-digest>'
 The runtime stores this identity, not the profile contents. Changing thresholds
 requires a new identity and a new evidence window.
 
-## 2. Register an Observe-Only Policy
+## 2. Prepare the Policy
 
-Prepare a repository-specific policy from the frozen inventory. Keep provider
-enforcement unchanged and register and activate it with
-[Manage Repository Policy Epochs](manage-repository-policy.md).
+Keep provider enforcement unchanged. Review and activate the generated proposal
+with [Review And Activate A Workflow Proposal](review-workflow-proposal.md). It
+has no `dynamicCi` section, so it cannot produce candidate plans.
+
+A repository-specific policy with `dynamicCi`, prepared from the frozen
+inventory, can be validated and registered with
+[Manage Repository Policy Epochs](manage-repository-policy.md). Its activation
+waits for [CI-018](../../ROADMAP.md): the service answers `409` with
+`attestation_invalid`, and rollback to it answers `409` with `coverage_unproven`.
 
 Stop when any workflow identity, credential profile, runner class, dependency
 graph fact, or required check is unknown. Unknown evidence must resolve to
@@ -115,8 +130,9 @@ Inspect `ci_coordinator_shadow_comparisons_total`,
 `ci_coordinator_shadow_unsafe_omissions_total`, and
 `ci_coordinator_shadow_replay_mismatches_total`. Use the authenticated
 repository workbench for bounded plan, reconciliation, override, epoch, audit,
-and replay projections, then validate the complete durable audit ledger when
-the investigation requires it:
+and replay projections. The three shadow counters stay at zero until a policy
+with `dynamicCi` can be activated; zero is not evidence of safe omission.
+Validate the complete durable audit ledger when the investigation requires it:
 
 ```sh
 uv run --project backend --frozen ci-coordinator-audit-replay --all
@@ -132,6 +148,11 @@ sample retention.
 Abort on any unsafe omission, replay mismatch, missing expected signal,
 identity ambiguity, stale evidence, unavailable fallback, or provider drift.
 Remove coordinator routing without reconstructing the FullCI path.
+
+Check the native required checks in GitHub yourself to detect a missing or failed
+expected signal. The coordinator stores the policy's rules, expected signals and
+time windows but does not evaluate them yet, so it reports no such event. That
+evaluation is open work under [CI-073](../../ROADMAP.md).
 
 Treat the pilot as production-admission evidence only when the workbench and
 durable replay confirm exact run-attempt identity and the external owner also

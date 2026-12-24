@@ -148,6 +148,7 @@ Missing or invalid bearer       -> 401 unauthenticated
 Authenticated but ungranted     -> 403 forbidden; no repository or replay call
 Invalid path or limit           -> 422 invalid_request; no use-case call
 Compatibility/store/corruption  -> 503 unavailable; no partial snapshot
+Concurrent reads at their limit -> 503 overloaded; no use-case call
 Replay prefix behind snapshot   -> 200 with replay.status = in_progress
 Replay integrity failure        -> 200 with replay.status = invalid
 ```

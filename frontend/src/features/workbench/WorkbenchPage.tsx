@@ -16,6 +16,8 @@ import { lazy, type MouseEvent, Suspense, useEffect, useRef, useState } from "re
 import type { WorkbenchScope } from "../../api/workbench/client";
 import { ApplicationErrorBoundary } from "../../components/ApplicationErrorBoundary";
 import { LoadingState } from "../../components/LoadingState";
+import { useFocusContinuity } from "../../components/useFocusContinuity";
+import { formatDateTime } from "../../domain/format";
 import { ControlPlaneIdentityControl } from "../auth/ControlPlaneIdentityControl";
 import { beginSessionLogin, consumeSessionReturn } from "../auth/sessionNavigation";
 import { useControlPlaneSession } from "../auth/useControlPlaneSession";
@@ -45,8 +47,8 @@ const VIEWS = [
 export function WorkbenchPage() {
   const navigation = useConsoleNavigation();
   const { scope, view, tab } = navigation.route;
-  const identity = useControlPlaneSession();
   const returnTo = consoleHref(navigation.route);
+  const identity = useControlPlaneSession(() => beginSessionLogin(returnTo, true));
   const [selection, setSelection] = useState<{
     readonly scope: WorkbenchScope;
     readonly name: string | undefined;
@@ -59,6 +61,8 @@ export function WorkbenchPage() {
   const sidebarAction = compact ? "Expand sidebar" : "Collapse sidebar";
   const heading = useRef<HTMLHeadingElement>(null);
   const menu = useRef<HTMLButtonElement>(null);
+  const content = useRef<HTMLElement>(null);
+  useFocusContinuity(content);
   const previousView = useRef(view);
   const selected = VIEWS.find((candidate) => candidate.id === view);
   const title = view === "activity" ? "Activity" : (selected?.label ?? "Repositories");
@@ -68,6 +72,10 @@ export function WorkbenchPage() {
     selection?.scope.repositoryId === scope?.repositoryId
       ? selection?.name
       : undefined;
+  const repositoryLabel = scope && (repositoryName ?? `Repository ${scope.repositoryId}`);
+  const documentTitle = [title, selected && repositoryLabel, "CI Coordinator"]
+    .filter(Boolean)
+    .join(" | ");
   const repositoryCreatedAt =
     selection?.authorityRevision === identity.authorityRevision &&
     selection?.scope.installationId === scope?.installationId &&
@@ -79,33 +87,28 @@ export function WorkbenchPage() {
       ? identity.state.result.session
       : undefined;
 
-  useEffect(() => {
-    if (!identity.recoveryRequired) return;
-    const recover = () => {
-      if (document.visibilityState === "visible") beginSessionLogin(returnTo, true);
-    };
-    recover();
-    document.addEventListener("visibilitychange", recover);
-    return () => document.removeEventListener("visibilitychange", recover);
-  }, [identity.recoveryRequired, returnTo]);
-
+  const { setInterrupted } = identity;
   useEffect(() => {
     if (!session) return;
-    const destination = consumeSessionReturn();
-    if (destination && location.pathname === "/workbench" && !location.search && !location.hash) {
-      history.replaceState(null, "", destination);
+    const hint = consumeSessionReturn();
+    if (hint?.interrupted) setInterrupted(true);
+    if (hint && location.pathname === "/workbench" && !location.search && !location.hash) {
+      history.replaceState(null, "", hint.returnTo);
       dispatchEvent(new PopStateEvent("popstate"));
     }
-  }, [session]);
+  }, [session, setInterrupted]);
 
   useEffect(() => {
-    document.title = `${title} | CI Coordinator`;
+    document.title = documentTitle;
+  }, [documentTitle]);
+
+  useEffect(() => {
     if (previousView.current !== view) {
       heading.current?.focus();
       setMenuOpen(false);
       previousView.current = view;
     }
-  }, [title, view]);
+  }, [view]);
 
   function selectScope(nextScope: WorkbenchScope, name?: string, createdAt?: string) {
     setSelection({
@@ -190,7 +193,7 @@ export function WorkbenchPage() {
             <div className="repository-navigation">
               <p className="navigation-group-label">Selected repository</p>
               <p className="navigation-scope">
-                {repositoryName ?? `Repository ${scope.repositoryId}`}
+                {repositoryLabel}
                 <span>Installation {scope.installationId}</span>
               </p>
               {VIEWS.map(({ id, label, icon: Icon }) => (
@@ -212,7 +215,7 @@ export function WorkbenchPage() {
           <ControlPlaneIdentityControl identity={identity} returnTo={returnTo} />
         </section>
       </aside>
-      <main>
+      <main ref={content}>
         <header className="page-header">
           <div>
             <p className="eyebrow">
@@ -223,8 +226,38 @@ export function WorkbenchPage() {
             <h1 ref={heading} tabIndex={-1}>
               {title}
             </h1>
+            {selected && scope ? (
+              <p className="page-scope">
+                {repositoryName ? <strong>{repositoryName}</strong> : null}
+                <span>
+                  Repository {scope.repositoryId}, installation {scope.installationId}
+                </span>
+              </p>
+            ) : null}
           </div>
         </header>
+        {session && identity.expiring ? (
+          <p role="status" className="session-notice">
+            This session ends at {formatDateTime(session.expiresAt)}. Unsent input will be cleared;
+            send or copy it before then.
+          </p>
+        ) : null}
+        {session && identity.interrupted ? (
+          <div role="status" className="session-notice">
+            <span>
+              Session access was interrupted and is available again. Unsent input and unconfirmed
+              commands from before the interruption were not kept. Check the current state before
+              you repeat an action.
+            </span>
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={() => setInterrupted(false)}
+            >
+              Dismiss
+            </button>
+          </div>
+        ) : null}
         {identity.state.kind === "settled" && !identity.loggingOut ? (
           <>
             <div hidden={view !== "repositories"}>

@@ -550,11 +550,23 @@ def test_build_inputs_has_an_independent_branch_head_envelope() -> None:
     assert plan.commands["container.smoke"].timeout_ms == 1_800_000
     assert plan.commands["mutation.python-managed-lifecycle"].timeout_ms == 5_460_000
     assert plan.orchestration_reserve_ms == 420_000
-    assert plan.commands["quality.branch-head"].timeout_ms == 39_736_000
+    assert plan.commands["quality.branch-head"].timeout_ms == 40_046_000
     assert (
         sum(command.timeout_ms for command in plan.branch_head_commands())
         + plan.orchestration_reserve_ms
         == plan.commands["quality.branch-head"].timeout_ms
+    )
+
+
+def test_witness_timeout_ceiling_equals_the_longest_command_envelope() -> None:
+    witness_plan = json.loads(
+        (quality_plan.REPO_ROOT / quality_plan.WITNESS_PLAN_RELATIVE_PATH).read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert witness_plan["vocabulary"]["maxTimeoutMs"] == max(
+        command["timeoutMs"] for command in witness_plan["commands"]
     )
 
 

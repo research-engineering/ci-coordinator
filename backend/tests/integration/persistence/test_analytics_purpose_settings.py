@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 
 import pytest
 from ci_economics.purpose_configuration_factories import purpose_command, purpose_query
@@ -14,7 +15,7 @@ from ci_coordinator.ci_economics.analytics_configuration import (
     PurposeSettingsSnapshot,
 )
 from ci_coordinator.ci_economics.archive_analytics_models import (
-    AnalyticsSnapshot,
+    AnalyticsRead,
     AnalyticsUnavailable,
 )
 from ci_coordinator.ci_economics.history_commands import HistoryConfigured
@@ -26,6 +27,12 @@ from ci_coordinator.persistence.analytics_purpose_store import (
 )
 from ci_coordinator.persistence.audit_repository import _PostgresAuditEventRepository
 from ci_coordinator.persistence.ci_history_analytics import TransactionalHistoryAnalyticsStore
+from ci_coordinator.persistence.ci_history_state_store import (
+    history_database_time,
+    load_history_dataset,
+    write_history_dataset,
+)
+from ci_coordinator.persistence.ci_history_statistics_store import store_history_statistics
 from ci_coordinator.persistence.ci_history_unit_of_work import PostgresPurposeUnitOfWork
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.schema import (
@@ -198,15 +205,16 @@ def test_missing_empty_and_hot_applied_named_classification(
             empty = purpose_command(entries=())
             assert isinstance(await store.configure_settings(empty), PurposeSettingsSaved)
             no_match = await analytics.read_analytics(_query(purpose="lint"))
-            assert isinstance(no_match, AnalyticsSnapshot)
-            assert no_match.mapping is not None and no_match.buckets[0].selected.jobs == 0
+            assert isinstance(no_match, AnalyticsRead)
+            assert no_match.snapshot.mapping is not None
+            assert no_match.snapshot.buckets[0].selected.jobs == 0
             mapped = purpose_command(expected_revision=1, operation_id="named")
             assert isinstance(await store.configure_settings(mapped), PurposeSettingsSaved)
             selected = await analytics.read_analytics(_query(purpose="lint"))
-            assert isinstance(selected, AnalyticsSnapshot)
-            assert selected.mapping == mapped.successor().mapping
-            assert selected.buckets[0].selected.jobs == 1
-            assert selected.buckets[0].selected.unknown_purpose_jobs == 0
+            assert isinstance(selected, AnalyticsRead)
+            assert selected.snapshot.mapping == mapped.successor().mapping
+            assert selected.snapshot.buckets[0].selected.jobs == 1
+            assert selected.snapshot.buckets[0].selected.unknown_purpose_jobs == 0
         finally:
             await engine.dispose()
 
@@ -250,6 +258,64 @@ def test_mapping_change_during_aggregate_read_cannot_return_mixed_revision(
             ).read_analytics(_query(purpose="lint"))
             assert result == AnalyticsUnavailable(reason="snapshot_changed")
             assert calls == 1
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("change", ["import", "generation", "state"])
+def test_settings_read_rejects_a_replaced_dataset_but_not_a_concurrent_import(
+    runtime_postgres_database_url: str, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    import ci_coordinator.persistence.analytics_purpose_store as adapter
+
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        store = TransactionalPurposeSettingsStore(lambda: PostgresPurposeUnitOfWork(engine))
+        calls = 0
+
+        async def interleave(
+            connection: AsyncConnection, query: PurposeSettingsQuery
+        ) -> PurposeSettingsSnapshot:
+            nonlocal calls
+            calls += 1
+            snapshot = await load_purpose_settings(connection, query)
+            async with PostgresPurposeUnitOfWork(engine) as transaction:
+                writer = transaction.history_connection
+                prior = await load_history_dataset(writer, query.scope)
+                assert prior is not None
+                if change == "import":
+                    now = await history_database_time(writer)
+                    _, outcome = await store_history_statistics(writer, prior, _record(2), now=now)
+                    assert outcome == "recorded"
+                elif change == "generation":
+                    await write_history_dataset(
+                        writer, prior, replace(prior, generation=prior.generation + 1)
+                    )
+                else:
+                    disabled = prior.configuration.model_copy(update={"enabled": False})
+                    await write_history_dataset(
+                        writer, prior, replace(prior, state="erasing", configuration=disabled)
+                    )
+                await transaction.commit()
+            assert await load_history_dataset(connection, query.scope) != prior
+            return snapshot
+
+        try:
+            await _seed(engine, (_record(1),))
+            command = purpose_command()
+            assert isinstance(await store.configure_settings(command), PurposeSettingsSaved)
+            with monkeypatch.context() as patch:
+                # noinspection PyUnresolvedReferences
+                patch.setattr(adapter, "load_purpose_settings", interleave)
+                result = await store.read_settings(purpose_query())
+            assert calls == 1
+            assert result == (
+                command.successor()
+                if change == "import"
+                else AnalyticsUnavailable(reason="snapshot_changed")
+            )
         finally:
             await engine.dispose()
 

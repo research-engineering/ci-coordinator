@@ -39,6 +39,8 @@ EXPECTED = ExpectedActionsOidcClaims(
     allowed_workflow_refs=("example/ci/.github/workflows/dynamic-ci.yml@refs/heads/master",),
 )
 THUMBPRINT = "AAAAAAAAAAAAAAAAAAAAAAAAAAA"
+# Only pytest turns this library warning into an error, which would hide a missing size check.
+_ORDINARY_KEY_SIZE_WARNINGS = pytest.mark.filterwarnings("ignore::joserfc.errors.SecurityWarning")
 
 
 def test_verified_rs256_token_reaches_claim_admission() -> None:
@@ -334,6 +336,7 @@ def test_key_set_rejects_duplicate_or_empty_admitted_key_sets() -> None:
         ActionsOidcJwkSet(({**private_jwk, "kid": "private", "use": "sig", "alg": "RS256"},))
 
 
+@_ORDINARY_KEY_SIZE_WARNINGS
 def test_key_set_retains_only_the_valid_public_verification_projection() -> None:
     valid = _jwk(_private_key(), key_id="current")
     provider_shaped = {
@@ -359,9 +362,11 @@ def test_key_set_retains_only_the_valid_public_verification_projection() -> None
     }
 
 
-def test_key_set_rejects_an_undersized_rsa_only_response() -> None:
+@_ORDINARY_KEY_SIZE_WARNINGS
+@pytest.mark.parametrize("key_size", [1024, 2047])
+def test_key_set_rejects_an_undersized_rsa_only_response(key_size: int) -> None:
     with pytest.raises(ValueError, match="at least one admitted key"):
-        ActionsOidcJwkSet((_jwk(_private_key(key_size=1024)),))
+        ActionsOidcJwkSet((_jwk(_private_key(key_size=key_size)),))
 
 
 def _private_key(*, key_size: int = 2048) -> rsa.RSAPrivateKey:

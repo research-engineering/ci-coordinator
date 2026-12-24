@@ -185,6 +185,11 @@ governance baseline approval additionally require the exact configured
 `Origin` and session-derived CSRF header. Each mutation route has a dedicated
 raw body ceiling before DTO parsing or authentication.
 
+Body, request, public-rate, cookie-cleanup and repository-access policies
+select their route with the compiled path expression and match operation that
+the router uses, so every path spelling that reaches a handler carries that
+handler's policies.
+
 `POST /api/v1/dynamic-ci/plan` additionally admits at most `65,536` raw body
 bytes. The bound applies to both declared `Content-Length` and incrementally
 received body chunks, before DTO parsing or authentication. A malformed
@@ -219,8 +224,12 @@ AuthenticatorAccepts(authorization, P) without P
 This order is necessary because a cryptographically valid token is insufficient
 unless its claims bind the same immutable run identity consumed by issuance.
 
-`POST /webhooks/github` applies the profile-owned raw-body maximum before
-signature verification, preserves the received bytes and duplicate header
+`POST /webhooks/github` first requires exactly one canonical signature field
+line. A delivery without it receives the typed `401` before any body byte is read
+and before it can occupy a body lane or the verification worker. This is a shape
+check only: a well-formed but wrong signature still costs one bounded body read
+and one verification. The route then applies the profile-owned raw-body maximum
+before signature verification, preserves the received bytes and duplicate header
 field-lines, rejects any `Content-Encoding`, and admits only the exact JSON
 media contract. Signature verification, body hashing, strict JSON parsing,
 event-family binding, and normalization execute in one cancellable no-queue
@@ -246,6 +255,12 @@ the response reports `downstream: best_effort_preparation` only when an
 admitted seed was offered to the process-local preparation worker, otherwise
 `downstream: none`. Neither outcome proves durable queuing, completed
 preparation, a reconciliation transition, or a planning decision. `202` is forbidden until a durable inbox owns later processing.
+
+GitHub [stops waiting](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks)
+10 seconds after it sends a delivery. The webhook route therefore has its own
+deadline of 8 seconds, or the configured request timeout when that is shorter. A
+delivery that cannot finish in time is refused with `503` while GitHub still
+listens, instead of being recorded here and marked as failed there.
 
 Every non-liveness HTTP route is inside one runtime-owned absolute deadline.
 Body-bearing routes additionally require an exact method-and-path byte maximum,
@@ -289,6 +304,32 @@ exhausts the budget, cancellation propagates without another application-level
 generic error response. This ASGI admission bound does not prove socket delivery,
 Uvicorn fallback I/O, scheduler latency or the completion of independently owned
 cleanup; those require their declared cooperative/cleanup and deployment bounds.
+
+Every operation has a finite class or body-lane bound before its work starts.
+The exceptions are named in the composed-application test: liveness and metrics
+do no database or provider work, the browser identity service bounds session
+lookups itself, and public browser navigation is rate-limited. Operator console
+reads form two classes of four concurrent requests: the repository snapshot and
+active baseline share the retained-state class; the installation and repository
+catalogs, governance observation and governance comparison share the GitHub-backed
+class. Every class, including the economics and activity reads, answers overload
+with `503` and `overloaded`, distinct from `unavailable` for an expired deadline
+or an unobservable provider. Public readiness is the exception: it discloses only
+`not_ready`. Both bodies satisfy the route's published error schema, including its
+nullable `retryAfterSeconds` where the schema has one.
+
+Native JSON and model validation run synchronously on the event loop, where the
+request deadline cannot interrupt them, and allocate one error per unknown
+member. The configuration and production-cutover routes therefore count lexical
+JSON elements in one linear pass before the framework parses the body. More
+elements than the largest valid command can contain, or an unclosed string,
+return the typed `422 {"code":"invalid_request"}`. This bounds the number of
+parsed values and validation errors; it is not a CPU or allocator-peak claim.
+
+A body that the framework cannot decode for a reason other than its syntax, such
+as invalid text, an integer with too many digits or excessive nesting, receives
+the same typed `no-store` answer as a syntax error. Routes with their own strict
+decoder keep their own typed answer.
 
 Configuration registration admits source validity by UTF-8 bytes, not Python
 character count. Its transport envelope allows the worst-case six-byte JSON
@@ -372,7 +413,15 @@ unchanged. See [browser credential isolation](../../features/browser-credential-
 Login start and callback each own an independent finite process-local token
 bucket and return `429` with `Retry-After` without queueing when exhausted.
 This bounds one process contribution; the ingress owner still owns source-wide
-and replica-wide abuse controls. Uvicorn access logging is disabled so OAuth
+and replica-wide abuse controls. Back-channel logout has no such bucket, because
+anonymous requests would spend it before the signed token is read and a real
+logout would be refused. Its body lane admits eight requests at a time, holds each
+permit from body reception through token verification and revocation, and answers
+the next request with `503` and `overloaded` without queueing. A request whose body
+has not arrived keeps its permit until the request deadline, so the lane bounds
+concurrency and does not guarantee that a signed logout is admitted.
+
+Uvicorn access logging is disabled so OAuth
 `code` and `state` query values do not enter generic access logs. Forwarded
 header trust is disabled; the edge owner validates public hosts and forwarding
 metadata, while application authorization never derives authority from `Host`.
@@ -406,6 +455,18 @@ capability contract. An arbitrary exception does not prove temporary dependency
 failure or retry safety and therefore remains the generic redacted `500`. OIDC
 rejection reasons are admitted by exact finite sets; any other reason is an
 internal classifier defect and cannot enter the availability algebra.
+
+CI economics, history, analytics, observation, budget and source routes map only
+the refusals that their use case declares. Behind them only a declared access or
+storage failure, unknown repository authority and the service's own expired
+deadline are unavailability. A foreign or undeclared store result, a calculation
+that fails outside storage and a downstream `TimeoutError` stay defects.
+History, analytics and purpose-settings storage reports a stored row that cannot
+be decoded as unavailable and does not translate a `TypeError` raised elsewhere
+in a request transaction. A `ValueError` raised anywhere in that transaction,
+including a model validation error, is still unavailable, because storage also
+uses it for contradictory evidence found outside the row decoders. A defect that
+surfaces there as a `ValueError` is therefore a `503` without a private diagnostic.
 
 Routes cannot convert domain rejection into selected validation.
 
@@ -481,8 +542,18 @@ ci_coordinator/api/http/errors.py
 - route-to-use-case import-boundary tests.
 - invalid request DTO tests.
 - declared and chunked request-body bound tests.
+- lexical-element bound tests at the largest admitted body size.
 - path-lane and process-wide weighted retained-body saturation tests.
 - non-liveness deadline, overload, cancellation, and timeout-ownership tests.
+- composed-application tests for the login rate, retained-body budget, readiness,
+  configuration-mutation and operator-read bulkheads, and body reception under
+  the deadline.
+- composed-application tests that every operation declares its exact caller roles
+  or its other authority, that no single other role reaches it, and that every
+  browser mutation needs its exact Origin and CSRF token.
+- composed-application tests that every operation is bounded or a named exception
+  and that every edge-owned `400`, `413`, `429` and `503` answer is published with
+  a schema which its body satisfies.
 - redacted error response tests.
 - bootstrap fallback response contract tests.
 - browser cookie, callback, dual-credential, Origin/CSRF, role, replay,

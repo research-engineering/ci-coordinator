@@ -7,6 +7,7 @@
   "witnessIdPrefix": "ci-coordinator.binding.witness.",
   "bindingColumns": ["requirementIdSuffix","scenarioIdSuffix","witnessIdSuffix","witnessKind","witnessPath","commandIds","environmentClasses"],
   "bindings": [
+    ["001","operation-authority-matrix-falsifiers","operation-authority-matrix-falsifiers","falsification","backend/tests/unit/api/http/test_control_plane_authority_matrix.py",["proofkit.verify","python.lint","python.test","python.typecheck","selective.plan","text.policy"],["local-python"]],
     ["001","control-plane-design","control-plane-design","contract","docs/architecture/cross-cutting/organization-control-plane.md",["proofkit.verify","requirements.admission","selective.plan","text.policy"],["local-python"]],
     ["001","control-plane-cutover-plan","control-plane-cutover-plan","contract","docs/features/control-plane-identity-authority-cutover-implementation-plan.md",["proofkit.verify","requirements.admission","selective.plan","text.policy"],["local-python"]],
     ["001","control-plane-cutover-design","control-plane-cutover-design","contract","docs/features/control-plane-identity-authority-cutover.md",["proofkit.verify","requirements.admission","selective.plan","text.policy"],["local-python"]],

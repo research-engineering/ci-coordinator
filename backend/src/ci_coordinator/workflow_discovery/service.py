@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.kernel import CanonicalJsonError, utf16_sort_key
 from ci_coordinator.workflow_discovery._validation import is_full_sha1
 from ci_coordinator.workflow_discovery.adoption import assess_workflow_adoption
@@ -17,7 +18,6 @@ from ci_coordinator.workflow_discovery.outcomes import (
 )
 from ci_coordinator.workflow_discovery.parser import parse_workflow
 from ci_coordinator.workflow_discovery.ports import (
-    WorkflowDiscoveryAuthorizer,
     WorkflowSnapshotReader,
 )
 from ci_coordinator.workflow_discovery.proposal import generate_proposal
@@ -33,7 +33,7 @@ class WorkflowDiscoveryService:
     def __init__(
         self,
         *,
-        authorizer: WorkflowDiscoveryAuthorizer,
+        authorizer: ScopeAuthorizer,
         reader: WorkflowSnapshotReader,
     ) -> None:
         self._authorizer = authorizer

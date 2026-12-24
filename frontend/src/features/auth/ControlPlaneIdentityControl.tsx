@@ -79,12 +79,19 @@ export function ControlPlaneIdentityControl({
           )
             return;
           event.preventDefault();
-          beginSessionLogin(returnTo, false);
+          beginSessionLogin(returnTo, false, identity.interrupted);
         }}
       >
         <LogIn className="button-icon" aria-hidden="true" />
         Sign in
       </a>
+    );
+  }
+  if (result.kind === "invalid-response" && result.routeAbsent) {
+    return (
+      <div className="identity-stack" role="status">
+        <span>Sign-in is not configured on this server</span>
+      </div>
     );
   }
   const logoutFailure = identity.logoutResult;

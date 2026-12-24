@@ -123,7 +123,9 @@ def test_repository_denial_and_insufficient_query_budget_are_distinct() -> None:
     }
 
 
-def test_foreign_report_and_response_budget_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_foreign_report_is_a_defect_and_response_budget_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import ci_coordinator.api.http.routers.ci_history_analytics as route
 
     use_case = AsyncMock(spec=CiHistoryAnalyticsUseCase)
@@ -132,14 +134,14 @@ def test_foreign_report_and_response_budget_fail_closed(monkeypatch: pytest.Monk
         analytics_snapshot(query=analytics_query(repository_id=999))
     )
     with TestClient(_app(use_case)) as client:
-        foreign = client.get(PATH + QUERY)
+        with pytest.raises(RuntimeError, match="crosses its requested query"):
+            client.get(PATH + QUERY)
         use_case.read.return_value = summarize_archive(analytics_snapshot(query=query))
         monkeypatch.setattr(route, "MAX_ANALYTICS_RESPONSE_BYTES", 32)
         oversized = client.get(PATH + QUERY)
-    for response in (foreign, oversized):
-        assert response.status_code == 503
-        assert response.json() == {"ok": False, "error": "unavailable"}
-        assert response.headers["cache-control"] == "no-store"
+    assert oversized.status_code == 503
+    assert oversized.json() == {"ok": False, "error": "unavailable"}
+    assert oversized.headers["cache-control"] == "no-store"
 
 
 @pytest.mark.parametrize("length,expected", [(512, 200), (513, 400), (1024, 400)])

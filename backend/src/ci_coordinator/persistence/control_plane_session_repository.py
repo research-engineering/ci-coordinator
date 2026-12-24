@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, func, insert, literal, select, text, tuple_
@@ -24,6 +24,7 @@ from ci_coordinator.control_plane_identity import (
     ControlPlaneSessionStoreUnavailable,
 )
 from ci_coordinator.control_plane_identity.activity import SessionEndReason
+from ci_coordinator.kernel import canonical_json, sha256_hex
 from ci_coordinator.persistence.activity_capability import ADMINISTRATOR_ACTIVITY
 from ci_coordinator.persistence.activity_write import (
     cleanup_activity,
@@ -54,6 +55,9 @@ from ci_coordinator.persistence.schema_capabilities import (
 
 _MAX_SESSIONS_PER_IDENTITY = 8
 _EXPIRED_CLEANUP_LIMIT = 128
+# A marker outlives any callback request that still holds evidence from before the logout.
+_REVOCATION_RETENTION = timedelta(minutes=15)
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class PostgresControlPlaneSessionStore:
@@ -82,9 +86,13 @@ class PostgresControlPlaneSessionStore:
         *,
         previous_handle_digest: bytes | None,
         record: ControlPlaneSessionRecord,
+        evidence_issued_at: datetime | None = None,
     ) -> None:
+        """Store one session; without an evidence time any retained revocation refuses it."""
         if type(record) is not ControlPlaneSessionRecord:
             raise TypeError("control-plane session record must be exact")
+        if evidence_issued_at is not None:
+            evidence_issued_at = _aware_utc(evidence_issued_at, "session evidence issue time")
         if previous_handle_digest is not None:
             _require_digest(previous_handle_digest, "previous control-plane session digest")
         try:
@@ -102,6 +110,10 @@ class PostgresControlPlaneSessionStore:
                 if not record.issued_at <= database_now < record.expires_at:
                     raise ControlPlaneSessionStoreRejected(
                         "control-plane session is outside the database clock window"
+                    )
+                if await _evidence_is_revoked(connection, record, evidence_issued_at):
+                    raise ControlPlaneSessionStoreRejected(
+                        "control-plane session evidence was revoked before insertion"
                     )
                 await _cleanup_expired_sessions(connection)
                 if previous_handle_digest is not None:
@@ -262,6 +274,7 @@ class PostgresBackChannelLogoutStore:
                 if inserted.scalar_one_or_none() is None:
                     return BackChannelLogoutReplay()
                 deleted_count = await _delete_target_sessions(connection, evidence)
+                await _record_revocation(connection, evidence)
                 return BackChannelLogoutApplied(deleted_count)
         except asyncio.CancelledError:
             raise
@@ -402,6 +415,58 @@ async def _delete_target_sessions(
     return await delete_sessions_with_activity(
         connection, delete(control_plane_sessions).where(*predicates), "revoked"
     )
+
+
+async def _record_revocation(
+    connection: AsyncConnection,
+    evidence: BackChannelLogoutEvidence,
+) -> None:
+    target = evidence.target
+    await connection.execute(
+        postgresql_insert(control_plane_logout_replays)
+        .values(
+            issuer=_revocation_key(evidence.issuer, target.keycloak_session_id, target.subject),
+            jti=_instant_key(evidence.issued_at),
+            retain_until=func.statement_timestamp() + _REVOCATION_RETENTION,
+        )
+        .on_conflict_do_nothing(
+            index_elements=(
+                control_plane_logout_replays.c.issuer,
+                control_plane_logout_replays.c.jti,
+            )
+        )
+    )
+
+
+async def _evidence_is_revoked(
+    connection: AsyncConnection,
+    record: ControlPlaneSessionRecord,
+    evidence_issued_at: datetime | None,
+) -> bool:
+    markers = control_plane_logout_replays.c
+    session_id, subject = record.keycloak_session_id, record.subject
+    statement = select(markers.jti).where(
+        markers.issuer.in_(
+            (
+                _revocation_key(record.issuer, session_id, None),
+                _revocation_key(record.issuer, None, subject),
+                _revocation_key(record.issuer, session_id, subject),
+            )
+        )
+    )
+    if evidence_issued_at is not None:
+        statement = statement.where(markers.jti.collate("C") >= _instant_key(evidence_issued_at))
+    return await connection.scalar(statement.limit(1)) is not None
+
+
+def _revocation_key(issuer: str, session_id: str | None, subject: str | None) -> str:
+    """Address one logout target in the replay table; no admitted issuer has this form."""
+    return f"revoked-session:{sha256_hex(canonical_json([issuer, session_id, subject]))}"
+
+
+def _instant_key(value: datetime) -> str:
+    """Render microseconds so that byte order is time order."""
+    return f"{(value - _EPOCH) // timedelta(microseconds=1):020d}"
 
 
 def _identity_lock_key(actor_id: str) -> int:

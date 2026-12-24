@@ -203,7 +203,7 @@ export const ciEconomicsAttemptJobsSchema: z.ZodType<CiEconomicsAttemptJobs> = z
   });
 
 export const ciEconomicsErrorSchema: z.ZodType<CiEconomicsError> = z.strictObject({
-  error: z.enum(["unauthenticated", "forbidden", "not_found", "unavailable"]),
+  error: z.enum(["unauthenticated", "forbidden", "not_found", "overloaded", "unavailable"]),
   ok: z.literal(false),
 });
 

@@ -4,13 +4,17 @@ import { Profiler } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { RepositoryCatalog } from "../src/features/workbench/RepositoryCatalog";
 import {
+  applyStylesheets,
   installationCatalogFixture,
   installationFixture,
   repositoryFixture,
   repositoryPageFixture,
 } from "./fixture";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  document.head.replaceChildren();
+  vi.unstubAllGlobals();
+});
 
 function renderCatalog(handler: (request: Request) => Promise<Response>) {
   const fetch = vi.fn(handler);
@@ -143,7 +147,7 @@ test("repository selection carries admitted creation metadata without changing s
     ),
   );
   render(<RepositoryCatalog itemLimit={10} onSelect={onSelect} />);
-  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
   expect(onSelect).toHaveBeenCalledWith(
     { installationId: 1, repositoryId: 1, limit: 10 },
     "example-org/ci-coordinator",
@@ -252,7 +256,7 @@ test.each([
     }
     expect(previous()).toBeEnabled();
     expect(next()).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "Open" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Open / })).not.toBeInTheDocument();
     if (kind === "organization" && emptyLast) {
       expect(screen.getByRole("combobox", { name: "Organization" })).toBeDisabled();
     } else if (kind === "repository") {
@@ -318,6 +322,77 @@ test("partial first-page organizations without options retain continuation", asy
     screen.getByText("Installation 1: GitHub rate limited the request; retry after 45 seconds"),
   ).toBeVisible();
   expect(screen.queryByRole("navigation", { name: "Repository pages" })).not.toBeInTheDocument();
+});
+
+test("the repository name stays in view while its table scrolls to the action", async () => {
+  applyStylesheets("workbench");
+  renderCatalog(async (request) =>
+    Response.json(
+      new URL(request.url).pathname.endsWith("/installations")
+        ? installationCatalogFixture()
+        : repositoryPageFixture(),
+    ),
+  );
+  const cells = (await screen.findByRole("button", { name: /^Open / })).closest("tr")?.cells ?? [];
+  expect(cells[0]).toHaveTextContent("ci-coordinator");
+  expect([...cells].map((cell) => getComputedStyle(cell).position)).toEqual([
+    "sticky",
+    ...Array(5).fill("static"),
+  ]);
+});
+
+test("every catalog action names its repository, also where it is unavailable", async () => {
+  renderCatalog(async (request) =>
+    Response.json(
+      new URL(request.url).pathname.endsWith("/installations")
+        ? installationCatalogFixture()
+        : repositoryPageFixture({
+            totalCount: 2,
+            repositories: [{}, { workbenchAuthorized: false }].map((access, index) =>
+              repositoryFixture({
+                fullName: `example-org/service-${index + 1}`,
+                name: `service-${index + 1}`,
+                scope: { installationId: 1, repositoryId: index + 1 },
+                ...access,
+              }),
+            ),
+          }),
+    ),
+  );
+  expect(await screen.findByRole("button", { name: "Open example-org/service-1" })).toBeEnabled();
+  const restricted = screen.getByRole("button", { name: "Open example-org/service-2" });
+  expect(restricted).toBeDisabled();
+  expect(restricted).toHaveAccessibleDescription("Repository restricted by deployment policy");
+});
+
+test("the loaded count does not depend on the search", async () => {
+  renderCatalog(async (request) =>
+    Response.json(
+      new URL(request.url).pathname.endsWith("/installations")
+        ? installationCatalogFixture()
+        : repositoryPageFixture({
+            hasNextPage: true,
+            repositories: ["alpha-api", "alpha-web", "beta"].map((name, index) =>
+              repositoryFixture({
+                fullName: `example-org/${name}`,
+                name,
+                scope: { installationId: 1, repositoryId: index + 1 },
+              }),
+            ),
+            totalCount: 260,
+          }),
+    ),
+  );
+  const count = (await screen.findByText(/loaded of/)).closest(".catalog-count");
+  expect(count).toHaveTextContent(/^3 loaded of 260$/);
+  const search = screen.getByRole("searchbox");
+  await userEvent.type(search, "alpha");
+  expect(count).toHaveTextContent(/^3 loaded of 260; 2 matching the search$/);
+  await userEvent.type(search, "-none");
+  expect(screen.getByText("No matching repositories on this page.")).toBeVisible();
+  expect(count).toHaveTextContent(/^3 loaded of 260; 0 matching the search$/);
+  await userEvent.clear(search);
+  expect(count).toHaveTextContent(/^3 loaded of 260$/);
 });
 
 test("refresh retains an active selection, repository page and search; selection replacement resets them", async () => {
@@ -421,7 +496,7 @@ test.each(["organization", "repository"] as const)(
       }),
     ).toBeVisible();
     expect(screen.queryByRole("navigation", { name })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Open" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Open / })).not.toBeInTheDocument();
     await act(async () =>
       pending.resolve(
         Response.json(
@@ -449,3 +524,23 @@ test.each(["organization", "repository"] as const)(
     expect(pages).toEqual([1, 2, 2]);
   },
 );
+
+test("a saturated catalog is reported as busy and recovers on retry", async () => {
+  let saturated = true;
+  renderCatalog(async (request) => {
+    if (saturated)
+      return Response.json(
+        { error: "overloaded", ok: false, retryAfterSeconds: null },
+        { status: 503 },
+      );
+    return Response.json(
+      new URL(request.url).pathname.endsWith("/installations")
+        ? installationCatalogFixture()
+        : repositoryPageFixture(),
+    );
+  });
+  expect(await screen.findByText("Repositories service is busy; retry shortly.")).toBeVisible();
+  saturated = false;
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("ci-coordinator")).toBeVisible();
+});

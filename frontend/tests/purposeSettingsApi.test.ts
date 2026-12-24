@@ -6,7 +6,9 @@ import {
 import { decodePurposeSettings } from "../src/api/ciEconomics/purposeSettingsDecoder";
 import {
   purposeSettingsCommandSchema,
+  purposeSettingsReadSchema,
   purposeSettingsSnapshotSchema,
+  purposeSettingsWriteSchema,
 } from "../src/api/ciEconomics/purposeSettingsSchema";
 import { proxyRequestIsAdmitted } from "../src/api/development/proxyPolicy";
 import { purposeCommand, purposeQuery, purposeSnapshot } from "./purposeSettingsFixture";
@@ -130,30 +132,48 @@ test("PUT binds method, CSRF, scope, generation, operation and admitted payload"
   expect((await configurePurposeSettings(command, "csrf")).kind).toBe("ready");
 });
 
-test.each(["operation", "scope", "generation", "revision", "payload", "status"])(
-  "rejects substituted %s response",
-  async (fault) => {
+test.each([
+  ["operation", {}, "other", 200],
+  ["installation", { installationId: 2 }, "operation-one", 200],
+  ["repository", { repositoryId: 2 }, "operation-one", 200],
+  ["generation", { generation: 2 }, "operation-one", 200],
+  ["revision", { expectedRevision: 1 }, "operation-one", 200],
+  ["payload", { entries: [] }, "operation-one", 200],
+  ["status", {}, "operation-one", 409],
+] as const)(
+  "rejects a coherent receipt with a substituted %s",
+  async (_name, change, operationId, status) => {
     const command = purposeCommand();
-    const snapshot = purposeSnapshot(command);
-    if (fault === "scope") snapshot.repositoryId = 2;
-    if (fault === "generation") snapshot.generation = 2;
-    if (fault === "revision") snapshot.revision = 2;
-    if (fault === "payload" && snapshot.mapping)
-      snapshot.mapping = { ...snapshot.mapping, entries: [] };
+    const receipt = {
+      operationId,
+      outcome: "replayed",
+      snapshot: purposeSnapshot({
+        ...command,
+        ...change,
+        entries: "entries" in change ? [...change.entries] : command.entries,
+      }),
+    };
+    expect(purposeSettingsWriteSchema.safeParse(receipt).success).toBe(true);
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        Response.json(
-          {
-            operationId: fault === "operation" ? "other" : command.operationId,
-            outcome: "replayed",
-            snapshot,
-          },
-          { status: fault === "status" ? 409 : 200 },
-        ),
-      ),
+      vi.fn(async () => Response.json(receipt, { status })),
     );
     expect(await configurePurposeSettings(command, "csrf")).toEqual({ kind: "invalid-response" });
+  },
+);
+
+test.each([{ installationId: 2 }, { repositoryId: 2 }, { generation: 2 }])(
+  "rejects coherent settings read for another selection %j",
+  async (change) => {
+    const snapshot = purposeSnapshot({ ...purposeCommand(), ...change });
+    const read = { outcome: "available", snapshot, unavailable: null };
+    expect(purposeSettingsReadSchema.safeParse(read).success).toBe(true);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(read)),
+    );
+    expect((await fetchPurposeSettings({ ...purposeQuery, ...change })).kind).toBe("ready");
+    expect(await fetchPurposeSettings(purposeQuery)).toEqual({ kind: "invalid-response" });
   },
 );
 

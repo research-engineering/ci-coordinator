@@ -24,14 +24,14 @@ export function ObservationPanel({
       <div className="economics-subheading">
         <h2>Repository observation</h2>
         <div className="economics-actions">
-          <span role="status">
+          <span role="status" aria-live={state.polled ? "off" : "polite"}>
             {state.refreshing
               ? "Refreshing"
               : state.failure
                 ? "Refresh failed"
                 : "Latest recorded status"}
           </span>
-          <EconomicsRefresh onClick={refresh} disabled={state.refreshing} />
+          <EconomicsRefresh onClick={refresh} />
         </div>
       </div>
       {state.failure ? <EconomicsError failure={state.failure} onRetry={refresh} /> : null}

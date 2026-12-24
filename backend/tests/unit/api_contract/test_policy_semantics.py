@@ -79,6 +79,8 @@ def test_generated_policy_has_independent_positive_and_negative_expectations(
                         "instancePointer": (
                             "/repository/rules/0/expectedSignals/0/requiredConclusion"
                         ),
+                        "line": None,
+                        "column": None,
                     }
                 ]
                 assert harness.ports.scope_calls == []

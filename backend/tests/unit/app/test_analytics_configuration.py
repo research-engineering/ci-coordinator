@@ -6,17 +6,17 @@ from ci_economics.purpose_configuration_factories import purpose_command, purpos
 
 from ci_coordinator.app.analytics_configuration import PurposeSettingsService, PurposeSettingsStore
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadUnavailable,
 )
 from ci_coordinator.ci_economics.analytics_configuration import PurposeSettingsSaved
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 
 
 @pytest.mark.parametrize("allowed", [False, None, 1])
 def test_denied_scope_cannot_read_write_or_replay(allowed: object) -> None:
-    authorizer = AsyncMock(spec=CiEconomicsAuthorizer)
+    authorizer = AsyncMock(spec=ScopeAuthorizer)
     authorizer.allows_scope.return_value = allowed
     store = AsyncMock(spec=PurposeSettingsStore)
     service = PurposeSettingsService(authorizer=authorizer, store=store)
@@ -32,7 +32,7 @@ def test_denied_scope_cannot_read_write_or_replay(allowed: object) -> None:
 def test_current_authorization_is_rechecked_before_duplicate_and_foreign_snapshot_rejected() -> (
     None
 ):
-    authorizer = AsyncMock(spec=CiEconomicsAuthorizer)
+    authorizer = AsyncMock(spec=ScopeAuthorizer)
     authorizer.allows_scope.return_value = True
     store = AsyncMock(spec=PurposeSettingsStore)
     command = purpose_command()
@@ -46,22 +46,20 @@ def test_current_authorization_is_rechecked_before_duplicate_and_foreign_snapsho
     store.configure_settings.assert_awaited_once()
     authorizer.allows_scope.return_value = True
     store.read_settings.return_value = purpose_command(repository_id=999).successor()
-    assert isinstance(
-        asyncio.run(service.read(actor=command.actor, query=purpose_query())),
-        CiEconomicsReadUnavailable,
-    )
+    with pytest.raises(RuntimeError, match="crosses query scope"):
+        asyncio.run(service.read(actor=command.actor, query=purpose_query()))
     store.configure_settings.return_value = PurposeSettingsSaved(
         purpose_command(entries=()).successor(), False
     )
-    assert isinstance(asyncio.run(service.configure(command)), CiEconomicsReadUnavailable)
+    with pytest.raises(RuntimeError, match="crosses command scope"):
+        asyncio.run(service.configure(command))
 
 
-@pytest.mark.parametrize("error", [TimeoutError(), CiEconomicsStoreUnavailable("private failure")])
-def test_store_timeout_or_unknown_commit_is_not_success(error: Exception) -> None:
-    authorizer = AsyncMock(spec=CiEconomicsAuthorizer)
+def test_unknown_commit_is_not_success() -> None:
+    authorizer = AsyncMock(spec=ScopeAuthorizer)
     authorizer.allows_scope.return_value = True
     store = AsyncMock(spec=PurposeSettingsStore)
-    store.configure_settings.side_effect = error
+    store.configure_settings.side_effect = CiEconomicsStoreUnavailable("private failure")
     assert isinstance(
         asyncio.run(
             PurposeSettingsService(authorizer=authorizer, store=store).configure(purpose_command())
@@ -76,7 +74,7 @@ def test_authorization_deadline_prevents_entering_the_store(
     import ci_coordinator.app.analytics_configuration as application
 
     async def scenario() -> None:
-        authorizer = AsyncMock(spec=CiEconomicsAuthorizer)
+        authorizer = AsyncMock(spec=ScopeAuthorizer)
         waiting = asyncio.Event()
 
         async def wait(**_kwargs: object) -> bool:

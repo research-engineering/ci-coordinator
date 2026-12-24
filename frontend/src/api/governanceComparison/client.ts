@@ -23,6 +23,7 @@ export type GovernanceComparisonResult =
   | { readonly kind: "stale" }
   | { readonly kind: "not-found" }
   | { readonly kind: "rate-limited"; readonly retryAfterSeconds?: number }
+  | { readonly kind: "overloaded" }
   | {
       readonly kind: "unavailable";
       readonly reason: Extract<
@@ -96,6 +97,8 @@ async function comparisonFailure(response: Response): Promise<GovernanceComparis
               : { retryAfterSeconds: body.retryAfterSeconds }),
           }
         : { kind: "invalid-response" };
+    case "overloaded":
+      return response.status === 503 ? { kind: "overloaded" } : { kind: "invalid-response" };
     case "unavailable":
     case "malformed_provider_response":
     case "provider_binding_mismatch":

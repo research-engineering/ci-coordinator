@@ -6,8 +6,8 @@ import re
 from dataclasses import dataclass
 from typing import Protocol
 
-from ci_coordinator.app.config_admission import ConfigScopeAuthorizer
 from ci_coordinator.config_control import RepositoryScope, ValidatedEpochDraft
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.config_epochs import (
     MAX_CONFIG_EPOCH_PAGE_SIZE,
     ConfigEpochStatus,
@@ -93,7 +93,7 @@ class ConfigQueryService:
     def __init__(
         self,
         *,
-        authorizer: ConfigScopeAuthorizer,
+        authorizer: ScopeAuthorizer,
         store: ConfigEpochQueryStore,
     ) -> None:
         self._authorizer = authorizer

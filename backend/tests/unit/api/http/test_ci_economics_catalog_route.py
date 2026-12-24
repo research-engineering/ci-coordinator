@@ -18,7 +18,7 @@ from ci_coordinator.api.http.dependencies import (
     HttpRouteDependencies,
     MeasurementReportReadRouteDependencies,
 )
-from ci_coordinator.app.ci_economics import CiEconomicsAuthorizer, CiEconomicsReadService
+from ci_coordinator.app.ci_economics import CiEconomicsReadService
 from ci_coordinator.app.ci_measurement_reports import MeasurementReportReadService
 from ci_coordinator.ci_economics.catalog import (
     MeasurementReportPage,
@@ -26,6 +26,7 @@ from ci_coordinator.ci_economics.catalog import (
     ProviderSourcePage,
 )
 from ci_coordinator.ci_economics.ports import CiEconomicsQuery, MeasurementReportQuery
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 
 _ROOT = "/api/v2/economics/repositories/101/202/sources"
 
@@ -40,7 +41,7 @@ def _client() -> tuple[TestClient, AsyncMock, AsyncMock, AsyncMock]:
         (MeasurementReportPointer("a" * 64, "b" * 64, NOW, NOW + timedelta(days=1)),),
         None,
     )
-    authorizer = AsyncMock(spec=CiEconomicsAuthorizer)
+    authorizer = AsyncMock(spec=ScopeAuthorizer)
     authorizer.allows_scope.return_value = True
     authenticator = StaticControlPlaneAuthenticator(human_principal())
     role_admission = StaticRoleAdmission()

@@ -23,7 +23,6 @@ from ci_coordinator.governance_observation.model import (
     GovernanceState,
 )
 from ci_coordinator.governance_observation.ports import (
-    GovernanceObservationAuthorizer,
     GovernanceObservationUseCase,
     GovernanceStateReader,
 )
@@ -40,7 +39,6 @@ __all__ = [
     "EffectiveGovernanceRule",
     "GovernanceFailureReason",
     "GovernanceObservation",
-    "GovernanceObservationAuthorizer",
     "GovernanceObservationForbidden",
     "GovernanceObservationOutcome",
     "GovernanceObservationService",

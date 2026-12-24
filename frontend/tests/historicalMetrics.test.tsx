@@ -77,6 +77,44 @@ test.each([
   },
 );
 
+test.each(["runner", "attempts", "failures"])(
+  "names the day whose job evidence is incomplete beside its %s value",
+  async (metric) => {
+    const view = render(<HistoricalMetrics report={report()} onInspect={vi.fn()} />);
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Metric" }), metric);
+    await userEvent.click(screen.getByText("Data table"));
+    expect(
+      screen.getByRole("columnheader", {
+        name: "Job evidence (retained attempts, before job or category filter)",
+      }),
+    ).toBeVisible();
+    for (const [day, coverage] of [
+      ["2026-09-10", "2 of 4 attempts complete"],
+      ["2026-09-11", "1 of 1 attempts complete"],
+      ["2026-09-12", "No retained attempts"],
+    ] as const) {
+      const row = screen.getByRole("row", { name: new RegExp(`^${day} `) });
+      expect(within(row).getByRole("cell", { name: coverage })).toBeVisible();
+    }
+    const incomplete = view.container.querySelectorAll(".usage-incomplete-point");
+    expect(Array.from(incomplete, (marker) => marker.textContent)).toEqual([
+      expect.stringMatching(/^2026-09-10: .*; incomplete job evidence, 2 of 4 attempts complete$/),
+    ]);
+    for (const marker of view.container.querySelectorAll(".usage-observed-point"))
+      expect(marker).not.toHaveTextContent("2026-09-10");
+    expect(screen.getByText("Incomplete job evidence")).toBeVisible();
+  },
+);
+
+test("a report of complete days carries no incompleteness mark", async () => {
+  const view = render(<HistoricalMetrics report={analyticsReport()} onInspect={vi.fn()} />);
+  await userEvent.click(screen.getByText("Data table"));
+  expect(screen.getAllByRole("cell", { name: "1 of 1 attempts complete" })).toHaveLength(2);
+  expect(view.container.querySelectorAll(".usage-observed-point")).toHaveLength(2);
+  expect(view.container.querySelector(".usage-incomplete-point")).toBeNull();
+  expect(view.container).not.toHaveTextContent(/incomplete/i);
+});
+
 test.each([
   ["duration", "durationSamples", "runnerMs", "missingDuration", "observedRunnerMs"],
   ["queue", "queueSamples", "queueMs", "missingQueue", "observedQueueMs"],

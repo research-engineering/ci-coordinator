@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import cast
@@ -13,7 +14,7 @@ from ci_coordinator.app.repository_attestation import (
     RepositoryAttestationService,
 )
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.config_epochs import ActiveConfigEpochSnapshot
+from ci_coordinator.config_epochs import ActiveConfigEpoch, ActiveConfigEpochSnapshot
 from ci_coordinator.control_plane_identity import (
     ControlPlaneIdentityCrypto,
     GitHubReviewerEvidence,
@@ -21,7 +22,9 @@ from ci_coordinator.control_plane_identity import (
     KeycloakHumanPrincipal,
 )
 from ci_coordinator.kernel import FixedClock
+from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 from ci_coordinator.proposal_review import (
+    GitHubReviewerForbidden,
     GitHubReviewerRejected,
     GitHubReviewerUnavailable,
     PreparedProposalReview,
@@ -29,6 +32,7 @@ from ci_coordinator.proposal_review import (
     ProposalReviewCommand,
     ProposalReviewCreated,
     ProposalReviewDuplicate,
+    ProposalReviewOperationConflict,
     ProposalReviewRecord,
     ProposalReviewResolution,
     ProposalReviewStore,
@@ -54,8 +58,22 @@ class _Entropy:
 
 
 @dataclass
+class _Authorizer:
+    allowed: bool = True
+    failure: Exception | None = None
+    calls: list[tuple[str, RepositoryScope]] = field(default_factory=list)
+
+    async def allows_scope(self, *, actor: str, scope: RepositoryScope) -> bool:
+        self.calls.append((actor, scope))
+        if self.failure is not None:
+            raise self.failure
+        return self.allowed
+
+
+@dataclass
 class _Provider:
     exchange_result: GitHubReviewerEvidence | Exception = REVIEWER
+    on_exchange: Callable[[], None] | None = None
     state: str | None = None
     authorization_calls: list[tuple[str, str]] = field(default_factory=list)
     exchange_calls: list[tuple[str, str, RepositoryScope]] = field(default_factory=list)
@@ -73,6 +91,8 @@ class _Provider:
         scope: RepositoryScope,
     ) -> GitHubReviewerEvidence:
         self.exchange_calls.append((code, code_verifier, scope))
+        if self.on_exchange is not None:
+            self.on_exchange()
         if isinstance(self.exchange_result, Exception):
             raise self.exchange_result
         return self.exchange_result
@@ -198,6 +218,98 @@ def test_retained_start_replays_before_clock_provider_and_pending(legacy: bool) 
     assert provider.exchange_calls == []
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize(
+    "retained", ["none", "baseline-conflict", "duplicate", "operation-conflict"]
+)
+def test_forbidden_scope_start_reads_nothing_about_the_repository(
+    legacy: bool, retained: str
+) -> None:
+    completed = completed_discovery()
+    record = review_record(completed, actor=_PRINCIPAL.actor_id)
+    resolutions: dict[str, ProposalReviewResolution] = {
+        "duplicate": ProposalReviewDuplicate(record),
+        "operation-conflict": ProposalReviewOperationConflict(record),
+    }
+    command = (
+        replace(
+            _command(completed),
+            expected_active=ActiveConfigEpoch(SCOPE, record.target_epoch_id, 1),
+        )
+        if retained == "baseline-conflict"
+        else record.command
+    )
+    store = _Store(resolution=resolutions.get(retained))
+    provider = _Provider()
+    discovery = _Discovery(completed)
+    authorizer = _Authorizer(allowed=False)
+
+    outcome = asyncio.run(
+        _service(store, provider, discovery, authorizer).start(
+            principal=_PRINCIPAL, command=command, legacy_replay_only=legacy
+        )
+    )
+
+    assert outcome.state == "forbidden"
+    assert authorizer.calls == [(_PRINCIPAL.actor_id, SCOPE)]
+    assert store.calls == []
+    assert discovery.calls == []
+    assert provider.authorization_calls == []
+
+
+def test_start_admits_the_scope_before_the_first_store_read() -> None:
+    completed = completed_discovery()
+    store = _Store()
+    authorizer = _Authorizer()
+
+    outcome = asyncio.run(
+        _service(store, _Provider(), _Discovery(completed), authorizer).start(
+            principal=_PRINCIPAL, command=_command(completed)
+        )
+    )
+
+    assert outcome.state == "ready"
+    assert authorizer.calls == [(_PRINCIPAL.actor_id, SCOPE)]
+    assert store.calls[0] == ("resolve", _command(completed))
+
+
+@pytest.mark.parametrize("failure", [None, RepositoryAccessUnavailable()])
+def test_callback_rechecks_the_scope_before_reads_or_code_exchange(
+    failure: Exception | None,
+) -> None:
+    completed = completed_discovery()
+    store = _Store()
+    provider = _Provider()
+    authorizer = _Authorizer()
+    service = _service(store, provider, _Discovery(completed), authorizer)
+    started = asyncio.run(service.start(principal=_PRINCIPAL, command=_command(completed)))
+    assert started.transaction_cookie is not None and store.pending is not None
+    pending = store.pending
+    store.calls.clear()
+    authorizer.calls.clear()
+    authorizer.allowed = False
+    authorizer.failure = failure
+    callback = service.complete(
+        principal=_PRINCIPAL,
+        transaction_cookie=started.transaction_cookie,
+        state=provider.state,
+        code="provider-code",
+    )
+
+    if failure is None:
+        outcome = asyncio.run(callback)
+        assert outcome.state == "completed"
+        assert outcome.review is not None and outcome.review.state == "forbidden"
+    else:
+        with pytest.raises(RepositoryAccessUnavailable):
+            asyncio.run(callback)
+
+    assert authorizer.calls == [(_PRINCIPAL.actor_id, SCOPE)]
+    assert store.calls == [("retire", pending)]
+    assert store.pending is None
+    assert provider.exchange_calls == []
+
+
 def test_start_binds_every_authority_coordinate_before_registration() -> None:
     completed = completed_discovery()
     store = _Store()
@@ -269,6 +381,50 @@ def test_callback_consumes_one_exact_transaction_and_replay_stops_before_provide
     assert store.pending is None
 
 
+@pytest.mark.parametrize("during_exchange", [False, True], ids=("before", "during"))
+@pytest.mark.parametrize(
+    ("completed_at", "current"),
+    [
+        (NOW - timedelta(microseconds=1), False),
+        (NOW + timedelta(minutes=5) - timedelta(microseconds=1), True),
+        (NOW + timedelta(minutes=5), False),
+    ],
+    ids=("not-yet-issued", "last-instant", "expired"),
+)
+def test_callback_outside_the_transaction_interval_creates_no_review(
+    completed_at: datetime, current: bool, during_exchange: bool
+) -> None:
+    # The pending row outlives its interval here, so only the service clock checks can refuse it.
+    completed = completed_discovery()
+    store = _Store()
+    provider = _Provider()
+    service = _service(store, provider, _Discovery(completed))
+    started = asyncio.run(service.start(principal=_PRINCIPAL, command=_command(completed)))
+    assert started.transaction_cookie is not None and provider.state is not None
+
+    def move_clock() -> None:
+        store.now = completed_at
+
+    if during_exchange:
+        provider.on_exchange = move_clock
+    else:
+        move_clock()
+    outcome = asyncio.run(
+        service.complete(
+            principal=_PRINCIPAL,
+            transaction_cookie=started.transaction_cookie,
+            state=provider.state,
+            code="provider-code",
+        )
+    )
+
+    assert outcome.state == ("completed" if current else "replayed")
+    assert len(provider.exchange_calls) == int(current or during_exchange)
+    accepted = [call for call in store.calls if isinstance(call, tuple) and call[0] == "accept"]
+    assert len(accepted) == int(current)
+    assert store.pending is None
+
+
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -310,9 +466,10 @@ def test_callback_rejects_changed_authority_before_provider(
     ("failure", "expected_state"),
     [
         (GitHubReviewerRejected("provider rejected"), "invalid"),
+        (GitHubReviewerForbidden("not a manager"), "reviewer_forbidden"),
         (GitHubReviewerUnavailable("provider unavailable"), "unavailable"),
     ],
-    ids=("rejected", "unavailable"),
+    ids=("rejected", "not-a-manager", "unavailable"),
 )
 def test_terminal_provider_failure_retires_the_exact_pending_transaction(
     failure: Exception,
@@ -337,6 +494,42 @@ def test_terminal_provider_failure_retires_the_exact_pending_transaction(
     assert outcome.state == expected_state
     assert store.pending is None
     assert any(call[0] == "retire" for call in store.calls if isinstance(call, tuple))
+
+
+@pytest.mark.parametrize(
+    ("session_handle", "cookie", "state", "retired"),
+    [
+        (None, None, None, True),
+        ("A" * 43, None, None, False),
+        (None, "not-sealed", None, False),
+        (None, None, "A" * 43, False),
+        (None, None, "", False),
+    ],
+    ids=("same-attempt", "other-session", "invalid-cookie", "other-attempt", "empty-state"),
+)
+def test_abandoned_callback_retires_only_its_own_attempt(
+    session_handle: str | None, cookie: str | None, state: str | None, retired: bool
+) -> None:
+    completed = completed_discovery()
+    store = _Store()
+    provider = _Provider()
+    service = _service(store, provider, _Discovery(completed))
+    started = asyncio.run(service.start(principal=_PRINCIPAL, command=_command(completed)))
+    assert started.transaction_cookie is not None and store.pending is not None
+    assert provider.state is not None
+
+    asyncio.run(
+        service.abandon(
+            principal=replace(
+                _PRINCIPAL, session_handle=session_handle or _PRINCIPAL.session_handle
+            ),
+            transaction_cookie=cookie or started.transaction_cookie,
+            state=provider.state if state is None else state,
+        )
+    )
+
+    assert (store.pending is None) is retired
+    assert provider.exchange_calls == []
 
 
 def test_start_capacity_and_expired_session_are_distinct_fail_closed_states() -> None:
@@ -365,8 +558,10 @@ def _service(
     store: _Store,
     provider: _Provider,
     discovery: _Discovery,
+    authorizer: _Authorizer | None = None,
 ) -> RepositoryAttestationService:
     return RepositoryAttestationService(
+        authorizer=authorizer or _Authorizer(),
         crypto=ControlPlaneIdentityCrypto(bytes(range(32)), entropy=_Entropy()),
         provider=provider,
         discovery=discovery,

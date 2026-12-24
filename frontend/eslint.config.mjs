@@ -37,6 +37,8 @@ const networkRules = (allowFetch) => {
 
 export default defineConfig(
   globalIgnores(["src/api/generated.ts"]),
+  // Exceptions belong in this file; a comment in a source file cannot waive a rule.
+  { linterOptions: { noInlineConfig: true } },
   {
     files: ["src/**/*.{ts,tsx,mts,cts}", "tests/**/*.{ts,tsx}", "dev/**/*.ts"],
     languageOptions: {

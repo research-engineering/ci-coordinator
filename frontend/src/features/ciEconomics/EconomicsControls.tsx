@@ -4,6 +4,9 @@ import type { EconomicsFailure } from "../../api/ciEconomics/transport";
 import { LoadingState } from "../../components/LoadingState";
 import type { EconomicsReadState } from "./useEconomicsRead";
 
+/** Inspected runs no longer match their report; reading them again cannot repair that. */
+export const ANALYSIS_OUTDATED = "archive_changed_since_analytics";
+
 export function EconomicsRead<T>({
   state,
   onRetry,
@@ -46,6 +49,16 @@ export function EconomicsError({
     "invalid-response": "Registration response could not be validated",
     "network-failure": "Registration could not be confirmed",
   };
+  if (failure.kind === "unavailable" && failure.reason === ANALYSIS_OUTDATED)
+    return (
+      <div className="economics-message" role="alert">
+        <AlertTriangle className="state-icon" aria-hidden="true" />
+        <strong>The archive changed after this analysis</strong>
+        <span>
+          Go back to analytics, which reads a current report, and open the source runs from there.
+        </span>
+      </div>
+    );
   return (
     <div className="economics-message" role="alert">
       <AlertTriangle className="state-icon" aria-hidden="true" />

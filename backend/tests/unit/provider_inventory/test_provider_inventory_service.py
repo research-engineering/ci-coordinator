@@ -27,6 +27,7 @@ from ci_coordinator.provider_inventory import (
     RepositorySummary,
 )
 from ci_coordinator.provider_inventory.model import AccountType, InstallationState
+from ci_coordinator.provider_inventory.service import MAXIMUM_CONCURRENT_INSTALLATION_READS
 
 NOW = datetime(2026, 7, 18, 12, 0, tzinfo=UTC)
 ADMIN_ACTOR = "keycloak-human:v1:" + "a" * 64
@@ -149,6 +150,34 @@ def test_installation_catalog_reads_and_projects_canonical_identity_order() -> N
     assert isinstance(result, InstallationCatalog)
     assert installations.calls == [2, 17, 33]
     assert [item.installation_id for item in result.installations] == [2, 17, 33]
+
+
+def test_installation_catalog_bounds_concurrent_installation_reads() -> None:
+    class _OverlappingInstallations(_Installations):
+        active = 0
+        maximum_active = 0
+
+        async def get_installation(
+            self,
+            installation_id: int,
+        ) -> InstallationSummary | ProviderInventoryUnavailable:
+            self.active += 1
+            self.maximum_active = max(self.maximum_active, self.active)
+            await asyncio.sleep(0)
+            self.active -= 1
+            return await super().get_installation(installation_id)
+
+    granted = range(1, 65)
+    installations = _OverlappingInstallations(
+        {value: _installation(installation_id=value) for value in granted}
+    )
+    service = _service(installations, _Repositories(_page()), installation_ids=frozenset(granted))
+
+    result = asyncio.run(service.list_installations(actor=ADMIN_ACTOR, per_page=64))
+
+    assert isinstance(result, InstallationCatalog)
+    assert [item.installation_id for item in result.installations] == list(granted)
+    assert installations.maximum_active == MAXIMUM_CONCURRENT_INSTALLATION_READS
 
 
 def test_repository_page_marks_only_exact_workbench_scopes() -> None:

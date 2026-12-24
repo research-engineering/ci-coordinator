@@ -4,12 +4,14 @@ from fastapi import APIRouter, Request, Security
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 
+from ci_coordinator.api.http.ci_economics_access import declared_access_failure
 from ci_coordinator.api.http.ci_economics_source_contracts import EconomicsSourceErrorResponse
 from ci_coordinator.api.http.ci_history_analytics_contracts import (
     HistoryAnalyticsResponse,
     analytics_openapi_parameters,
     parse_analytics_query,
 )
+from ci_coordinator.api.http.contracts import InvalidRequestBody
 from ci_coordinator.api.http.control_plane_authentication import authenticate_and_admit_roles
 from ci_coordinator.api.http.dependencies import (
     AuthenticationDependencyUnavailable,
@@ -24,7 +26,6 @@ from ci_coordinator.api.http.security import (
     WWW_AUTHENTICATE_HEADER,
     WWW_AUTHENTICATE_OPENAPI,
 )
-from ci_coordinator.app.ci_economics import CiEconomicsReadForbidden
 from ci_coordinator.ci_economics.archive_analytics_models import (
     AnalyticsReport,
     AnalyticsUnavailable,
@@ -60,6 +61,7 @@ def build_ci_history_analytics_router(
             400: {"model": EconomicsSourceErrorResponse},
             401: {"model": EconomicsSourceErrorResponse, "headers": WWW_AUTHENTICATE_OPENAPI},
             403: {"model": EconomicsSourceErrorResponse},
+            422: {"model": InvalidRequestBody},
             503: {"model": EconomicsSourceErrorResponse},
         },
     )
@@ -96,7 +98,7 @@ def build_ci_history_analytics_router(
         result = await dependencies.use_case.read(actor=admission.principal.actor_id, query=query)
         if isinstance(result, AnalyticsReport):
             if result.query != query:
-                return _error(503, "unavailable")
+                raise RuntimeError("archive analytics report crosses its requested query")
             response = HistoryAnalyticsResponse(
                 outcome="available", report=result, unavailable=None
             )
@@ -105,11 +107,7 @@ def build_ci_history_analytics_router(
                 outcome="unavailable", report=None, unavailable=result
             )
         else:
-            return (
-                _error(403, "forbidden")
-                if isinstance(result, CiEconomicsReadForbidden)
-                else (_error(503, "unavailable"))
-            )
+            return _error(*declared_access_failure(result))
         encoded = JSONResponse(response.to_wire_mapping(), headers=_NO_STORE)
         return (
             encoded

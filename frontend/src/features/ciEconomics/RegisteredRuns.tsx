@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight } from "lucide-react";
-import { useCallback, useState } from "react";
+import { type Dispatch, type SetStateAction, useCallback, useState } from "react";
 import { fetchEconomicsSources } from "../../api/ciEconomics/catalogClient";
 import type { SourceItem } from "../../api/ciEconomics/catalogSchema";
 import type { RetainedReport } from "../../api/ciEconomics/measurementSchema";
@@ -11,11 +11,22 @@ import { ReportComparisonPanel } from "./ReportComparisonPanel";
 import { SourceEvidence } from "./SourceEvidence";
 import { useEconomicsRead } from "./useEconomicsRead";
 
-export function RegisteredRuns({ scope }: { readonly scope: WorkbenchScope }) {
+export interface ComparisonSelection {
+  readonly baseline?: RetainedReport;
+  readonly treatment?: RetainedReport;
+}
+
+export function RegisteredRuns({
+  scope,
+  comparison: { baseline, treatment },
+  onComparison,
+}: {
+  readonly scope: WorkbenchScope;
+  readonly comparison: ComparisonSelection;
+  readonly onComparison: Dispatch<SetStateAction<ComparisonSelection>>;
+}) {
   const [page, setPage] = useState({ number: 1, cursor: null as string | null });
   const [selected, setSelected] = useState<SourceItem>();
-  const [baseline, setBaseline] = useState<RetainedReport>();
-  const [treatment, setTreatment] = useState<RetainedReport>();
   const [comparing, setComparing] = useState(false);
   const read = useCallback(
     (signal: AbortSignal) =>
@@ -29,8 +40,7 @@ export function RegisteredRuns({ scope }: { readonly scope: WorkbenchScope }) {
   const query = useEconomicsRead(read);
   function refresh() {
     setSelected(undefined);
-    setBaseline(undefined);
-    setTreatment(undefined);
+    onComparison({});
     setComparing(false);
     query.refresh();
   }
@@ -87,8 +97,8 @@ export function RegisteredRuns({ scope }: { readonly scope: WorkbenchScope }) {
           <SourceEvidence
             key={selected.source.sourceId}
             item={selected}
-            onBaseline={setBaseline}
-            onTreatment={setTreatment}
+            onBaseline={(report) => onComparison((old) => ({ ...old, baseline: report }))}
+            onTreatment={(report) => onComparison((old) => ({ ...old, treatment: report }))}
           />
         </>
       ) : (

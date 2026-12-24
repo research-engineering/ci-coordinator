@@ -56,7 +56,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "83593347e5e0d02106b37386434f55251f5eb7e4659b5b97853dce807e188819"
+          "sourceSha256": "ddfbd0c7cdc6d331b782e5670528db4e6758e41c9ab1e5a2ed7ce013eb1f4149"
         },
         {
           "requirementId": "REQ-CI-DEV-001",
@@ -217,7 +217,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "b96a5bef5a3d1f08c65c6affdf75e78da98ec8f83d5df4823cc618b1f75714ce"
+          "sourceSha256": "96dd5a5d123c1c3bd35a137f86ad94f4aacf16c11a75fb5373d6b5007f2dac42"
         },
         {
           "requirementId": "REQ-CI-CORE-002",
@@ -291,7 +291,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "e9bf3f77a85e2a91af57a7e84c3bd552ba36c7b7935ba64f06b0356ff0bd70e5"
+          "sourceSha256": "44bcf63ce419336d26a4928c3c6ce490df402157ee4ab7936a972de35af952fa"
         }
       ]
     },
@@ -302,10 +302,42 @@
       "blueprintLine": 325,
       "risk": "Invalid identity, role or scope reaches an effect-capable port",
       "applicability": "partial",
-      "rationale": "Native controls assert unauthorized and invalid-scope requests are typed and effect-free. Full route/credential-plane closure remains a separate assertion inventory.",
+      "rationale": "Native controls assert unauthorized and invalid-scope requests are typed and effect-free. One matrix over the mounted route table accounts for every operation and asserts which roles reach each control-plane operation. Operations with another credential, or none, are only named there, so no closure across all credential planes is claimed.",
       "ownerPath": "docs/specs/ci-coordinator-runtime/requirements.v1.json",
       "revisitWhen": "Reopen when any route, credential plane, request policy or port authority changes.",
       "bindings": [
+        {
+          "requirementId": "REQ-CI-CONTROL-001",
+          "witnessPath": "backend/tests/unit/api/http/test_control_plane_authority_matrix.py",
+          "assertion": "test_every_mounted_operation_declares_its_caller_authority",
+          "commandIds": [
+            "python.test"
+          ],
+          "executionModes": [
+            "pull-request",
+            "merge-group",
+            "manual"
+          ],
+          "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
+          "evidenceState": "configured-not-executed",
+          "sourceSha256": "a9712e0cbc65fe86c6007a9713a63b9e39a3172a208f89b2d3c9f94beb3648c8"
+        },
+        {
+          "requirementId": "REQ-CI-CONTROL-001",
+          "witnessPath": "backend/tests/unit/api/http/test_control_plane_authority_matrix.py",
+          "assertion": "test_only_the_declared_roles_reach_an_operation",
+          "commandIds": [
+            "python.test"
+          ],
+          "executionModes": [
+            "pull-request",
+            "merge-group",
+            "manual"
+          ],
+          "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
+          "evidenceState": "configured-not-executed",
+          "sourceSha256": "a9712e0cbc65fe86c6007a9713a63b9e39a3172a208f89b2d3c9f94beb3648c8"
+        },
         {
           "requirementId": "REQ-CI-RUNTIME-021",
           "witnessPath": "backend/tests/unit/api_contract/test_controls.py",
@@ -394,7 +426,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "e9bf3f77a85e2a91af57a7e84c3bd552ba36c7b7935ba64f06b0356ff0bd70e5"
+          "sourceSha256": "44bcf63ce419336d26a4928c3c6ce490df402157ee4ab7936a972de35af952fa"
         }
       ]
     },
@@ -550,7 +582,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "3fb6549d9bd538268587e6d2a68d061baecd65bcecb98119c44467ade6c308e4"
+          "sourceSha256": "f56696b4fe0b1abbb1be3f430b51ced516cd0738a1256e0acde0be42afcbca78"
         }
       ]
     },
@@ -579,7 +611,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "4a2c3225fa3b742a002102af603dda4d0dc2d206eaf5fe6ed796c03d0eab403b"
+          "sourceSha256": "73f6180d16296e0401a282fb8149e3beb9d676d12de90888512b27afb036e814"
         }
       ]
     },
@@ -671,7 +703,7 @@
         {
           "requirementId": "REQ-CI-UI-024",
           "witnessPath": "frontend/tests/browser/configuration.spec.ts",
-          "assertion": "configuration source, retained epochs and confirmed rollback at ${width}px",
+          "assertion": "configuration source, retained epochs and confirmed rollback",
           "commandIds": [
             "frontend.browser"
           ],
@@ -682,7 +714,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "e5b44154d5cde4a20e34e078e98e8ae81ed5de46ee12c8d1de30f45dc41c546b"
+          "sourceSha256": "93ddbfbace6000823eb3ec9870e898151286d32ea04f2ce15bac902751fe9396"
         },
         {
           "requirementId": "REQ-CI-UI-018",
@@ -698,7 +730,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "cc406a59d9fc97f4837021540cca7d50196ca4f2eb853a017344a02dd0dafe5d"
+          "sourceSha256": "95e89ab29f526472c9c966878ba39c6d91cb55f468efc10f2582af019e71909f"
         }
       ]
     },
@@ -751,7 +783,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "4a2c3225fa3b742a002102af603dda4d0dc2d206eaf5fe6ed796c03d0eab403b"
+          "sourceSha256": "73f6180d16296e0401a282fb8149e3beb9d676d12de90888512b27afb036e814"
         }
       ]
     },
@@ -908,7 +940,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "0264e874b96c6b0658e888e7d6112752b7f73920299b3f22c4a9a9f2ea448bac"
+          "sourceSha256": "6f5003e41a9cccb5ddefb3519d2a28c120ca2a237dc1436962eef4beeee5e4b6"
         }
       ]
     },
@@ -937,7 +969,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "0264e874b96c6b0658e888e7d6112752b7f73920299b3f22c4a9a9f2ea448bac"
+          "sourceSha256": "6f5003e41a9cccb5ddefb3519d2a28c120ca2a237dc1436962eef4beeee5e4b6"
         }
       ]
     },
@@ -1036,7 +1068,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "0264e874b96c6b0658e888e7d6112752b7f73920299b3f22c4a9a9f2ea448bac"
+          "sourceSha256": "6f5003e41a9cccb5ddefb3519d2a28c120ca2a237dc1436962eef4beeee5e4b6"
         }
       ]
     },
@@ -1065,7 +1097,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "0264e874b96c6b0658e888e7d6112752b7f73920299b3f22c4a9a9f2ea448bac"
+          "sourceSha256": "6f5003e41a9cccb5ddefb3519d2a28c120ca2a237dc1436962eef4beeee5e4b6"
         }
       ]
     },
@@ -1094,7 +1126,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "4a2c3225fa3b742a002102af603dda4d0dc2d206eaf5fe6ed796c03d0eab403b"
+          "sourceSha256": "73f6180d16296e0401a282fb8149e3beb9d676d12de90888512b27afb036e814"
         }
       ]
     },
@@ -1321,7 +1353,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "0264e874b96c6b0658e888e7d6112752b7f73920299b3f22c4a9a9f2ea448bac"
+          "sourceSha256": "6f5003e41a9cccb5ddefb3519d2a28c120ca2a237dc1436962eef4beeee5e4b6"
         }
       ]
     },
@@ -1546,13 +1578,13 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "0264e874b96c6b0658e888e7d6112752b7f73920299b3f22c4a9a9f2ea448bac"
+          "sourceSha256": "6f5003e41a9cccb5ddefb3519d2a28c120ca2a237dc1436962eef4beeee5e4b6"
         },
         {
           "requirementId": "REQ-CI-PROOFKIT-012",
           "witnessPath": "scripts/tests/test_ci_utility_checks.py",
           "assertion": "test_native_cgo_refusal_stops_every_analyzer",
-          "sourceSha256": "0264e874b96c6b0658e888e7d6112752b7f73920299b3f22c4a9a9f2ea448bac",
+          "sourceSha256": "6f5003e41a9cccb5ddefb3519d2a28c120ca2a237dc1436962eef4beeee5e4b6",
           "commandIds": [
             "python.test"
           ],
@@ -2072,7 +2104,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "4a2c3225fa3b742a002102af603dda4d0dc2d206eaf5fe6ed796c03d0eab403b"
+          "sourceSha256": "73f6180d16296e0401a282fb8149e3beb9d676d12de90888512b27afb036e814"
         }
       ]
     },
@@ -2207,7 +2239,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "68eae32fe33678c232e42b77e9d17039dd3b370b60ce8681e948cd4f93293548"
+          "sourceSha256": "7cf57aa2cbe6fb41ecbd3986c6936627c1d98c7120984b3c64a9b43451ed9bf2"
         },
         {
           "requirementId": "REQ-CI-RUNTIME-005",
@@ -2397,7 +2429,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "87937e9186504b9b4545e6a389f2ee740998d6b95408d6f73739620a189b485b"
+          "sourceSha256": "953860977cb2045a2eb3ebf3b345d28e9491f81f3a6035db4419c99b798a4ce6"
         }
       ]
     },
@@ -2455,7 +2487,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "317fcba65d23083376702666c871ab2e947c46945443eedae8cdd645b38cef3a"
+          "sourceSha256": "2bf0dae46a305a02552092f22480127920a90768e236e272f28af1d0a40c72bf"
         }
       ]
     },
@@ -2542,7 +2574,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "d158062a883ec1ce62e3e297169a9079a8ee6a38a4de258982b6585d45a4549c"
+          "sourceSha256": "bb2cefd09e80d93cfb7450f6abede73181b32348c05c3dc9a9b8566da81d3e72"
         }
       ]
     },
@@ -2811,7 +2843,7 @@
         {
           "requirementId": "REQ-CI-UI-024",
           "witnessPath": "frontend/tests/browser/configuration.spec.ts",
-          "assertion": "configuration source, retained epochs and confirmed rollback at ${width}px",
+          "assertion": "configuration source, retained epochs and confirmed rollback",
           "commandIds": [
             "frontend.browser"
           ],
@@ -2822,7 +2854,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "e5b44154d5cde4a20e34e078e98e8ae81ed5de46ee12c8d1de30f45dc41c546b"
+          "sourceSha256": "93ddbfbace6000823eb3ec9870e898151286d32ea04f2ce15bac902751fe9396"
         },
         {
           "requirementId": "REQ-CI-UI-015",
@@ -3020,9 +3052,9 @@
     "docker/ci/connected-administrator.compose.yaml": "049357a27e593380e96a566faced5e20178a0919abfdeefc9c66f6d091db80cf",
     "docker/ci/connected-browser.Dockerfile": "83902be1e51ef7371987220b50ec03d73ba081cce008cfebe7fac5af431ca6f1",
     "frontend/connected.playwright.config.ts": "c8a3e6a7f8671d2bef34a7d9fa9b3dd9a465f242819b493d9c212e0558566603",
-    "frontend/package.json": "5d6073d25d40200d8e10179c87fbb0bea591e56873eebf5cc7e9ca7e4442eb73",
+    "frontend/package.json": "c180d4eb03e837a134a252ac8f4238539c55b150b3e375e7c5c41343041cb2ad",
     "frontend/playwright.config.ts": "1361fc2d8ae684a4b18df188265cc1df4eac7adb7fa88dafcac9be028a4fc109",
-    "frontend/vitest.config.ts": "24ce82049d6dc72467fbad3ee8871e42d9ca1d5e76358712522c0a08e327d9d4",
+    "frontend/vitest.config.ts": "a3db1b5088250282df34334c5fc623ecf24b4ca9f9aa17577fe966badc1719fd",
     "scripts/browser_test_admission.py": "d1fbe2a6777f5716ecdd74eda3a4159f6ef99c3b8e0b2e2e4dbedba9685eaf18",
     "scripts/browser_test_execution.py": "8de3c7573901b7cdf37fc12223c899a320125ed662aa5f47e560c9be9d75826b",
     "scripts/ci_business_witness/__init__.py": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",

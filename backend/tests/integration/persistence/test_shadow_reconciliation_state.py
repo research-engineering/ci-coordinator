@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import pytest
 from sqlalchemy import func, select, text, update
@@ -33,8 +34,10 @@ from ci_coordinator.reconciliation import (
     ResultDuplicate,
     ResultRecorded,
     SubjectRegistered,
+    SubjectRegistrationConflict,
     SubjectRegistrationDuplicate,
     convergence_failure,
+    initial_convergence_state,
 )
 from ci_coordinator.shadow_mode import (
     CoverageRelation,
@@ -459,6 +462,38 @@ def test_registration_and_planning_audit_replay_as_one_transaction(
             assert len(events) == 1
             assert events[0].event_type == "dynamic-ci-plan.verified"
             assert events[0].created_at == "2026-07-17T12:00:00.000Z"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_repeated_registration_keeps_its_first_execution_origin(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        subject = _subject()
+        contract = _contract(with_planning_evidence=True)
+        outcomes: list[object] = []
+        try:
+            origins: tuple[Literal["legacy", "full_ci"], ...] = ("legacy", "full_ci", "legacy")
+            for origin in origins:
+                async with PostgresShadowReconciliationUnitOfWork(engine) as transaction:
+                    outcomes.append(
+                        await transaction.reconciliation.register_subject(
+                            subject,
+                            contract,
+                            initial_convergence_state(NOW, POLICY),
+                            execution_origin=origin,
+                        )
+                    )
+                    await transaction.commit()
+            assert [type(outcome) for outcome in outcomes] == [
+                SubjectRegistered,
+                SubjectRegistrationConflict,
+                SubjectRegistrationDuplicate,
+            ]
         finally:
             await engine.dispose()
 

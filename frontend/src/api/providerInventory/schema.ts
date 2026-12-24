@@ -24,6 +24,7 @@ export const providerInventoryErrorSchema: z.ZodType<ProviderInventoryError> = z
     error: z.enum([
       "unauthenticated",
       "forbidden",
+      "overloaded",
       "unavailable",
       "rate_limited",
       "not_found",

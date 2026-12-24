@@ -2,10 +2,10 @@
   "schemaVersion": "ci-python-http-admission-mutation-suite/v1",
   "suiteId": "ci-python-http-admission/v1",
   "timeoutMs": 5000,
-  "outerTimeoutMs": 280000,
-  "expectedKilled": 22,
-  "canonicalInventoryIds": ["HA01", "HA02", "HA03", "HA04", "HA05", "HA06", "HA07", "HA08", "HA09", "HA10", "HA11", "HA12", "HA13", "HA14", "HA15", "HA16", "HA17", "HA18", "HA19", "HA20", "HA21", "HA22"],
-  "expectedMutantIds": ["HA01", "HA02", "HA03", "HA04", "HA05", "HA06", "HA07", "HA08", "HA09", "HA10", "HA11", "HA12", "HA13", "HA14", "HA15", "HA16", "HA17", "HA18", "HA19", "HA20", "HA21", "HA22"],
+  "outerTimeoutMs": 330000,
+  "expectedKilled": 27,
+  "canonicalInventoryIds": ["HA01", "HA02", "HA03", "HA04", "HA05", "HA06", "HA07", "HA08", "HA09", "HA10", "HA11", "HA12", "HA13", "HA14", "HA15", "HA16", "HA17", "HA18", "HA19", "HA20", "HA21", "HA22", "HA23", "HA24", "HA25", "HA26", "HA27"],
+  "expectedMutantIds": ["HA01", "HA02", "HA03", "HA04", "HA05", "HA06", "HA07", "HA08", "HA09", "HA10", "HA11", "HA12", "HA13", "HA14", "HA15", "HA16", "HA17", "HA18", "HA19", "HA20", "HA21", "HA22", "HA23", "HA24", "HA25", "HA26", "HA27"],
   "expectedInvalidMutantIds": [],
   "ownerClassCoverage": {
     "declared-body-admission": ["HA01"],
@@ -18,7 +18,8 @@
     "operator-authentication": ["HA12", "HA13"],
     "ping-admission": ["HA14", "HA15", "HA16"],
     "administrator-membership": ["HA17", "HA18", "HA19"],
-    "received-body-admission": ["HA20", "HA21", "HA22"]
+    "received-body-admission": ["HA20", "HA21", "HA22"],
+    "application-composition": ["HA23", "HA24", "HA25", "HA26", "HA27"]
   },
   "mutants": [
     {
@@ -488,6 +489,116 @@
         "-q",
         "-k",
         "ready_message_stream_reaches"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "HA23",
+      "requirementIds": ["REQ-CI-RUNTIME-008"],
+      "file": "backend/src/ci_coordinator/api/http/app.py",
+      "operator": "drop-composed-login-request-limit",
+      "original": "() if routes.control_plane_identity is None else KEYCLOAK_PUBLIC_REQUEST_LIMITS",
+      "replacement": "()",
+      "witnessId": "http-composition.login-request-limit",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/api/http/test_app_edge_policies.py",
+        "-q",
+        "-k",
+        "public_request_limit_covers and start-canonical"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "HA24",
+      "requirementIds": ["REQ-CI-RUNTIME-035"],
+      "file": "backend/src/ci_coordinator/api/http/app.py",
+      "operator": "ignore-composed-retained-body-budget",
+      "original": "        maximum_retained_body_bytes=maximum_retained_body_bytes,\n",
+      "replacement": "",
+      "witnessId": "http-composition.retained-body-budget",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/api/http/test_app_admission_composition.py",
+        "-q",
+        "-k",
+        "applies_its_retained_body_budget"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "HA25",
+      "requirementIds": ["REQ-CI-RUNTIME-035"],
+      "file": "backend/src/ci_coordinator/api/http/app.py",
+      "operator": "drop-composed-readiness-bulkhead",
+      "original": "                concurrency_limit=READINESS_REQUEST_CONCURRENCY_LIMIT,\n                admission_key=\"readiness\",\n",
+      "replacement": "",
+      "witnessId": "http-composition.readiness-bulkhead",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/api/http/test_app_admission_composition.py",
+        "-q",
+        "-k",
+        "bounds_concurrent_readiness_probes"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "HA26",
+      "requirementIds": ["REQ-CI-RUNTIME-035"],
+      "file": "backend/src/ci_coordinator/api/http/app.py",
+      "operator": "drop-composed-config-mutation-bulkhead",
+      "original": "            concurrency_limit=CONFIG_MUTATION_REQUEST_CONCURRENCY_LIMIT,\n            admission_key=\"config_mutation\",\n",
+      "replacement": "",
+      "witnessId": "http-composition.config-mutation-bulkhead",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/api/http/test_app_admission_composition.py",
+        "-q",
+        "-k",
+        "bounds_concurrent_config_mutations"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "HA27",
+      "requirementIds": ["REQ-CI-RUNTIME-035"],
+      "file": "backend/src/ci_coordinator/api/http/app.py",
+      "operator": "read-composed-body-outside-deadline",
+      "original": "    app.add_middleware(\n        RequestBodyLimitMiddleware,\n        policies=_body_limit_policies(routes),\n        maximum_retained_body_bytes=maximum_retained_body_bytes,\n    )\n    if request_timeout_seconds is not None:\n        app.add_middleware(\n            RequestAdmissionMiddleware,\n            timeout_seconds=request_timeout_seconds,\n            policies=_request_admission_policies(routes),\n            liveness_paths=frozenset({HEALTH_PATH, VERSIONED_HEALTH_PATH}),\n            default_timeout_response={\"ok\": False, \"error\": \"unavailable\"},\n        )\n",
+      "replacement": "    if request_timeout_seconds is not None:\n        app.add_middleware(\n            RequestAdmissionMiddleware,\n            timeout_seconds=request_timeout_seconds,\n            policies=_request_admission_policies(routes),\n            liveness_paths=frozenset({HEALTH_PATH, VERSIONED_HEALTH_PATH}),\n            default_timeout_response={\"ok\": False, \"error\": \"unavailable\"},\n        )\n    app.add_middleware(\n        RequestBodyLimitMiddleware,\n        policies=_body_limit_policies(routes),\n        maximum_retained_body_bytes=maximum_retained_body_bytes,\n    )\n",
+      "witnessId": "http-composition.body-reception-deadline",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/api/http/test_app_admission_composition.py",
+        "-q",
+        "-k",
+        "deadline_covers_body_reception"
       ],
       "environment": {
         "PYTHONDONTWRITEBYTECODE": "1",

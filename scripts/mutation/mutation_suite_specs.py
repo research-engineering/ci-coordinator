@@ -364,7 +364,7 @@ def validate_inventory(policy: InventoryPolicy, value: JsonObject) -> InventoryE
         return _validate_numbered_inventory(
             value,
             prefix="FR",
-            count=12,
+            count=25,
             schema_version="ci-frontend-safety-kernel-mutation-suite/v1",
             suite_id="ci-frontend-safety-kernels/v1",
             error_message="frontend safety mutation inventory is not canonical and complete",
@@ -447,7 +447,7 @@ def _validate_numbered_inventory(
 
 
 def _validate_http_admission_inventory(value: JsonObject) -> InventoryEvidence:
-    canonical_ids = [f"HA{index:02d}" for index in range(1, 23)]
+    canonical_ids = [f"HA{index:02d}" for index in range(1, 28)]
     parts = _inventory_parts(value)
     classified_ids = _classified_ids(value)
     if parts is None or classified_ids is None:

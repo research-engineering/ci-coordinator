@@ -32,7 +32,11 @@ from ci_coordinator.integrations.github.contracts import (
     GitHubOutcome,
 )
 from ci_coordinator.kernel import NoQueueAdmission, StrictJsonError, load_strict_json
-from ci_coordinator.proposal_review import GitHubReviewerRejected, GitHubReviewerUnavailable
+from ci_coordinator.proposal_review import (
+    GitHubReviewerForbidden,
+    GitHubReviewerRejected,
+    GitHubReviewerUnavailable,
+)
 
 _AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 _OAUTH_BASE_URL = "https://github.com"
@@ -236,11 +240,14 @@ async def _resolve_permission(
 ) -> ReviewerPermission:
     expected_path = repository_id_path(scope.repository_id)
     outcome = await client.get_repository(scope.repository_id)
-    success = admit_reviewer_success(
-        outcome,
-        operation="reviewer_attestation.get_repository",
-        path=expected_path,
-    )
+    try:
+        success = admit_reviewer_success(
+            outcome,
+            operation="reviewer_attestation.get_repository",
+            path=expected_path,
+        )
+    except GitHubReviewerRejected as error:
+        raise GitHubReviewerForbidden("GitHub reviewer cannot read the repository") from error
     value = json_object_or_none(success.response.body)
     repository_id = None if value is None else positive_safe_integer(value.get("id"))
     permissions = None if value is None else object_or_none(value.get("permissions"))
@@ -254,7 +261,7 @@ async def _resolve_permission(
         return "admin"
     if maintain:
         return "maintain"
-    raise GitHubReviewerRejected("GitHub reviewer lacks repository manager permission")
+    raise GitHubReviewerForbidden("GitHub reviewer lacks repository manager permission")
 
 
 def _decode_token(body: bytes) -> str:

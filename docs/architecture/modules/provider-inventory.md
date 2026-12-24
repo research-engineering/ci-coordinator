@@ -122,6 +122,8 @@ list_repositories(actor, installation, page, perPage)
 
 Restricted mode is immutable process wiring. Its empty set produces an empty
 complete page without provider I/O. Independent reads preserve partial failures.
+One page reads at most eight installations concurrently, so the operator reads
+the HTTP boundary admits cannot consume the shared GitHub exchange budget.
 App mode uses one bounded App-authenticated `GET /app/installations` page, so a
 new installation requires no installation-ID configuration. Both modes carry
 `page`, `perPage`, `hasNextPage` and `consistency = best_effort`. `complete`
@@ -167,6 +169,7 @@ scan closes every page without drift.
 | 401/403/404 from GitHub                                                | typed unavailable or removed; never empty success |
 | 429 or documented rate-limit 403                                       | rate-limited with safe retry metadata             |
 | timeout, TLS, DNS, redirect, or oversized body                         | unavailable                                       |
+| concurrent GitHub-backed reads at their limit                          | HTTP 503 `overloaded` before authentication       |
 | malformed JSON, identity mismatch, duplicate id, or invalid pagination | malformed provider response                       |
 | repository owner differs from installation account                     | provider binding mismatch                         |
 | one installation lookup fails in a catalog                             | partial catalog with typed failure row            |

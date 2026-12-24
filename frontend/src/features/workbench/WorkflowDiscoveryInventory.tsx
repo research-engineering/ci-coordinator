@@ -1,6 +1,7 @@
 import { GitFork, ListTree, Workflow } from "lucide-react";
 import type { WorkflowDiscoveryReport } from "../../api/workflowDiscovery/schema";
 import type { DataColumn } from "../../components/DataTable";
+import { IdentityDisclosure } from "../../components/IdentityDisclosure";
 import { StatusBadge } from "../../components/StatusBadge";
 import { formatCount, formatInteger } from "../../domain/format";
 import { DiscoveryTable } from "./DiscoveryTable";
@@ -22,7 +23,11 @@ interface WorkflowDiscoveryInventoryProps {
 
 const SOURCE_COLUMNS: readonly DataColumn<SourceItem>[] = [
   { header: "Path", render: (source) => <code>{source.path}</code> },
-  { header: "Blob", render: (source) => <code>{source.blobSha.slice(0, 12)}</code> },
+  {
+    header: "Blob",
+    presentation: "identity",
+    render: (source) => <IdentityDisclosure value={source.blobSha} />,
+  },
   { header: "Bytes", render: (source) => formatInteger(source.size) },
 ];
 

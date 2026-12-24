@@ -34,6 +34,19 @@ def _operation(
     }
 
 
+def _app_scoped_operation(
+    operation_id: str,
+    callers: tuple[dict[str, object], ...],
+) -> dict[str, object]:
+    """Read only current App membership of the command scope, and only in App scope mode."""
+    return _operation(
+        operation_id,
+        callers,
+        provider_effect_mode="app-scope-membership",
+        provider_profile="current-read",
+    )
+
+
 _EXPECTED_OPERATIONS = (
     _operation(
         "activate-configuration",
@@ -41,14 +54,14 @@ _EXPECTED_OPERATIONS = (
         provider_effect_mode="required",
         provider_profile="current-read",
     ),
-    _operation("audit-read", _administrator_callers("audit")),
-    _operation(
+    _app_scoped_operation("audit-read", _administrator_callers("audit")),
+    _app_scoped_operation(
         "disable-omission",
         (_caller("emergency-safety"), *_administrator_callers("override")),
     ),
-    _operation("enable-omission", _administrator_callers("activate", "override")),
-    _operation("export-configuration-source", _administrator_callers("configure")),
-    _operation(
+    _app_scoped_operation("enable-omission", _administrator_callers("activate", "override")),
+    _app_scoped_operation("export-configuration-source", _administrator_callers("configure")),
+    _app_scoped_operation(
         "force-full-ci",
         (_caller("emergency-safety"), *_administrator_callers("override")),
     ),
@@ -58,15 +71,15 @@ _EXPECTED_OPERATIONS = (
         provider_effect_mode="required",
         provider_profile="current-read",
     ),
-    _operation("read-configuration-status", _administrator_callers("configure")),
-    _operation("register-configuration", _administrator_callers("configure")),
+    _app_scoped_operation("read-configuration-status", _administrator_callers("configure")),
+    _app_scoped_operation("register-configuration", _administrator_callers("configure")),
     _operation(
         "repository-attestation",
         (_caller("repository-attestation"),),
         provider_effect_mode="required",
         provider_profile="current-read",
     ),
-    _operation("rollback-configuration", _administrator_callers("activate")),
+    _app_scoped_operation("rollback-configuration", _administrator_callers("activate")),
     _operation(
         "validate-configuration",
         _administrator_callers("configure"),
@@ -105,7 +118,7 @@ def validate_operation_profile(
         profile = effect.get("permissionProfile")
         if mode == "forbidden":
             valid_effect = profile is None
-        elif mode == "required":
+        elif mode in {"app-scope-membership", "required"}:
             valid_effect = isinstance(profile, str)
         else:
             valid_effect = False

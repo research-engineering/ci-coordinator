@@ -17,11 +17,13 @@ from ci_coordinator.config_epochs.contracts import (
     ConfigEpochRegistrationDuplicate,
     ConfigEpochRegistrationResult,
     ConfigEpochReplayCommand,
+    InadmissibleActiveConfigEpoch,
     PreparedConfigEpochActivation,
     prepare_config_epoch_activation,
     validate_rollback_reason,
 )
 from ci_coordinator.config_epochs.ports import (
+    ConfigEpochInadmissible,
     ConfigEpochRepository,
     ConfigEpochStoreUnavailable,
 )
@@ -67,6 +69,7 @@ __all__ = [
     "ConfigEpochActivationResult",
     "ConfigEpochActivationRevisionConflict",
     "ConfigEpochActivationTargetUnavailable",
+    "ConfigEpochInadmissible",
     "ConfigEpochOperationResolution",
     "ConfigEpochPage",
     "ConfigEpochRegistrationCommand",
@@ -86,6 +89,7 @@ __all__ = [
     "ConfigEpochSummary",
     "CoverageRelation",
     "EpochCoverageComparator",
+    "InadmissibleActiveConfigEpoch",
     "PreparedConfigEpochActivation",
     "PreparedConfigEpochRegistration",
     "RollbackAllowed",

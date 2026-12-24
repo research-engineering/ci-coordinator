@@ -14,6 +14,7 @@ from ci_coordinator.api.http.activity_contracts import (
     ActivityPageResponse,
     ActivityParameters,
 )
+from ci_coordinator.api.http.contracts import InvalidRequestBody
 from ci_coordinator.api.http.control_plane_authentication import authenticate_and_admit_roles
 from ci_coordinator.api.http.dependencies import (
     ActivityRouteDependencies as ActivityRouteDependencies,
@@ -55,7 +56,7 @@ ACTIVITY_REQUEST_LIMITS = tuple(
     RequestAdmissionPolicy(
         path=path,
         methods=frozenset({"GET"}),
-        overload_response={"ok": False, "error": "unavailable"},
+        overload_response={"ok": False, "error": "overloaded"},
         timeout_response={"ok": False, "error": "unavailable"},
         concurrency_limit=4,
         admission_key="administrator_activity",
@@ -89,6 +90,7 @@ def build_activity_router(dependencies: ActivityRouteDependencies) -> APIRouter:
         responses={
             **{code: {"model": ActivityErrorResponse} for code in (400, 403, 503)},
             401: {"model": ActivityErrorResponse, "headers": WWW_AUTHENTICATE_OPENAPI},
+            422: {"model": InvalidRequestBody},
         },
     )
 

@@ -8,7 +8,6 @@ import pytest
 from ci_economics.factories import ATTEMPT, NOW, recorded_source
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadNotFound,
     CiEconomicsReadService,
@@ -26,13 +25,14 @@ from ci_coordinator.ci_economics.ports import (
     MeasurementReportQuery,
 )
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 
 
 @pytest.mark.parametrize("reports", (False, True))
 @pytest.mark.parametrize("allowed", (False, True))
 async def test_catalog_authorization_precedes_query(reports: bool, allowed: bool) -> None:
     source = recorded_source()
-    authorizer = AsyncMock(spec=CiEconomicsAuthorizer)
+    authorizer = AsyncMock(spec=ScopeAuthorizer)
     authorizer.allows_scope.return_value = allowed
     query = AsyncMock(spec=MeasurementReportQuery if reports else CiEconomicsQuery)
     page = (
@@ -74,7 +74,7 @@ async def test_catalog_authorization_precedes_query(reports: bool, allowed: bool
 
 @pytest.mark.parametrize("operand", ("scope", "limit", "cursor", "unavailable", "type"))
 async def test_source_catalog_rejects_mismatched_results(operand: str) -> None:
-    authorizer = AsyncMock(spec=CiEconomicsAuthorizer)
+    authorizer = AsyncMock(spec=ScopeAuthorizer)
     authorizer.allows_scope.return_value = True
     query = AsyncMock(spec=CiEconomicsQuery)
     row = recorded_source()
@@ -92,20 +92,24 @@ async def test_source_catalog_rejects_mismatched_results(operand: str) -> None:
     query.list_provider_sources.return_value = None if operand == "type" else page
     if operand == "unavailable":
         query.list_provider_sources.side_effect = CiEconomicsStoreUnavailable("offline")
-    result = await CiEconomicsReadService(authorizer=authorizer, query=query).list_provider_sources(
+    read = CiEconomicsReadService(authorizer=authorizer, query=query).list_provider_sources(
         actor="actor",
         scope=ATTEMPT.scope,
         after_cursor=cursor,
         limit=1,
     )
-    assert isinstance(result, CiEconomicsReadUnavailable)
+    if operand == "unavailable":
+        assert isinstance(await read, CiEconomicsReadUnavailable)
+        return
+    with pytest.raises(RuntimeError, match="foreign source page"):
+        await read
 
 
 @pytest.mark.parametrize(
     "operand", ("scope", "source", "limit", "cursor", "unavailable", "missing", "type")
 )
 async def test_report_catalog_rejects_mismatched_results(operand: str) -> None:
-    authorizer = AsyncMock(spec=CiEconomicsAuthorizer)
+    authorizer = AsyncMock(spec=ScopeAuthorizer)
     authorizer.allows_scope.return_value = True
     query = AsyncMock(spec=MeasurementReportQuery)
     source = recorded_source().source
@@ -127,13 +131,18 @@ async def test_report_catalog_rejects_mismatched_results(operand: str) -> None:
     )
     if operand == "unavailable":
         query.list_measurement_reports.side_effect = CiEconomicsStoreUnavailable("offline")
-    result = await MeasurementReportReadService(authorizer=authorizer, query=query).list_reports(
+    read = MeasurementReportReadService(authorizer=authorizer, query=query).list_reports(
         actor="actor",
         scope=ATTEMPT.scope,
         source_id=source.source_id,
         after_cursor=cursor,
         limit=1,
     )
-    assert isinstance(
-        result, CiEconomicsReadNotFound if operand == "missing" else CiEconomicsReadUnavailable
-    )
+    if operand in {"missing", "unavailable"}:
+        assert isinstance(
+            await read,
+            CiEconomicsReadNotFound if operand == "missing" else CiEconomicsReadUnavailable,
+        )
+        return
+    with pytest.raises(RuntimeError, match="undeclared or foreign page"):
+        await read

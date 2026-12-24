@@ -38,6 +38,7 @@ class GovernanceObservationResponse(ResponseModel):
 type GovernanceObservationErrorCode = Literal[
     "unauthenticated",
     "forbidden",
+    "overloaded",
     "unavailable",
     "rate_limited",
     "not_found",

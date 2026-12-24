@@ -48,6 +48,7 @@ from ci_coordinator.integrations.github.provider_inventory import GitHubProvider
 from ci_coordinator.integrations.github.repository_membership import GitHubRepositoryAccess
 from ci_coordinator.integrations.keycloak import KeycloakIntegration
 from ci_coordinator.kernel import SystemClock
+from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 from ci_coordinator.persistence import DatabaseReadiness, DatabaseReadinessProbe
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.schema import (
@@ -358,9 +359,12 @@ def test_complete_runtime_issues_durable_fallback_and_enforces_config_scope(
     )
     assert bool(settings.control_plane_scope_allowlist) is not inventory_only
     membership_calls: list[RepositoryScope] = []
+    membership_available = True
 
     async def membership(_self: object, scope: RepositoryScope) -> bool:
         membership_calls.append(scope)
+        if not membership_available:
+            raise RepositoryAccessUnavailable
         return True
 
     monkeypatch.setattr(GitHubRepositoryAccess, "allows_repository", membership)
@@ -408,14 +412,35 @@ def test_complete_runtime_issues_durable_fallback_and_enforces_config_scope(
             json=request_body,
             headers={"authorization": f"Bearer {token}"},
         )
-        registration = client.post(
-            "/api/v1/config/epochs",
+        registration_request = {
+            "schemaVersion": "ci-config-epoch-registration/v1",
+            "sourceFormat": "json",
+            "source": _policy_source(),
+            "operationId": "runtime-composition-registration",
+        }
+        membership_available = False
+        validation = client.post(
+            "/api/v1/config/validations",
             json={
-                "schemaVersion": "ci-config-epoch-registration/v1",
+                "schemaVersion": "ci-config-epoch-validation/v1",
                 "sourceFormat": "json",
                 "source": _policy_source(),
-                "operationId": "runtime-composition-registration",
             },
+            headers={"authorization": f"Bearer {_MACHINE_TOKEN}"},
+        )
+        assert membership_calls == []
+        if app_scope:
+            unavailable_registration = client.post(
+                "/api/v1/config/epochs",
+                json=registration_request,
+                headers={"authorization": f"Bearer {_MACHINE_TOKEN}"},
+            )
+            assert unavailable_registration.status_code == 503
+            assert membership_calls == [RepositoryScope(1001, 2002)]
+        membership_available = True
+        registration = client.post(
+            "/api/v1/config/epochs",
+            json=registration_request,
             headers={"authorization": f"Bearer {_MACHINE_TOKEN}"},
         )
         assert "/api/v1/production/stages" not in runtime.app.openapi()["paths"]
@@ -435,8 +460,10 @@ def test_complete_runtime_issues_durable_fallback_and_enforces_config_scope(
     assert payload["authenticatedRun"]["jobWorkflowRef"] == _JOB_WORKFLOW_REF
     assert bool(membership_calls) is app_scope
     if inventory_only and not app_scope:
+        assert validation.status_code == 403
         assert registration.status_code == 403
         return
+    assert validation.status_code == 200
     assert registration.status_code == 201
     registration_body = registration.json()
     assert type(registration_body["epochId"]) is str

@@ -16,16 +16,19 @@ formatter and general linter. No runtime dependency or product policy changes.
 Use ESLint 10.11.0 with typescript-eslint 8.70.0 for one rule:
 `@typescript-eslint/no-floating-promises`. Its project service reuses the
 existing TypeScript 6 compatibility distribution and repository tsconfig
-references. This API is now admitted for static Promise analysis as well as
-OpenAPI generation; it does not replace native compilation. The upstream peer
-contract admits the installed compatibility version, not TypeScript 7's native
-package. Unsupported API versions must fail rather than suppress the warning.
+references. This API is admitted for static Promise analysis next to the other
+uses that the toolchain decision names; it does not replace native compilation.
+The upstream peer contract admits the installed compatibility version, not
+TypeScript 7's native package. Unsupported API versions must fail rather than
+suppress the warning.
 
 Apply the rule to authored TypeScript in `src`, `tests` and `dev`, excluding
 the generated API projection. Inspect Promise-like values as well as Promise.
 An explicit `void` remains an intentional-detachment signal, not proof of
 supervision: review still owns rejection handling, cancellation and lifetime.
 Do not use `void act(...)` to hide an update that the test must await.
+Exceptions belong in the ESLint configuration: `noInlineConfig` makes a source
+comment that waives a rule ineffective and reports the comment itself.
 
 The same config serves ESLint-capable editors and `pnpm frontend:lint` before
 publication. The existing mandatory `frontend:check` CI command invokes it;
@@ -61,10 +64,11 @@ qualification remains separate. Lint startup cost is additional, not claimed
 free. Reassess if measured cost exceeds its feedback benefit or an existing
 admitted tool detects the complete corpus more cheaply.
 
-Retire the compatibility distribution only when both OpenAPI generation and
-the Promise analyzer support its replacement with unchanged required results.
-This extends the older OpenAPI-only retirement condition; no second compiler
-or hand-maintained general type system is introduced.
+Retire the compatibility distribution only when OpenAPI generation, the Promise
+analyzer and the import scan of the production-boundary browser test support its
+replacement with unchanged required results. This is the
+[toolchain retirement condition](typescript-toolchain.md#retirement-condition);
+no second compiler or hand-maintained general type system is introduced.
 
 References: [typed linting](https://typescript-eslint.io/getting-started/typed-linting/),
 [supported dependencies](https://typescript-eslint.io/users/dependency-versions/),

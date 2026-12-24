@@ -58,6 +58,30 @@ def test_hysteresis_holds_middle_band_and_emits_one_recovery() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "baseline,absolute,slowed,after,expected",
+    (
+        pytest.param(10000, 1000, 15000, 10999, "recovered", id="below-half-relative"),
+        pytest.param(10000, 1000, 15000, 11000, "observed_slowdown", id="half-relative"),
+        pytest.param(10000, 4000, 15000, 11999, "recovered", id="below-half-absolute"),
+        pytest.param(10000, 4000, 15000, 12000, "observed_slowdown", id="half-absolute"),
+        pytest.param(600000, 1000, 780000, 601000, "recovered", id="repaired-long-job"),
+        pytest.param(600000, 1000, 780000, 660000, "observed_slowdown", id="slow-long-job"),
+    ),
+)
+def test_recovery_boundary_is_half_of_the_effective_entry_threshold(
+    baseline: int, absolute: int, slowed: int, after: int, expected: str
+) -> None:
+    result = summarize_archive(
+        analytics_snapshot(
+            (baseline,) * 7 + (slowed,) * 3 + (after,) * 3,
+            query=analytics_query(13, degradation_absolute_ms=absolute),
+        )
+    ).degradation
+    assert result.status == expected
+    assert len(result.events) == (2 if expected == "recovered" else 1)
+
+
 def test_unqualified_cohort_is_not_silently_presented_as_compatible() -> None:
     report = summarize_archive(
         analytics_snapshot(

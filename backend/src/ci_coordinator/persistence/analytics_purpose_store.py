@@ -23,7 +23,7 @@ from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.kernel import canonical_json
 from ci_coordinator.persistence._schema_analytics_purpose import analytics_purpose_settings as table
 from ci_coordinator.persistence.audit_repository import _PostgresAuditEventRepository
-from ci_coordinator.persistence.canonical_row import require_bytes
+from ci_coordinator.persistence.canonical_row import decoding_stored_row, require_bytes
 from ci_coordinator.persistence.ci_history_state_store import (
     history_database_time,
     history_scope_predicate,
@@ -45,6 +45,7 @@ async def load_purpose_settings(
     return decode_purpose_settings(row, query)
 
 
+@decoding_stored_row()
 def decode_purpose_settings(
     row: Mapping[str, object] | RowMapping | None, query: PurposeSettingsQuery
 ) -> PurposeSettingsSnapshot:
@@ -172,10 +173,15 @@ class TransactionalPurposeSettingsStore:
                 if dataset.generation != query.generation:
                     return AnalyticsUnavailable(reason="generation_changed")
                 snapshot = await load_purpose_settings(connection, query)
-                if await load_history_dataset(connection, query.scope) != dataset:
+                current = await load_history_dataset(connection, query.scope)
+                # Imports advance the data revision and usage without touching these settings.
+                if current is None or (current.state, current.generation) != (
+                    dataset.state,
+                    dataset.generation,
+                ):
                     return AnalyticsUnavailable(reason="snapshot_changed")
                 return snapshot
-        except (SQLAlchemyError, PersistenceError, ValueError, TypeError) as error:
+        except (SQLAlchemyError, PersistenceError, ValueError) as error:
             raise CiEconomicsStoreUnavailable("purpose settings unavailable") from error
 
     async def configure_settings(self, command: ConfigurePurposeSettings) -> PurposeSettingsResult:
@@ -188,7 +194,7 @@ class TransactionalPurposeSettingsStore:
                 if isinstance(result, PurposeSettingsSaved) and not result.replayed:
                     await transaction.commit()
                 return result
-        except (SQLAlchemyError, PersistenceError, ValueError, TypeError) as error:
+        except (SQLAlchemyError, PersistenceError, ValueError) as error:
             raise CiEconomicsStoreUnavailable("purpose configuration unavailable") from error
 
 

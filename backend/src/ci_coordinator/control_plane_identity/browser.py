@@ -271,6 +271,7 @@ class BrowserIdentityService:
             await self._sessions.replace(
                 previous_handle_digest=self._crypto.handle_digest(previous_session_handle),
                 record=record,
+                evidence_issued_at=evidence.issued_at,
             )
         except asyncio.CancelledError:
             raise

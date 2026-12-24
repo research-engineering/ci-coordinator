@@ -3,7 +3,38 @@ import type {
   GovernanceBaselineRead,
   GovernanceBaselineRecord,
 } from "../src/api/governanceBaseline/schema";
+import {
+  type GovernanceStateIdentity,
+  governanceStateCanonicalText,
+} from "../src/api/governanceObservation/identity";
+import type { GovernanceObservation } from "../src/api/governanceObservation/schema";
 import { governanceObservationFixture } from "./fixture";
+
+export async function governanceStateDigest(state: GovernanceStateIdentity): Promise<string> {
+  const bytes = new TextEncoder().encode(governanceStateCanonicalText(state));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function scopedGovernanceObservation(
+  scope: GovernanceObservation["repository"]["scope"],
+): Promise<GovernanceObservation> {
+  const original = governanceObservationFixture();
+  const observation = { ...original, repository: { ...original.repository, scope } };
+  return { ...observation, stateDigest: await governanceStateDigest(observation) };
+}
+
+export async function scopedGovernanceBaselineRecord(
+  scope: GovernanceObservation["repository"]["scope"],
+): Promise<GovernanceBaselineRecord> {
+  const { apiVersion, repository, rules, stateDigest } = await scopedGovernanceObservation(scope);
+  const original = governanceBaselineRecordFixture();
+  return {
+    ...original,
+    pointer: { ...original.pointer, stateDigest },
+    state: { apiVersion, repository, rules, stateDigest },
+  };
+}
 
 export function governanceBaselineRecordFixture(
   overrides: Partial<GovernanceBaselineRecord> = {},

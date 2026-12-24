@@ -4,7 +4,7 @@ import math
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from typing import Final, Literal, Self, cast
+from typing import Final, Literal, Protocol, Self, cast
 
 from ci_coordinator.config_control.limits import (
     MAX_CONFIG_CONTRACT_ID_UTF8_BYTES,
@@ -96,6 +96,12 @@ class RepositoryScope:
         ):
             if type(value) is not int or not 1 <= value <= MAX_SAFE_JSON_INTEGER:
                 raise ValueError(f"{field_name} must be a positive JSON safe integer")
+
+
+class ScopeAuthorizer(Protocol):
+    """Decide whether an actor may use one repository scope."""
+
+    async def allows_scope(self, *, actor: str, scope: RepositoryScope) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)

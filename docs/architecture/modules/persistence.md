@@ -245,7 +245,12 @@ cannot preserve authority across a fence wait that crosses expiry. An addressed
 expired or malformed row is deleted best-effort and never authenticates. Local
 logout is idempotent. `control_plane_logout_replays` retains bounded
 back-channel logout replay identities only until no admitted clock
-interpretation can accept the token.
+interpretation can accept the token. The same relation keeps one 15-minute
+revocation marker per logout target: its `issuer` is `revoked-session:` plus a
+digest of the exact target, which no admitted HTTPS issuer can equal, and its
+`jti` is the logout `iat` in microseconds. Session creation and logout hold the
+same transaction lock, and creation refuses provider evidence that is not later
+than a marker for its target.
 
 `repository_attestation_transactions` retains one pending, five-minute,
 proposal-bound reviewer transaction. It binds the digest of an encrypted

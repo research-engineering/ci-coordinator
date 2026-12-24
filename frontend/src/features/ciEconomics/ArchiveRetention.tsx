@@ -1,6 +1,7 @@
 import { Eye, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ArchiveRead } from "../../api/ciEconomics/archiveReadSchema";
+import type { ArchiveRecord } from "../../api/ciEconomics/archiveRecordSchema";
 import {
   applyArchiveRetention,
   previewArchiveRetention,
@@ -12,8 +13,9 @@ import {
   type RetentionSelection,
   retentionSelectionSchema,
 } from "../../api/ciEconomics/archiveRetentionSchema";
+import { observationInstant } from "../../api/ciEconomics/observationSchema";
 import type { ControlPlaneSession } from "../../api/controlPlaneIdentity/schema";
-import { formatDateTime } from "../../domain/format";
+import { formatCount, formatDateTime } from "../../domain/format";
 
 type State =
   | { readonly kind: "idle" }
@@ -31,28 +33,34 @@ export function ArchiveRetention({
   session,
   onChanged,
   onClose,
-  stale = false,
+  stale,
 }: {
   readonly page: ArchiveRead;
   readonly defaultRevision: number;
   readonly session: ControlPlaneSession | undefined;
   readonly onChanged: (result: RetentionResult) => void;
   readonly onClose: () => void;
-  readonly stale?: boolean;
+  /** Why an unsubmitted review may not continue; a submitted command is unaffected. */
+  readonly stale?: "evidence" | "attempt" | undefined;
 }) {
   const record = page.records[0];
   const [state, setState] = useState<State>({ kind: "idle" });
   const controller = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => controller.current?.abort(), []);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    heading.current?.focus();
+    return () => controller.current?.abort();
+  }, []);
   if (record === undefined) return null;
   const detail = record.detail;
+  const deleted = deletedEarly(detail, page.observedAt);
+  const { workflowRunId, runAttempt } = record.header.attempt;
   const authorized = session?.roles.includes("configure") === true;
   async function preview(action: RetentionSelection["action"]) {
-    if (!authorized || controller.current || record === undefined || stale) return;
+    if (!authorized || controller.current || stale) return;
     const active = new AbortController();
     controller.current = active;
     setState({ kind: "previewing" });
-    const { workflowRunId, runAttempt } = record.header.attempt;
     try {
       const selection = retentionSelectionSchema.parse({
         installationId: page.query.installationId,
@@ -137,7 +145,9 @@ export function ArchiveRetention({
   return (
     <section className="archive-retention" aria-label="Optional detail retention">
       <div className="economics-subheading">
-        <h3>Optional detail retention</h3>
+        <h3 ref={heading} tabIndex={-1}>
+          Optional detail retention: run #{workflowRunId}, attempt {runAttempt}
+        </h3>
         <button
           type="button"
           className="button button--secondary"
@@ -151,7 +161,7 @@ export function ArchiveRetention({
       </div>
       <dl>
         <dt>Detail content</dt>
-        <dd>{detail.content.replaceAll("_", " ")}</dd>
+        <dd>{deleted ? "deleted by a retention change" : detail.state.replaceAll("_", " ")}</dd>
         <dt>First detail import</dt>
         <dd>
           {detail.firstImportedAt === null ? (
@@ -160,7 +170,7 @@ export function ArchiveRetention({
             <time dateTime={detail.firstImportedAt}>{formatDateTime(detail.firstImportedAt)}</time>
           )}
         </dd>
-        <dt>Expiry</dt>
+        <dt>{deleted ? "Planned expiry" : "Expiry"}</dt>
         <dd>
           {detail.expiresAt === null ? (
             "No finite expiry"
@@ -173,15 +183,20 @@ export function ArchiveRetention({
         Permanent run and job statistics are unaffected. Deleted details cannot be restored by
         changing retention.
       </p>
+      {!authorized ? <p role="status">Configuration access required.</p> : null}
       {stale && (state.kind === "idle" || state.kind === "review") ? (
-        <p role="status">Archive evidence changed. Close this review and open a fresh preview.</p>
+        <p role="status">
+          {stale === "evidence"
+            ? "Archive evidence changed. Close this review and open a fresh preview."
+            : `This panel changes only run #${workflowRunId}, attempt ${runAttempt}. Open that run to continue, or close this panel.`}
+        </p>
       ) : null}
       {state.kind === "idle" ? (
         <div className="economics-actions">
           <button
             type="button"
             className="button button--secondary"
-            disabled={!authorized || stale}
+            disabled={!authorized || stale !== undefined}
             onClick={() => void preview("apply_policy")}
           >
             <Eye className="button-icon" aria-hidden="true" />
@@ -190,7 +205,7 @@ export function ArchiveRetention({
           <button
             type="button"
             className="button button--secondary"
-            disabled={!authorized || stale}
+            disabled={!authorized || stale !== undefined}
             onClick={() => void preview("erase_details")}
           >
             <Trash2 className="button-icon" aria-hidden="true" />
@@ -206,20 +221,26 @@ export function ArchiveRetention({
       {"preview" in state ? (
         <section aria-label="Retention change review">
           <p>
-            {state.preview.preview.deletedDetails} detail payloads will be deleted;{" "}
-            {state.preview.preview.releasedBytes} bytes released. Statistics are preserved.
+            {formatCount(state.preview.preview.deletedDetails, "detail payload")} will be deleted;{" "}
+            {formatCount(state.preview.preview.releasedBytes, "byte")} released. Statistics are
+            preserved.
           </p>
           <ul>
             {state.preview.preview.effects.map((effect) => (
               <li key={`${effect.key.workflowRunId}:${effect.key.runAttempt}`}>
-                Run #{effect.key.workflowRunId} / {effect.key.runAttempt}: {effect.before.state} to{" "}
-                {effect.after.state}; expiry{" "}
-                {effect.after.expiresAt === null ? (
-                  "none"
+                Run #{effect.key.workflowRunId} / {effect.key.runAttempt}:{" "}
+                {reviewedStates(effect, state.command.selection.action, deleted)};{" "}
+                {effect.deletePayload ? (
+                  "step details will be deleted now"
+                ) : effect.after.expiresAt === null ? (
+                  "expiry none"
                 ) : (
-                  <time dateTime={effect.after.expiresAt}>
-                    {formatDateTime(effect.after.expiresAt)}
-                  </time>
+                  <>
+                    {deleted ? "planned expiry" : "expiry"}{" "}
+                    <time dateTime={effect.after.expiresAt}>
+                      {formatDateTime(effect.after.expiresAt)}
+                    </time>
+                  </>
                 )}
                 .
               </li>
@@ -230,7 +251,7 @@ export function ArchiveRetention({
               <button
                 type="button"
                 className="button button--primary"
-                disabled={!authorized || stale}
+                disabled={!authorized || stale !== undefined}
                 onClick={() => void apply(state)}
               >
                 Confirm reviewed change
@@ -267,5 +288,30 @@ export function ArchiveRetention({
         <p role="status">{state.message}</p>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * Names the states of a review. It is newer than the page, so an expiry date may have passed since
+ * the page was read: only a deletion that the page already shows, or that the change makes, is early.
+ */
+function reviewedStates(
+  { before, after }: RetentionPreview["preview"]["effects"][number],
+  action: RetentionSelection["action"],
+  deleted: boolean,
+): string {
+  const deletes =
+    before.state === "retained" && (action === "erase_details" || after.expiresAt === null);
+  const name = (state: typeof before.state, early: boolean) =>
+    state === "expired" && early ? "deleted" : state.replaceAll("_", " ");
+  return `${name(before.state, deleted)} to ${name(after.state, deleted || deletes)}`;
+}
+
+/** An expiry date is only planned: details deleted before it never reached it. */
+export function deletedEarly(detail: ArchiveRecord["detail"], observedAt: string): boolean {
+  return (
+    detail.state === "expired" &&
+    (detail.expiresAt === null ||
+      (observationInstant(detail.expiresAt) ?? "") > (observationInstant(observedAt) ?? ""))
   );
 }

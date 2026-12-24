@@ -1,12 +1,11 @@
-import asyncio
 from dataclasses import dataclass
 from typing import Final, Protocol
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadUnavailable,
 )
+from ci_coordinator.app.ci_economics_access import run_authorized
 from ci_coordinator.ci_economics.catalog import require_catalog_page
 from ci_coordinator.ci_economics.observation_commands import (
     ConfigureObservation,
@@ -30,8 +29,12 @@ from ci_coordinator.ci_economics.observation_workflows import (
     ObservationWorkflowPage,
     require_workflow_page,
 )
-from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
+from ci_coordinator.ci_economics.ports import (
+    CiEconomicsStoreUnavailable,
+    ProviderAttemptDeferred,
+)
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 
 type ObservationAccessFailure = CiEconomicsReadForbidden | CiEconomicsReadUnavailable
@@ -74,7 +77,7 @@ class CiObservationService:
     def __init__(
         self,
         *,
-        authorizer: CiEconomicsAuthorizer,
+        authorizer: ScopeAuthorizer,
         configuration_store: ObservationConfigurationStore,
         query: ObservationQuery,
         workflow_catalog: ObservationWorkflowCatalog,
@@ -88,13 +91,16 @@ class CiObservationService:
         self, *, actor: str, scope: RepositoryScope, page_number: int
     ) -> ObservationWorkflowsResult:
         require_workflow_page(page_number)
-        try:
-            async with asyncio.timeout(OBSERVATION_WORKFLOW_DEADLINE_SECONDS):
-                failure = await self._authorize(actor=actor, scope=scope)
-                if failure is not None:
-                    return failure
-                result = await self._workflow_catalog.workflow_page(scope, page_number=page_number)
-        except TimeoutError:
+        result = await run_authorized(
+            self._authorizer,
+            actor=actor,
+            scope=scope,
+            deadline_seconds=OBSERVATION_WORKFLOW_DEADLINE_SECONDS,
+            operation=lambda: self._workflow_catalog.workflow_page(scope, page_number=page_number),
+        )
+        if isinstance(result, (CiEconomicsReadForbidden, CiEconomicsReadUnavailable)):
+            return result
+        if isinstance(result, ProviderAttemptDeferred):
             return CiEconomicsReadUnavailable()
         if (
             type(result) is ObservationWorkflowPage
@@ -102,7 +108,7 @@ class CiObservationService:
             and result.page_number == page_number
         ):
             return result
-        return CiEconomicsReadUnavailable()
+        raise RuntimeError("workflow catalogue returned an undeclared or foreign page")
 
     async def configure(self, command: ConfigureObservation) -> ObservationConfigurationResult:
         if type(command) is not ConfigureObservation:
@@ -122,7 +128,7 @@ class CiObservationService:
             and result.snapshot.configuration == command.configuration
         ):
             return result
-        return CiEconomicsReadUnavailable()
+        raise RuntimeError("observation store returned an undeclared or foreign outcome")
 
     async def status(self, *, actor: str, scope: RepositoryScope) -> ObservationStatusResult:
         failure = await self._authorize(actor=actor, scope=scope)
@@ -134,7 +140,7 @@ class CiObservationService:
             return CiEconomicsReadUnavailable()
         if type(result) is ObservationStatus and result.scope == scope:
             return result
-        return CiEconomicsReadUnavailable()
+        raise RuntimeError("observation store returned an undeclared or foreign status")
 
     async def gaps(
         self,
@@ -168,7 +174,7 @@ class CiObservationService:
             and all(cursor is None or gap.gap_id > cursor.gap_id for gap in result.gaps)
         ):
             return result
-        return CiEconomicsReadUnavailable()
+        raise RuntimeError("observation store returned an undeclared or foreign gap page")
 
     async def _authorize(
         self, *, actor: str, scope: RepositoryScope

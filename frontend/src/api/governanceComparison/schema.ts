@@ -84,6 +84,7 @@ export const governanceComparisonErrorSchema: z.ZodType<GovernanceComparisonErro
       "unauthenticated",
       "forbidden",
       "stale",
+      "overloaded",
       "unavailable",
       "rate_limited",
       "not_found",

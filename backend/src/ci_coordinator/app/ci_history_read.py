@@ -1,13 +1,8 @@
-import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
-    CiEconomicsReadForbidden,
-    CiEconomicsReadUnavailable,
-)
+from ci_coordinator.app.ci_economics_access import run_authorized
 from ci_coordinator.app.ci_history_administration import (
     HISTORY_ADMINISTRATION_DEADLINE_SECONDS,
     HistoryAccessFailure,
@@ -27,9 +22,8 @@ from ci_coordinator.ci_economics.history_retention_commands import (
     HistoryRetentionSelection,
     HistoryRetentionStore,
 )
-from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 
 
 class HistoryProductStore(HistoryReadStore, HistoryRetentionStore, Protocol):
@@ -60,7 +54,7 @@ class CiHistoryReadService:
     def __init__(
         self,
         *,
-        authorizer: CiEconomicsAuthorizer,
+        authorizer: ScopeAuthorizer,
         store: HistoryProductStore,
         cursors: HistoryCursorCodec,
     ) -> None:
@@ -87,7 +81,7 @@ class CiHistoryReadService:
                 return result
             result = HistoryReadPage.model_validate(result)
             if result.query != query:
-                raise CiEconomicsStoreUnavailable("archive response crosses query scope")
+                raise RuntimeError("archive response crosses query scope")
             token = (
                 None
                 if result.next_key is None
@@ -116,7 +110,7 @@ class CiHistoryReadService:
                 return HistoryReadRejected("stale_cursor")
             result = HistoryRetentionPreview.model_validate(result)
             if result.selection != selection:
-                raise CiEconomicsStoreUnavailable("retention preview crosses selection scope")
+                raise RuntimeError("retention preview crosses selection scope")
             return result
 
         return await self._authorized(actor, selection.scope, operation)
@@ -138,7 +132,7 @@ class CiHistoryReadService:
                     or result.data_revision != command.selection.data_revision + 1
                 )
             ):
-                raise CiEconomicsStoreUnavailable("retention receipt crosses command scope")
+                raise RuntimeError("retention receipt crosses command scope")
             return result
 
         return await self._authorized(command.actor, command.selection.scope, operation)
@@ -146,19 +140,10 @@ class CiHistoryReadService:
     async def _authorized[T](
         self, actor: str, scope: RepositoryScope, operation: Callable[[], Awaitable[T]]
     ) -> T | HistoryAccessFailure:
-        try:
-            async with asyncio.timeout(HISTORY_ADMINISTRATION_DEADLINE_SECONDS):
-                allowed = await self._authorizer.allows_scope(actor=actor, scope=scope)
-                if allowed is False:
-                    return CiEconomicsReadForbidden()
-                if allowed is not True:
-                    return CiEconomicsReadUnavailable()
-                return await operation()
-        except (
-            RepositoryAccessUnavailable,
-            CiEconomicsStoreUnavailable,
-            TimeoutError,
-            ValueError,
-            TypeError,
-        ):
-            return CiEconomicsReadUnavailable()
+        return await run_authorized(
+            self._authorizer,
+            actor=actor,
+            scope=scope,
+            deadline_seconds=HISTORY_ADMINISTRATION_DEADLINE_SECONDS,
+            operation=operation,
+        )

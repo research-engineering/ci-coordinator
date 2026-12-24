@@ -69,9 +69,13 @@ opaque human session and the existing `read` role before returning HTML:
 ```text
 WorkbenchHtml => FreshHumanSession and ReadRole
 MissingOrExpiredSession => fixed local login-start redirect and no HTML
-AmbiguousCredential or MissingReadRole => forbidden and no HTML
-SessionDependencyUnavailable or Overloaded => unavailable and no HTML
+AmbiguousCredential or MissingReadRole => forbidden and no workbench HTML
+SessionDependencyUnavailable or Overloaded => unavailable and no workbench HTML
 ```
+
+A rejected browser navigation receives a static failure page with the same
+status instead of an empty body. Its contract is owned by
+[Control-Plane Identity And Repository Attestation](../architecture/modules/control-plane-identity-and-repository-attestation.md#31-human-browser-identity).
 
 Bearer and duplicate-cookie requests cannot become browser authority. A
 forbidden or unavailable result cannot enter an automatic login loop. The root

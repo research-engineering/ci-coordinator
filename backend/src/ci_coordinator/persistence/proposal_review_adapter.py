@@ -9,6 +9,7 @@ from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.config_epochs import (
     ActiveConfigEpochSnapshot,
     ConfigEpochStoreUnavailable,
+    InadmissibleActiveConfigEpoch,
     PreparedConfigEpochActivation,
 )
 from ci_coordinator.persistence.errors import PersistenceError
@@ -87,7 +88,10 @@ class TransactionalProposalReviewStore:
         except PersistenceError as error:
             raise ProposalReviewStoreUnavailable("proposal review store is unavailable") from error
 
-    async def load_active(self, scope: RepositoryScope) -> ActiveConfigEpochSnapshot | None:
+    async def load_active(
+        self,
+        scope: RepositoryScope,
+    ) -> ActiveConfigEpochSnapshot | InadmissibleActiveConfigEpoch | None:
         try:
             async with self._unit_of_work() as transaction:
                 return await transaction.proposal_reviews.load_active(scope)

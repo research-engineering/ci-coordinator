@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, JsonValue
 
@@ -55,3 +55,8 @@ class ErrorBody(ResponseModel):
 
 class InvalidRequestBody(ResponseModel):
     code: Literal["invalid_request"]
+
+
+def browser_failure(model: type[ResponseModel]) -> dict[str, Any]:
+    """Describe a failure sent as JSON, or as a page to a browser navigation."""
+    return {"model": model, "content": {"text/html": {"schema": {"type": "string"}}}}

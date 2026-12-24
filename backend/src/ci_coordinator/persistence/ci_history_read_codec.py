@@ -26,11 +26,16 @@ from ci_coordinator.ci_economics.history_read import (
     history_gap_resolution,
 )
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.persistence.canonical_row import decode_canonical_object, require_bytes
+from ci_coordinator.persistence.canonical_row import (
+    decode_canonical_object,
+    decoding_stored_row,
+    require_bytes,
+)
 from ci_coordinator.persistence.ci_history_gap_store import MAX_HISTORY_GAP_BYTES
 from ci_coordinator.persistence.ci_history_retention_codec import decode_history_retention
 
 
+@decoding_stored_row()
 def read_history_summary(row: Mapping[str, object], *, now: datetime) -> HistoryRecordSummary:
     raw = require_bytes(row.get("header_canonical"), "archive header")
     decode_canonical_object(raw, maximum_bytes=MAX_HISTORY_HEADER_BYTES, context="archive header")
@@ -57,6 +62,7 @@ def read_history_summary(row: Mapping[str, object], *, now: datetime) -> History
     )
 
 
+@decoding_stored_row()
 def read_history_detail(row: Mapping[str, object], *, now: datetime) -> HistoryDetailView:
     prior = decode_history_retention(row)
     if prior.first_imported_at is not None and prior.first_imported_at > now:
@@ -117,6 +123,7 @@ def read_history_detail_payload(
         return None
 
 
+@decoding_stored_row()
 def read_history_job(row: Mapping[str, object]) -> ArchivedJobStatistics:
     raw = require_bytes(row.get("job_canonical"), "archive job")
     decode_canonical_object(raw, maximum_bytes=MAX_HISTORY_JOB_BYTES, context="archive job")
@@ -136,6 +143,7 @@ def read_history_job(row: Mapping[str, object]) -> ArchivedJobStatistics:
     return job
 
 
+@decoding_stored_row()
 def read_history_gap(
     row: Mapping[str, object],
     scope: RepositoryScope,

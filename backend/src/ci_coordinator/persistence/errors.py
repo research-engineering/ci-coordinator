@@ -29,6 +29,10 @@ class PersistenceInvariantViolation(PersistenceError):
     pass
 
 
+class StoredConfigEpochInadmissible(PersistenceInvariantViolation):
+    """A retained config epoch is not what current policy admission returns."""
+
+
 class DatabaseCompatibilityError(PersistenceError):
     """The database cannot safely admit a schema-dependent operation."""
 

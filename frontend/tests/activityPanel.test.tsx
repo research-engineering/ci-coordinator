@@ -75,6 +75,28 @@ test("source replacement aborts old reads and never displays their late rows", a
   expect(screen.queryByRole("table", { name: "Retained access events" })).not.toBeInTheDocument();
 });
 
+test.each([
+  ["unauthenticated", 401, "Authentication required", /your session/],
+  ["forbidden", 403, "Activity access denied", /your activity access/],
+  ["overloaded", 503, "Activity busy", /Too many activity reads are running\. Retry shortly/],
+  ["unavailable", 503, "Activity unavailable", /temporarily unavailable\. Retry shortly/],
+  ["network-failure", 0, "Activity connection failed", /could not be reached/],
+  ["invalid-response", 200, "Activity could not be loaded", /could not be validated/],
+] as const)("a failed read names its own state: %s", async (error, status, title, advice) => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      if (status === 0) throw new TypeError("offline");
+      return Response.json({ ok: false, error }, { status });
+    }),
+  );
+  render(<ActivityPanel scope={undefined} />);
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(title);
+  expect(alert).toHaveTextContent(advice);
+  expect(screen.getByRole("button", { name: "Retry from first page" })).toBeEnabled();
+});
+
 test("export failure is explicit, bounded and never silently retried", async () => {
   const fetch = vi.fn(async (request: Request) =>
     new URL(request.url).pathname.endsWith("/export")

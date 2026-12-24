@@ -350,8 +350,8 @@
       "id": "PP19",
       "file": "backend/src/ci_coordinator/runtime/composition.py",
       "operator": "omit-catalog-administrator-scope-mode",
-      "original": "            inventory_mode=settings.control_plane_inventory_mode,\n            scope_mode=settings.control_plane_scope_mode,\n            workbench_scopes=frozenset(",
-      "replacement": "            inventory_mode=settings.control_plane_inventory_mode,\n            workbench_scopes=frozenset(",
+      "original": "            inventory_mode=settings.control_plane_inventory_mode,\n            scope_mode=settings.control_plane_scope_mode,\n            workbench_scopes=control_plane_scopes,",
+      "replacement": "            inventory_mode=settings.control_plane_inventory_mode,\n            workbench_scopes=control_plane_scopes,",
       "witnessId": "administrator-access.composed-catalog-scope",
       "requirementIds": [
         "REQ-CI-RUNTIME-018"

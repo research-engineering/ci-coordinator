@@ -4,6 +4,7 @@ import {
   fetchCiEconomicsAttempts,
 } from "../src/api/ciEconomics/client";
 import {
+  attemptSummaryCursor,
   ciEconomicsAttemptJobsSchema,
   ciEconomicsAttemptPageSchema,
 } from "../src/api/ciEconomics/schema";
@@ -137,24 +138,33 @@ describe("CI economics generated-operation transport", () => {
     expect(new URL(request.url).searchParams.get("limit")).toBe("50");
   });
 
-  test("rejects a response from another repository scope", async () => {
+  test.each([
+    ["installation", { installationId: 2, repositoryId: 1 }],
+    ["repository", { installationId: 1, repositoryId: 2 }],
+  ] as const)("rejects coherent attempts and jobs from another %s", async (_name, foreign) => {
+    const scope = { installationId: 1, repositoryId: 1 };
+    const attempt = ciEconomicsAttemptIdentityFixture(foreign);
+    const summary = ciEconomicsAttemptSummaryFixture({ attempt });
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        Response.json(
-          ciEconomicsAttemptPageFixture({
-            items: [
-              ciEconomicsAttemptSummaryFixture({
-                attempt: ciEconomicsAttemptIdentityFixture({ repositoryId: 2 }),
-              }),
-            ],
-          }),
-        ),
-      ),
+      vi.fn(async () => Response.json(ciEconomicsAttemptPageFixture({ items: [summary] }))),
     );
+    await expect(fetchCiEconomicsAttempts(foreign, null)).resolves.toMatchObject({
+      kind: "ready",
+    });
+    await expect(fetchCiEconomicsAttempts(scope, null)).resolves.toEqual({
+      kind: "invalid-response",
+    });
 
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(ciEconomicsAttemptJobsFixture({ attempt }))),
+    );
+    await expect(fetchCiEconomicsAttemptJobs(summary, null)).resolves.toMatchObject({
+      kind: "ready",
+    });
     await expect(
-      fetchCiEconomicsAttempts({ installationId: 1, repositoryId: 1 }, null),
+      fetchCiEconomicsAttemptJobs(ciEconomicsAttemptSummaryFixture(), null),
     ).resolves.toEqual({ kind: "invalid-response" });
   });
 
@@ -210,6 +220,52 @@ describe("CI economics generated-operation transport", () => {
     ).resolves.toEqual({ kind: "invalid-response" });
   });
 
+  test("rejects an attempt continuation that repeats the cursor or an earlier attempt", async () => {
+    const later = ciEconomicsAttemptSummaryFixture();
+    const earlier = ciEconomicsAttemptSummaryFixture({
+      attempt: ciEconomicsAttemptIdentityFixture({ workflowRunId: 4_200 }),
+      recordedAt: "2026-09-04T11:00:00.000000Z",
+      subjectId: "e".repeat(64),
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(ciEconomicsAttemptPageFixture({ items: [earlier] }))),
+    );
+    const scope = { installationId: 1, repositoryId: 1 };
+
+    await expect(
+      fetchCiEconomicsAttempts(scope, attemptSummaryCursor(later)),
+    ).resolves.toMatchObject({ kind: "ready" });
+    await expect(fetchCiEconomicsAttempts(scope, attemptSummaryCursor(earlier))).resolves.toEqual({
+      kind: "invalid-response",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(ciEconomicsAttemptPageFixture({ items: [later] }))),
+    );
+    await expect(fetchCiEconomicsAttempts(scope, attemptSummaryCursor(earlier))).resolves.toEqual({
+      kind: "invalid-response",
+    });
+  });
+
+  test("rejects a job continuation that repeats the cursor or an earlier job", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(ciEconomicsAttemptJobsFixture())),
+    );
+    const summary = ciEconomicsAttemptSummaryFixture();
+
+    await expect(fetchCiEconomicsAttemptJobs(summary, 100)).resolves.toMatchObject({
+      kind: "ready",
+    });
+    await expect(fetchCiEconomicsAttemptJobs(summary, 101)).resolves.toEqual({
+      kind: "invalid-response",
+    });
+    await expect(fetchCiEconomicsAttemptJobs(summary, 102)).resolves.toEqual({
+      kind: "invalid-response",
+    });
+  });
+
   test("rejects a non-calendar cursor before issuing a request", async () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
@@ -221,6 +277,21 @@ describe("CI economics generated-operation transport", () => {
       ),
     ).resolves.toEqual({ kind: "invalid-response" });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [503, "overloaded", "overloaded"],
+    [503, "unavailable", "unavailable"],
+    [403, "overloaded", "invalid-response"],
+  ] as const)("reads HTTP %s with %s as %s", async (status, error, kind) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error, ok: false }, { status })),
+    );
+
+    await expect(
+      fetchCiEconomicsAttempts({ installationId: 1, repositoryId: 1 }, null),
+    ).resolves.toEqual({ kind });
   });
 
   test("rejects mismatched status and error bodies", async () => {

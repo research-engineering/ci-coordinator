@@ -174,14 +174,14 @@ async def _admit(
     return admission
 
 
-def _source_error(
-    result: ProviderAttemptDeferred | CiEconomicsSourceForbidden | CiEconomicsSourceUnavailable,
-) -> JSONResponse:
+def _source_error(result: object) -> JSONResponse:
     if isinstance(result, CiEconomicsSourceForbidden):
         return _error(403, "forbidden")
     if isinstance(result, ProviderAttemptDeferred):
         return _error(503, result.reason)
-    return _error(503, "unavailable")
+    if isinstance(result, CiEconomicsSourceUnavailable):
+        return _error(503, "unavailable")
+    raise RuntimeError("CI economics source use case returned an undeclared outcome")
 
 
 def _error(code: int, error: EconomicsSourceErrorCode) -> JSONResponse:

@@ -45,7 +45,7 @@ async function reviewRegistration() {
   await userEvent.click(screen.getByRole("button", { name: "Review registration" }));
 }
 
-async function selectRollback() {
+async function enterRollback() {
   await userEvent.click(screen.getByRole("tab", { name: "Retained epochs" }));
   await userEvent.click(
     await screen.findByRole("button", {
@@ -53,6 +53,10 @@ async function selectRollback() {
     }),
   );
   fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Restore prior source" } });
+}
+
+async function selectRollback() {
+  await enterRollback();
   await userEvent.click(screen.getByRole("button", { name: "Review rollback" }));
 }
 
@@ -91,6 +95,92 @@ test("source edits invalidate validation and preview; no registration or activat
     "href",
     "/workbench?installationId=1&repositoryId=1&limit=10&view=workflows",
   );
+});
+
+test.each([
+  { kind: "registration", enter: enterSource, cancel: "Cancel" },
+  { kind: "rollback", enter: enterRollback, cancel: "Cancel rollback" },
+])("holding Enter reviews a $kind but never confirms it", async ({ kind, enter, cancel }) => {
+  const mutation = vi.fn(async () => configJson({}));
+  routeConfiguration(mutation);
+  render(<ConfigurationPage {...props()} />);
+  await enter();
+  act(() => screen.getByRole("button", { name: `Review ${kind}` }).focus());
+  await userEvent.keyboard("{Enter>4/}");
+  const confirm = screen.getByRole("button", { name: `Confirm ${kind}` });
+  expect(confirm).toHaveFocus();
+  expect(mutation).not.toHaveBeenCalled();
+  await userEvent.tab({ shift: true });
+  expect(confirm).not.toHaveFocus();
+  await userEvent.keyboard("{Tab>2/}");
+  expect(screen.getByRole("button", { name: cancel })).toHaveFocus();
+  act(() => confirm.focus());
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
+});
+
+function sourceFile(text: string) {
+  const bytes = new TextEncoder().encode(text);
+  const file = new File([bytes], "configuration.yaml");
+  Object.defineProperty(file, "arrayBuffer", {
+    configurable: true,
+    value: async () => bytes.slice().buffer,
+  });
+  return file;
+}
+
+test.each([
+  { endings: "CRLF", file: "a: 1\r\nb: 2\r\n", edited: "a: 1\r\nb: 2\r\n# x\r\n#", warned: false },
+  { endings: "LF", file: "a: 1\nb: 2\n", edited: "a: 1\nb: 2\n# x\n#", warned: false },
+  { endings: "mixed", file: "a: 1\r\nb: 2\n", edited: "a: 1\nb: 2\n# x\n#", warned: true },
+  { endings: "CR", file: "a: 1\rb: 2\r", edited: "a: 1\nb: 2\n# x\n#", warned: true },
+])(
+  "an edit keeps $endings line endings or announces their replacement",
+  async ({ file, edited, warned }) => {
+    const requests = routeConfiguration(async () => configJson({}));
+    render(<ConfigurationPage {...props()} />);
+    const submitted = async () => {
+      const count = requests.length;
+      await userEvent.click(screen.getByRole("button", { name: "Validate source" }));
+      await waitFor(() => expect(requests).toHaveLength(count + 1));
+      return JSON.parse((await requests[count]?.clone().text()) ?? "").source;
+    };
+    const warning = () => screen.queryByText(/An edit here replaces every line ending with LF/);
+    await userEvent.upload(screen.getByLabelText("Upload configuration file"), sourceFile(file));
+    const input = screen.getByRole("textbox", { name: "Source" });
+    await waitFor(() => expect(input).not.toHaveValue(""));
+    expect(warning() !== null).toBe(warned);
+    expect(await submitted()).toBe(file);
+    await userEvent.type(input, "# x{Enter}#");
+    expect(await submitted()).toBe(edited);
+    expect(warning() !== null).toBe(warned);
+    await userEvent.upload(
+      screen.getByLabelText("Upload configuration file"),
+      sourceFile("c: 3\n"),
+    );
+    await waitFor(() => expect(input).toHaveValue("c: 3\n"));
+    expect(warning()).not.toBeInTheDocument();
+    await userEvent.type(input, "#{Enter}");
+    expect(await submitted()).toBe("c: 3\n#\n");
+  },
+);
+
+test("text typed while a file is still being read is kept", async () => {
+  routeConfiguration(async () => configJson({}));
+  render(<ConfigurationPage {...props()} />);
+  const contents = Promise.withResolvers<ArrayBuffer>();
+  const file = sourceFile("uploaded: true\r\n");
+  const read = vi.fn(() => contents.promise);
+  Object.defineProperty(file, "arrayBuffer", { value: read });
+  await userEvent.upload(screen.getByLabelText("Upload configuration file"), file);
+  expect(read).toHaveBeenCalledOnce();
+  const input = screen.getByRole("textbox", { name: "Source" });
+  await userEvent.type(input, "typed: true{Enter}");
+  await act(async () =>
+    contents.resolve(new TextEncoder().encode("uploaded: true\r\n").buffer as ArrayBuffer),
+  );
+  expect(input).toHaveValue("typed: true\n");
+  expect(screen.getByRole("button", { name: "Validate source" })).toBeEnabled();
 });
 
 test("registration uncertain command survives tabs and repository sidebar navigation without replay", async () => {
@@ -334,6 +424,89 @@ test("hidden epochs abort reads, discard stale export, and do not publish downlo
   await waitFor(() => expect(requests.length).toBe(count + 1));
   expect(screen.queryByRole("button", { name: "Download source" })).not.toBeInTheDocument();
 });
+
+test("a rollback reason survives an invisible page for its own target, but its review does not", async () => {
+  const status = configStatus();
+  const other = configEpoch(`${configurationSource}\n\n`);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      configJson({
+        ...status,
+        epochs: [...status.epochs, other].sort((left, right) =>
+          left.epochId < right.epochId ? -1 : 1,
+        ),
+      }),
+    ),
+  );
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const show = (state: DocumentVisibilityState) => {
+    visibility.mockReturnValue(state);
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  };
+  const inspect = async (epochId: string) =>
+    userEvent.click(
+      await screen.findByRole("button", { name: `Inspect epoch ${epochId.slice(0, 12)}` }),
+    );
+  render(<ConfigurationPage {...props()} />);
+  await selectRollback();
+  expect(screen.getByRole("button", { name: "Confirm rollback" })).toBeVisible();
+  expect(screen.getByText("Repository 1, installation 1")).toBeVisible();
+  show("hidden");
+  expect(screen.queryByLabelText("Reason")).not.toBeInTheDocument();
+  show("visible");
+  await inspect(configEpoch().epochId);
+  expect(screen.getByLabelText("Reason")).toHaveValue("Restore prior source");
+  expect(screen.queryByRole("button", { name: "Confirm rollback" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Review rollback" })).toBeEnabled();
+  await inspect(other.epochId);
+  expect(screen.getByLabelText("Reason")).toHaveValue("");
+});
+
+test.each([
+  { outcome: "confirmed", message: "Rollback confirmed at revision 5.", kept: "" },
+  {
+    outcome: "rejected",
+    message: "Active configuration changed. Refresh and review the new revision.",
+    kept: "Restore prior source",
+  },
+])(
+  "a $outcome rollback leaves this reason for the next rollback to its target: '$kept'",
+  async ({ outcome, message, kept }) => {
+    const target = configEpoch().epochId;
+    const initial = configStatus();
+    let active = initial.active;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        if (!new URL(request.url).pathname.endsWith("/rollbacks"))
+          return configJson({ ...initial, active });
+        if (outcome === "rejected")
+          return configJson({ ok: false, error: "revision_conflict", diagnostics: [] }, 409);
+        // Another activation follows at once, so the same target is offered again.
+        active = initial.active && { ...initial.active, revision: 6 };
+        return configJson({
+          schemaVersion: "ci-config-epoch-activation-result/v1",
+          ok: true,
+          epochId: target,
+          duplicate: false,
+          revision: 5,
+        });
+      }),
+    );
+    render(<ConfigurationPage {...props()} />);
+    await selectRollback();
+    await userEvent.click(screen.getByRole("button", { name: "Confirm rollback" }));
+    await screen.findByText(message);
+    await userEvent.click(
+      await screen.findByRole("button", { name: `Inspect epoch ${target.slice(0, 12)}` }),
+    );
+    expect(screen.getByLabelText("Reason")).toHaveValue(kept);
+    const review = screen.getByRole("button", { name: "Review rollback" });
+    if (kept) expect(review).toBeEnabled();
+    else expect(review).toBeDisabled();
+  },
+);
 
 test("older active revisions and equal-revision identity drift fail closed", async () => {
   const status = configStatus();

@@ -16,6 +16,7 @@ from ci_coordinator.api.http.body_limits import (
     BodyLimitPolicy,
     RequestBodyLimitMiddleware,
 )
+from ci_coordinator.api.http.browser_failure_page import BrowserFailurePageMiddleware
 from ci_coordinator.api.http.contracts import ErrorBody
 from ci_coordinator.api.http.correlation import CorrelationIdMiddleware
 from ci_coordinator.api.http.dependencies import HttpRouteDependencies, PlanRouteDependencies
@@ -29,6 +30,8 @@ from ci_coordinator.api.http.errors import (
     transport_error_response,
 )
 from ci_coordinator.api.http.operator_ui import (
+    OPERATOR_PAGE_HEADERS,
+    OPERATOR_UI_PATH,
     bundled_operator_ui_directory,
     mount_operator_ui,
 )
@@ -118,6 +121,7 @@ from ci_coordinator.api.http.routers.config_management import (
 from ci_coordinator.api.http.routers.control_plane_identity import (
     KEYCLOAK_IDENTITY_BODY_LIMITS,
     KEYCLOAK_LOGIN_CALLBACK_PATH,
+    KEYCLOAK_LOGIN_START_PATH,
     KEYCLOAK_PUBLIC_REQUEST_LIMITS,
     build_control_plane_identity_router,
 )
@@ -127,12 +131,15 @@ from ci_coordinator.api.http.routers.github_webhooks import (
 )
 from ci_coordinator.api.http.routers.governance_baselines import (
     GOVERNANCE_BASELINE_BODY_LIMIT,
+    GOVERNANCE_BASELINES_PATH,
     build_governance_baseline_router,
 )
 from ci_coordinator.api.http.routers.governance_comparisons import (
+    GOVERNANCE_COMPARISON_PATH,
     build_governance_comparison_router,
 )
 from ci_coordinator.api.http.routers.governance_observation import (
+    GOVERNANCE_OBSERVATION_PATH,
     build_governance_observation_router,
 )
 from ci_coordinator.api.http.routers.observability import (
@@ -155,14 +162,21 @@ from ci_coordinator.api.http.routers.production_cutover import (
     PRODUCTION_REQUEST_LIMITS,
     build_production_cutover_router,
 )
-from ci_coordinator.api.http.routers.provider_inventory import build_provider_inventory_router
+from ci_coordinator.api.http.routers.provider_inventory import (
+    PROVIDER_INSTALLATIONS_PATH,
+    PROVIDER_REPOSITORIES_PATH,
+    build_provider_inventory_router,
+)
 from ci_coordinator.api.http.routers.repository_attestations import (
     REPOSITORY_ATTESTATION_BODY_LIMIT,
     REPOSITORY_ATTESTATION_CALLBACK_PATH,
     REPOSITORY_ATTESTATION_PUBLIC_REQUEST_LIMITS,
     build_repository_attestation_router,
 )
-from ci_coordinator.api.http.routers.workbench import build_workbench_router
+from ci_coordinator.api.http.routers.workbench import (
+    WORKBENCH_REPOSITORY_PATH,
+    build_workbench_router,
+)
 from ci_coordinator.api.http.routers.workflow_discovery import (
     WORKFLOW_DISCOVERY_PATH,
     build_workflow_discovery_router,
@@ -175,6 +189,8 @@ WORKFLOW_DISCOVERY_REQUEST_CONCURRENCY_LIMIT: Final = 1
 CONFIG_MUTATION_REQUEST_CONCURRENCY_LIMIT: Final = 2
 CONFIG_QUERY_REQUEST_CONCURRENCY_LIMIT: Final = 4
 CI_ECONOMICS_REQUEST_CONCURRENCY_LIMIT: Final = 4
+WORKBENCH_QUERY_REQUEST_CONCURRENCY_LIMIT: Final = 4
+PROVIDER_QUERY_REQUEST_CONCURRENCY_LIMIT: Final = 4
 
 
 def create_app(
@@ -280,12 +296,15 @@ def create_app(
             build_measurement_report_ingestion_router(routes.ci_measurement_report_ingestion),
             admitted_routes,
         )
+    browser_paths: set[str] = set()
     if routes.control_plane_identity is not None:
         router = build_control_plane_identity_router(routes.control_plane_identity)
         _include_router(app, router, admitted_routes)
+        browser_paths.update((KEYCLOAK_LOGIN_START_PATH, KEYCLOAK_LOGIN_CALLBACK_PATH))
     if routes.repository_attestation is not None:
         router = build_repository_attestation_router(routes.repository_attestation)
         _include_router(app, router, admitted_routes)
+        browser_paths.add(REPOSITORY_ATTESTATION_CALLBACK_PATH)
     if routes.governance_baseline is not None:
         router = build_governance_baseline_router(routes.governance_baseline)
         _include_router(app, router, admitted_routes)
@@ -298,6 +317,8 @@ def create_app(
             admitted_routes.extend(
                 mount_operator_ui(app, ui_directory, identity=routes.control_plane_identity)
             )
+            if browser_paths:
+                browser_paths.update((OPERATOR_UI_PATH, OPERATOR_UI_PATH + "/"))
     app.add_middleware(
         RequestBodyLimitMiddleware,
         policies=_body_limit_policies(routes),
@@ -329,6 +350,14 @@ def create_app(
         diagnostics=(None if routes.observability is None else routes.observability.diagnostics),
         cookie_cleanups=_callback_cookie_cleanup_policies(routes),
     )
+    if browser_paths:
+        app.add_middleware(
+            BrowserFailurePageMiddleware,
+            paths=frozenset(browser_paths),
+            headers=OPERATOR_PAGE_HEADERS,
+            console_path=OPERATOR_UI_PATH,
+            sign_in_path=KEYCLOAK_LOGIN_START_PATH,
+        )
     plan_metrics = None if routes.plan is None else routes.plan.runtime_metrics
     if routes.observability is not None or plan_metrics is not None:
         app.add_middleware(
@@ -458,6 +487,7 @@ def _request_admission_policies(
             methods=policy.methods,
             overload_response=policy.overload_response,
             timeout_response=policy.timeout_response,
+            timeout_seconds=policy.timeout_seconds,
         )
         for policy in _body_limit_policies(routes)
         if (policy.path, policy.methods) not in config_identities
@@ -487,6 +517,7 @@ def _request_admission_policies(
                 admission_key="workflow_discovery",
             )
         )
+    policies.extend(_operator_query_admission_policies(routes))
     economics_read_paths: list[str] = []
     if routes.ci_history is not None:
         economics_read_paths.append(HISTORY_STATUS_PATH)
@@ -514,7 +545,7 @@ def _request_admission_policies(
             RequestAdmissionPolicy(
                 path=path,
                 methods=frozenset({"GET"}),
-                overload_response={"ok": False, "error": "unavailable"},
+                overload_response={"ok": False, "error": "overloaded"},
                 timeout_response={"ok": False, "error": "unavailable"},
                 concurrency_limit=CI_ECONOMICS_REQUEST_CONCURRENCY_LIMIT,
                 admission_key="ci_economics_query",
@@ -523,6 +554,45 @@ def _request_admission_policies(
             for path in economics_read_paths
         )
     return tuple(policies)
+
+
+def _operator_query_admission_policies(
+    routes: HttpRouteDependencies,
+) -> tuple[RequestAdmissionPolicy, ...]:
+    """Bound retained-state reads and GitHub-backed reads as two separate classes."""
+    workbench_paths: list[str] = []
+    if routes.workbench is not None:
+        workbench_paths.append(WORKBENCH_REPOSITORY_PATH)
+    if routes.governance_baseline is not None:
+        workbench_paths.append(GOVERNANCE_BASELINES_PATH)
+    provider_paths: list[str] = []
+    if routes.provider_inventory is not None:
+        provider_paths.extend((PROVIDER_INSTALLATIONS_PATH, PROVIDER_REPOSITORIES_PATH))
+    if routes.governance_observation is not None:
+        provider_paths.append(GOVERNANCE_OBSERVATION_PATH)
+    if routes.governance_comparison is not None:
+        provider_paths.append(GOVERNANCE_COMPARISON_PATH)
+    return tuple(
+        RequestAdmissionPolicy(
+            path=path,
+            methods=frozenset({"GET"}),
+            overload_response={"ok": False, "error": "overloaded"},
+            timeout_response={"ok": False, "error": "unavailable"},
+            concurrency_limit=WORKBENCH_QUERY_REQUEST_CONCURRENCY_LIMIT,
+            admission_key="workbench_query",
+        )
+        for path in workbench_paths
+    ) + tuple(
+        RequestAdmissionPolicy(
+            path=path,
+            methods=frozenset({"GET"}),
+            overload_response={"ok": False, "error": "overloaded", "retryAfterSeconds": None},
+            timeout_response={"ok": False, "error": "unavailable", "retryAfterSeconds": None},
+            concurrency_limit=PROVIDER_QUERY_REQUEST_CONCURRENCY_LIMIT,
+            admission_key="provider_query",
+        )
+        for path in provider_paths
+    )
 
 
 def _config_request_admission_policies(

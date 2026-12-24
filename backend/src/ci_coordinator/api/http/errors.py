@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Literal
+from re import Pattern
+from typing import Final, Literal
 
 from fastapi import Request
 from fastapi.exception_handlers import http_exception_handler
@@ -19,6 +20,9 @@ from ci_coordinator.api.http.request_admission import RequestAdmissionPolicy
 from ci_coordinator.api.http.security import WWW_AUTHENTICATE_HEADER
 from ci_coordinator.observability import RuntimeDiagnosticObserver
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
+
+# The framework reports a body it cannot decode as this 400 unless the JSON syntax is wrong.
+_FRAMEWORK_BODY_ERROR: Final = "There was an error parsing the body"
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,7 +82,12 @@ async def request_validation_error(_: Request, error: Exception) -> JSONResponse
 async def framework_http_error(request: Request, error: Exception) -> Response:
     if not isinstance(error, HTTPException):
         raise TypeError("HTTP error handler received an unexpected exception")
-    if error.status_code == 400 and isinstance(error.__cause__, UnicodeDecodeError):
+    # Invalid text and an oversized integer are ValueErrors; deep nesting exhausts recursion.
+    if (
+        error.status_code == 400
+        and error.detail == _FRAMEWORK_BODY_ERROR
+        and isinstance(error.__cause__, ValueError | RecursionError)
+    ):
         return JSONResponse(
             status_code=422,
             content={"code": "invalid_request"},
@@ -111,7 +120,7 @@ def repository_access_error_handler(
         matches = tuple(
             policy
             for matcher, policy in matchers
-            if request.method in policy.methods and matcher.fullmatch(request.scope["path"])
+            if request.method in policy.methods and matcher.match(request.scope["path"])
         )
         if len(matches) > 1:
             raise RuntimeError("repository access error policies are ambiguous")
@@ -144,8 +153,15 @@ class UnexpectedErrorMiddleware:
             await self._app(scope, receive, send)
             return
         response_started = False
-        cleanup_header = self._cookie_cleanups.get(
-            (str(scope.get("path", "")), str(scope.get("method", "")).upper())
+        path = str(scope.get("path", ""))
+        method = str(scope.get("method", "")).upper()
+        cleanup_header = next(
+            (
+                header
+                for matcher, cleanup_method, header in self._cookie_cleanups
+                if method == cleanup_method and matcher.match(path)
+            ),
+            None,
         )
 
         async def tracked_send(message: Message) -> None:
@@ -186,7 +202,7 @@ class UnexpectedErrorMiddleware:
 
 def _cookie_cleanup_headers(
     policies: tuple[ResponseCookieCleanupPolicy, ...],
-) -> dict[tuple[str, str], bytes]:
+) -> tuple[tuple[Pattern[str], str, bytes], ...]:
     headers: dict[tuple[str, str], bytes] = {}
     for policy in policies:
         response = Response()
@@ -207,4 +223,6 @@ def _cookie_cleanup_headers(
             if key in headers:
                 raise ValueError("cookie-cleanup route and method policies must be unique")
             headers[key] = values[0]
-    return headers
+    return tuple(
+        (compile_path(path)[0], method, header) for (path, method), header in headers.items()
+    )

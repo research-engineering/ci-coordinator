@@ -70,8 +70,8 @@ preservation is tested at file input, while its validation test expects the
 backend-owned rejection, not a fabricated successful admission.
 
 Scoped Biome and `pnpm exec tsc -b --pretty false` are the local static gates.
-They do not execute the authored tests. The Node TypeScript file list adds the
-new proxy module as part of that projection's build contract.
+They do not execute the authored tests. The Node TypeScript project includes all
+of `src`, so the new proxy module needs no entry of its own.
 
 Step 7 remains root-owned: admit the new `configLifecycle` capability in the
 module-ownership profile, bind the new configuration hook/UI witness paths into

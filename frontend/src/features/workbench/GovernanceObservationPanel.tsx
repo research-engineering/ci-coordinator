@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { GovernanceComparisonResult } from "../../api/governanceComparison/client";
 import type { WorkbenchScope } from "../../api/workbench/client";
+import { IdentityDisclosure } from "../../components/IdentityDisclosure";
 import { LoadingState } from "../../components/LoadingState";
 import { StatusBadge } from "../../components/StatusBadge";
 import { formatDateTime } from "../../domain/format";
@@ -19,12 +20,14 @@ import { useGovernanceComparison } from "./useGovernanceComparison";
 
 interface GovernanceObservationPanelProps {
   readonly authorityRevision: number;
+  readonly canApprove: boolean;
   readonly csrfToken: string | undefined;
   readonly scope: WorkbenchScope;
 }
 
 export function GovernanceObservationPanel({
   authorityRevision,
+  canApprove,
   csrfToken,
   scope,
 }: GovernanceObservationPanelProps) {
@@ -73,6 +76,7 @@ export function GovernanceObservationPanel({
       ) : result?.kind === "ready" ? (
         <GovernanceResult
           authorityRevision={authorityRevision}
+          canApprove={canApprove}
           csrfToken={csrfToken}
           generation={query.generation}
           onRefresh={query.refresh}
@@ -89,6 +93,7 @@ export function GovernanceObservationPanel({
 
 function GovernanceResult({
   authorityRevision,
+  canApprove,
   csrfToken,
   generation,
   onRefresh,
@@ -97,6 +102,7 @@ function GovernanceResult({
   scope,
 }: {
   readonly authorityRevision: number;
+  readonly canApprove: boolean;
   readonly csrfToken: string | undefined;
   readonly generation: string;
   readonly onRefresh: () => void;
@@ -124,7 +130,7 @@ function GovernanceResult({
         <SummaryItem label="Classic branch protection" value="Not observed" />
         <SummaryItem label="GitHub API" value={observation.apiVersion} />
         <SummaryItem label="Observed" value={formatDateTime(observation.observedAt)} />
-        <SummaryItem label="State digest" value={observation.stateDigest} code />
+        <SummaryItem label="State digest" value={observation.stateDigest} identity />
       </dl>
       <div className="governance-boundary" role="status">
         <AlertTriangle aria-hidden="true" />
@@ -137,6 +143,7 @@ function GovernanceResult({
       <GovernanceBaselineControl
         authorityRevision={authorityRevision}
         baseline={result.evidence.baseline}
+        canApprove={canApprove}
         csrfToken={csrfToken}
         disabled={refreshing}
         generation={generation}
@@ -163,18 +170,18 @@ function GovernanceResult({
 }
 
 function SummaryItem({
-  code = false,
+  identity = false,
   label,
   value,
 }: {
-  readonly code?: boolean;
+  readonly identity?: boolean;
   readonly label: string;
   readonly value: string;
 }) {
   return (
     <div>
       <dt>{label}</dt>
-      <dd>{code ? <code>{value}</code> : value}</dd>
+      <dd>{identity ? <IdentityDisclosure value={value} /> : value}</dd>
     </div>
   );
 }
@@ -259,6 +266,12 @@ function failureState(result: Exclude<GovernanceComparisonResult, { readonly kin
             : `GitHub temporarily refused the read. Retry after ${result.retryAfterSeconds} seconds.`,
         icon: ServerOff,
         title: "Provider rate limit reached",
+      };
+    case "overloaded":
+      return {
+        description: "Other GitHub reads are running. Retry shortly.",
+        icon: ServerOff,
+        title: "Governance service is busy",
       };
     case "unavailable":
       return {

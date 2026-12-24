@@ -195,7 +195,7 @@ class WorkbenchSnapshotResponse(ResponseModel):
 
 class WorkbenchErrorResponse(ResponseModel):
     ok: Literal[False]
-    error: Literal["unauthenticated", "forbidden", "unavailable"]
+    error: Literal["unauthenticated", "forbidden", "overloaded", "unavailable"]
 
 
 def build_workbench_router(dependencies: WorkbenchRouteDependencies) -> APIRouter:

@@ -9,8 +9,9 @@ import { BudgetPoliciesPanel } from "./BudgetPoliciesPanel";
 import { BudgetSignalsPanel } from "./BudgetSignalsPanel";
 import { HistoryPanel } from "./HistoryPanel";
 import { ObservationPanel } from "./ObservationPanel";
-import { RegisteredRuns } from "./RegisteredRuns";
+import { type ComparisonSelection, RegisteredRuns } from "./RegisteredRuns";
 import { SourceDiscoveryPanel } from "./SourceDiscoveryPanel";
+import { useSourceRegistration } from "./useSourceRegistration";
 
 const AnalyticsPanel = lazy(() =>
   import("./AnalyticsPanel").then((module) => ({ default: module.AnalyticsPanel })),
@@ -68,11 +69,24 @@ function ScopedEconomicsConsole({
     if (tab === "observation" || tab === "history" || tab === "analytics")
       setRetained((previous) => (previous[tab] ? previous : { ...previous, [tab]: true }));
   }, [tab]);
+  // Inactive panels unmount; a chosen comparison and a submitted registration must not.
+  const [comparison, setComparison] = useState<ComparisonSelection>({});
+  const registration = useSourceRegistration(session);
   const buttons = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
+  useEffect(() => {
+    const button = buttons.current[tab];
+    const strip = button?.parentElement;
+    if (!active || !button || !strip) return;
+    // Center the tab in its own strip; scrollIntoView could also scroll the page.
+    const item = button.getBoundingClientRect();
+    const view = strip.getBoundingClientRect();
+    strip.scrollLeft += (item.left + item.right - view.left - view.right) / 2;
+  }, [active, tab]);
   function selectTab(next: Tab) {
     onSelectTab(next);
   }
   function navigate(event: KeyboardEvent<HTMLButtonElement>, current: Tab) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const index = TABS.indexOf(current);
     const target =
       event.key === "Home"
@@ -125,9 +139,9 @@ function ScopedEconomicsConsole({
             (item === "observation" || item === "history" || item === "analytics") &&
             retained[item]
           ) ? null : item === "registered" ? (
-            <RegisteredRuns scope={scope} />
+            <RegisteredRuns scope={scope} comparison={comparison} onComparison={setComparison} />
           ) : item === "discover" ? (
-            <SourceDiscoveryPanel scope={scope} session={session} />
+            <SourceDiscoveryPanel scope={scope} session={session} registration={registration} />
           ) : item === "observation" ? (
             <ObservationPanel scope={scope} session={session} active={active && tab === item} />
           ) : item === "history" ? (

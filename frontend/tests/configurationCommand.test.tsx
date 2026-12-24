@@ -100,6 +100,34 @@ for (const kind of KINDS) {
     },
   );
 
+  test(`${kind} with an unknown outcome can only be retried unchanged`, async () => {
+    const requests: Request[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        requests.push(request);
+        if (requests.length === 1) throw new TypeError("connection closed");
+        return successFor(kind);
+      }),
+    );
+    const command = commandFor(kind);
+    const session = controlPlaneSessionFixture({ roles: ["activate", "configure", "read"] });
+    const { result } = renderHook(() => useConfigurationCommand(session));
+    await act(async () => result.current.submit(command));
+    expect(result.current.state).toEqual({ kind: "uncertain", command });
+
+    for (const other of [commandFor(kind), ...KINDS.map(commandFor)]) {
+      await act(async () => result.current.submit(other));
+      expect(requests).toHaveLength(1);
+      expect(result.current.state).toEqual({ kind: "uncertain", command });
+    }
+
+    await act(async () => result.current.submit(command));
+    expect(requests).toHaveLength(2);
+    expect(await requests[1]?.text()).toBe(await requests[0]?.text());
+    expect(result.current.state).toMatchObject({ kind: "complete", command });
+  });
+
   test.each(["abort", "unmount"] as const)(
     `${kind} suppresses an awaited late response after %s`,
     async (stop) => {

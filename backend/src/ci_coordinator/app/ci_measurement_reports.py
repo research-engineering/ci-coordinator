@@ -4,7 +4,6 @@ import re
 from typing import Protocol
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadNotFound,
     CiEconomicsReadUnavailable,
@@ -19,6 +18,7 @@ from ci_coordinator.ci_economics.comparison import RetainedReportPair
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable, MeasurementReportQuery
 from ci_coordinator.ci_economics.reports import StoredMeasurementReport
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 
 type MeasurementReportReadResult = (
     StoredMeasurementReport
@@ -72,7 +72,7 @@ class MeasurementReportReadUseCase(Protocol):
 
 
 class MeasurementReportReadService:
-    def __init__(self, *, authorizer: CiEconomicsAuthorizer, query: MeasurementReportQuery) -> None:
+    def __init__(self, *, authorizer: ScopeAuthorizer, query: MeasurementReportQuery) -> None:
         self._authorizer = authorizer
         self._query = query
 
@@ -109,7 +109,7 @@ class MeasurementReportReadService:
                 and any(item.report_id <= after_cursor for item in page.items)
             )
         ):
-            return CiEconomicsReadUnavailable()
+            raise RuntimeError("report query returned an undeclared or foreign page")
         return page
 
     async def evaluate_budget(
@@ -163,7 +163,7 @@ class MeasurementReportReadService:
             or report.report.attempt.scope != scope
             or report.report.report_id != report_id
         ):
-            return CiEconomicsReadUnavailable()
+            raise RuntimeError("report query returned an undeclared or foreign report")
         return report
 
 

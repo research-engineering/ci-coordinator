@@ -29,6 +29,20 @@
   overflow-wrap: anywhere;
 }
 
+.ci-economics .button[aria-pressed="true"] {
+  color: var(--surface);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+@media (forced-colors: active) {
+  .ci-economics .button[aria-pressed="true"] {
+    color: HighlightText;
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+}
+
 .economics-subsection + .economics-subsection,
 .economics-prompt {
   border-top: 1px solid var(--border);
@@ -267,6 +281,7 @@
 .economics-budget-editor fieldset {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 16px;
   min-width: 0;
   margin: 0;
@@ -285,6 +300,14 @@
 
 .economics-budget-editor .economics-budget-wide {
   grid-column: 1 / -1;
+}
+
+.economics-budget-editor input[aria-invalid="true"] {
+  border-color: var(--negative);
+}
+
+.economics-budget-editor .form-error {
+  margin-top: 6px;
 }
 
 .economics-budget-editor .economics-budget-enabled {

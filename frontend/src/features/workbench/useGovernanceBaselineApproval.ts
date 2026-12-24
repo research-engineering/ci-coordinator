@@ -22,6 +22,8 @@ export type GovernanceBaselineSubmissionState =
       readonly command: GovernanceBaselineApprovalCommand;
       readonly receiptContext: string;
       readonly result: GovernanceBaselineApprovalResult;
+      /** The command may already be retained; only its own completed answer settles that. */
+      readonly uncertain: boolean;
     };
 
 interface GovernanceBaselineBinding {
@@ -77,7 +79,7 @@ export function useGovernanceBaselineApproval(binding: GovernanceBaselineBinding
   }, [bindingKey, receiptContext]);
 
   const submitCommand = useCallback(
-    (command: GovernanceBaselineApprovalCommand) => {
+    (command: GovernanceBaselineApprovalCommand, wasUncertain: boolean) => {
       if (!binding.csrfToken) return;
       const generation = ++requestGeneration.current;
       mutationController.current?.abort();
@@ -89,31 +91,26 @@ export function useGovernanceBaselineApproval(binding: GovernanceBaselineBinding
         kind: "submitting",
         receiptContext,
       });
+      const settle = (result: GovernanceBaselineApprovalResult) => {
+        if (requestGeneration.current !== generation || activeBinding.current !== bindingKey) {
+          return;
+        }
+        setSubmissionState({
+          binding: bindingKey,
+          command,
+          kind: "settled",
+          receiptContext,
+          result,
+          uncertain:
+            result.kind !== "complete" &&
+            (wasUncertain ||
+              ["network-failure", "invalid-response", "unavailable"].includes(result.kind)),
+        });
+        if (result.kind === "complete") binding.onComplete();
+      };
       void approveGovernanceBaseline(command, binding.csrfToken, controller.signal).then(
-        (result) => {
-          if (requestGeneration.current !== generation || activeBinding.current !== bindingKey) {
-            return;
-          }
-          setSubmissionState({
-            binding: bindingKey,
-            command,
-            kind: "settled",
-            receiptContext,
-            result,
-          });
-          if (result.kind === "complete") binding.onComplete();
-        },
-        () => {
-          if (requestGeneration.current === generation && activeBinding.current === bindingKey) {
-            setSubmissionState({
-              binding: bindingKey,
-              command,
-              kind: "settled",
-              receiptContext,
-              result: { kind: "network-failure" },
-            });
-          }
-        },
+        settle,
+        () => settle({ kind: "network-failure" }),
       );
     },
     [binding.csrfToken, binding.onComplete, bindingKey, receiptContext],
@@ -129,13 +126,16 @@ export function useGovernanceBaselineApproval(binding: GovernanceBaselineBinding
       : { kind: "idle" as const };
   const submit = useCallback(
     (reason: string) => {
-      submitCommand({
-        expectedActive: binding.baseline?.pointer ?? null,
-        expectedStateDigest: binding.observation.stateDigest,
-        operationId: crypto.randomUUID(),
-        reason,
-        scope: { installationId, repositoryId },
-      });
+      submitCommand(
+        {
+          expectedActive: binding.baseline?.pointer ?? null,
+          expectedStateDigest: binding.observation.stateDigest,
+          operationId: crypto.randomUUID(),
+          reason,
+          scope: { installationId, repositoryId },
+        },
+        false,
+      );
     },
     [
       binding.baseline,
@@ -147,7 +147,7 @@ export function useGovernanceBaselineApproval(binding: GovernanceBaselineBinding
   );
   const retry = useCallback(() => {
     if (currentSubmission.kind === "settled" && currentSubmission.result.kind !== "complete") {
-      submitCommand(currentSubmission.command);
+      submitCommand(currentSubmission.command, currentSubmission.uncertain);
     }
   }, [currentSubmission, submitCommand]);
 

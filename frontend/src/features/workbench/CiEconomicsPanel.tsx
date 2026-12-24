@@ -55,6 +55,7 @@ export function CiEconomicsPanel({
               query.attempts.page < query.maxInteractivePages
             }
             canReset={query.attempts.page > 1}
+            advanceLabel="Older"
             label="Attempt page"
             onAdvance={() => {
               if (attemptResult.page.nextCursor !== null) {
@@ -63,6 +64,7 @@ export function CiEconomicsPanel({
             }}
             onReset={query.attempts.showLatest}
             page={query.attempts.page}
+            resetLabel="Latest"
           />
           <AttemptDetail
             jobs={query.jobs}
@@ -94,7 +96,9 @@ function AttemptDetail({
     <div className="economics-subsection economics-detail">
       <div className="economics-subheading">
         <div>
-          <h3>Attempt evidence</h3>
+          <h3>
+            Run {selected.attempt.workflowRunId}, attempt {selected.attempt.runAttempt}
+          </h3>
           <IdentityDisclosure value={selected.subjectId} />
         </div>
         <RefreshButton label="Refresh attempt evidence" onClick={jobs.refresh} />
@@ -107,6 +111,7 @@ function AttemptDetail({
           <PageControls
             canAdvance={result.economics.nextJobId !== null && jobs.page < maxInteractivePages}
             canReset={jobs.page > 1}
+            advanceLabel="Next"
             label="Job page"
             onAdvance={() => {
               if (result.economics.nextJobId !== null) {
@@ -115,6 +120,7 @@ function AttemptDetail({
             }}
             onReset={jobs.showFirst}
             page={jobs.page}
+            resetLabel="First"
           />
         </>
       ) : result ? (
@@ -125,19 +131,23 @@ function AttemptDetail({
 }
 
 function PageControls({
+  advanceLabel,
   canAdvance,
   canReset,
   label,
   onAdvance,
   onReset,
   page,
+  resetLabel,
 }: {
+  readonly advanceLabel: string;
   readonly canAdvance: boolean;
   readonly canReset: boolean;
   readonly label: string;
   readonly onAdvance: () => void;
   readonly onReset: () => void;
   readonly page: number;
+  readonly resetLabel: string;
 }) {
   return (
     <nav className="economics-pagination" aria-label={`${label} navigation`}>
@@ -148,7 +158,7 @@ function PageControls({
         type="button"
       >
         <ChevronLeft className="button-icon" aria-hidden="true" />
-        Latest
+        {resetLabel}
       </button>
       <span aria-current="page">
         {label} {formatInteger(page)}
@@ -159,7 +169,7 @@ function PageControls({
         onClick={onAdvance}
         type="button"
       >
-        Older
+        {advanceLabel}
         <ChevronRight className="button-icon" aria-hidden="true" />
       </button>
     </nav>
@@ -232,6 +242,11 @@ const FAILURE_PRESENTATION = {
     description: "This retained attempt is no longer available.",
     icon: ServerOff,
     title: "Attempt evidence not found",
+  },
+  overloaded: {
+    description: "The economics service is busy. Retry shortly.",
+    icon: ServerOff,
+    title: "Economics busy",
   },
   unauthenticated: {
     description: "An authenticated operator session is required.",

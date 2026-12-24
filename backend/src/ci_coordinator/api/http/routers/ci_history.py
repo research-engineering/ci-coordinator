@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials
 
 from ci_coordinator.api.http.body_limits import BodyLimitPolicy
+from ci_coordinator.api.http.ci_economics_access import declared_access_failure
 from ci_coordinator.api.http.ci_economics_source_contracts import EconomicsSourceErrorResponse
 from ci_coordinator.api.http.ci_history_contracts import (
     HistoryMutationResponse,
@@ -25,7 +26,6 @@ from ci_coordinator.api.http.security import (
     WWW_AUTHENTICATE_OPENAPI,
 )
 from ci_coordinator.api.http.strict_json_route import strict_json_route
-from ci_coordinator.app.ci_economics import CiEconomicsReadForbidden
 from ci_coordinator.ci_economics.history_administration import HistoryStatus
 from ci_coordinator.ci_economics.history_commands import (
     ConfigureHistory,
@@ -120,7 +120,7 @@ def build_ci_history_router(dependencies: CiHistoryRouteDependencies) -> APIRout
             response.status_code = 200 if result.outcome in {"committed", "replayed"} else 409
             response.headers.update(_NO_STORE)
             return result
-        return _access_error(result)
+        return _error(*declared_access_failure(result))
 
     @router.post(
         HISTORY_CONFIGURATION_PATH,
@@ -161,7 +161,7 @@ def build_ci_history_router(dependencies: CiHistoryRouteDependencies) -> APIRout
                 status_code=409 if isinstance(result, HistoryConfigurationConflict) else 400,
                 headers=_NO_STORE,
             )
-        return _access_error(result)
+        return _error(*declared_access_failure(result))
 
     @router.get(
         HISTORY_STATUS_PATH,
@@ -189,17 +189,9 @@ def build_ci_history_router(dependencies: CiHistoryRouteDependencies) -> APIRout
             return JSONResponse(
                 history_status_response(result).to_wire_mapping(), headers=_NO_STORE
             )
-        return _access_error(result)
+        return _error(*declared_access_failure(result))
 
     return router
-
-
-def _access_error(result: object) -> JSONResponse:
-    return (
-        _error(403, "forbidden")
-        if isinstance(result, CiEconomicsReadForbidden)
-        else _error(503, "unavailable")
-    )
 
 
 def _error(code: int, error: HistoryError) -> JSONResponse:

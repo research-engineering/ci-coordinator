@@ -122,11 +122,12 @@ async def test_workflow_catalogue_result_is_bound_and_unavailability_is_not_empt
         result = cast(ObservationWorkflowPage, {})
     elif operand == "unavailable":
         result = ProviderAttemptDeferred("provider_unavailable")
-    actual = (
-        await Boundary(workflows_result=result)
-        .service()
-        .workflows(actor="admin", scope=SCOPE, page_number=1)
-    )
+    service = Boundary(workflows_result=result).service()
+    if operand in {"scope", "page", "type"}:
+        with pytest.raises(RuntimeError, match="undeclared or foreign page"):
+            await service.workflows(actor="admin", scope=SCOPE, page_number=1)
+        return
+    actual = await service.workflows(actor="admin", scope=SCOPE, page_number=1)
     assert actual == (WORKFLOWS if operand == "valid" else CiEconomicsReadUnavailable())
 
 
@@ -239,8 +240,11 @@ async def test_configuration_receipt_is_bound_to_the_exact_command(
     boundary = Boundary(
         receipt=cast(ObservationWriteResult, object()) if operand == "type" else receipt
     )
-    result = await invoke(boundary, "configure")
-    assert result == (receipt if operand == "valid" else CiEconomicsReadUnavailable())
+    if operand == "valid":
+        assert await invoke(boundary, "configure") == receipt
+        return
+    with pytest.raises(RuntimeError, match="undeclared or foreign outcome"):
+        await invoke(boundary, "configure")
 
 
 @pytest.mark.parametrize("reason", ["revision_conflict", "operation_conflict", "capacity_reached"])
@@ -257,7 +261,8 @@ async def test_foreign_scope_result_is_not_disclosed(operation: Operation) -> No
     boundary = Boundary(
         status_result=replace(STATUS, scope=foreign), gaps_result=replace(GAP_PAGE, scope=foreign)
     )
-    assert await invoke(boundary, operation) == CiEconomicsReadUnavailable()
+    with pytest.raises(RuntimeError, match="undeclared or foreign"):
+        await invoke(boundary, operation)
 
 
 @pytest.mark.parametrize("limit", [0, 51, True])
@@ -320,6 +325,9 @@ async def test_gap_result_respects_requested_page_and_cursor(relation: str) -> N
         "at_cursor": f"101.202.3.{gaps[0].gap_id}",
     }[relation]
     page = ObservationGapPage(SCOPE, selected, None, NOW)
-    boundary = Boundary(gaps_result=page)
-    result = await boundary.service().gaps(actor="admin", scope=SCOPE, after_cursor=after, limit=1)
-    assert result == (page if relation == "valid" else CiEconomicsReadUnavailable())
+    service = Boundary(gaps_result=page).service()
+    if relation == "valid":
+        assert await service.gaps(actor="admin", scope=SCOPE, after_cursor=after, limit=1) == page
+        return
+    with pytest.raises(RuntimeError, match="undeclared or foreign gap page"):
+        await service.gaps(actor="admin", scope=SCOPE, after_cursor=after, limit=1)

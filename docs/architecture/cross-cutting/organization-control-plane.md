@@ -74,6 +74,9 @@ CallerAuthorized(c, o) :=
 
 ProviderAuthorized(o) :=
   (M(o) = forbidden and NoProviderEffect(o))
+  or (M(o) = app-scope-membership and
+      ((RestrictedScopeMode and NoProviderEffect(o))
+       or (AppScopeMode and exists e: G(e, o) and OnlyScopeMembershipRead(o))))
   or (M(o) = required and exists e: G(e, o))
 
 EvidenceAdmitted(o) :=
@@ -105,6 +108,14 @@ admitted remote effect; it never authenticates the caller. Validation remains
 pure: optional provider facts arrive only as an exact receipt produced by the
 separately authorized read operation, never through hidden runtime I/O.
 
+`app-scope-membership` covers operations whose `S(c, o)` is a static allowlist in
+restricted scope mode and fresh App membership in
+[App scope mode](../../features/administrator-repository-access.md). The
+emergency credential always uses the static allowlist and performs no provider
+I/O. Validation stays `forbidden` in both modes: it reads no repository state, so
+App scope mode admits any administrator with the required role, and the scope is
+proved again when the document is registered.
+
 ## 3. Operation Matrix
 
 `read`, `configure`, `activate`, `override`, and `audit` are Keycloak client
@@ -112,18 +123,18 @@ roles on the `ci-coordinator-admin-api` resource client. `administrator` is a
 Keycloak composite for assignment convenience; runtime code checks only the
 fine-grained roles.
 
-| Operation family                                 | Human role                | Machine role              | Provider plane                    | Additional proof                                                                 |
-|--------------------------------------------------|---------------------------|---------------------------|-----------------------------------|----------------------------------------------------------------------------------|
-| inventory, workbench, discovery, provider status | `read`                    | `read`                    | GitHub App read profile           | exact installation and repository relation                                       |
-| configuration validation                         | `configure`               | `configure`               | none                              | pure admission; optional exact provider-evidence receipt input                   |
-| configuration registration                       | `configure`               | `configure`               | none                              | idempotency, exact bytes, audit transaction                                      |
-| configuration status and exact source export     | `configure`               | `configure`               | none                              | bounded scope-first PostgreSQL read                                              |
-| activation                                       | `activate`                | `activate`                | GitHub App read profile           | fresh reviewer-permission recheck, optimistic concurrency, and audit transaction |
-| rollback                                         | `activate`                | `activate`                | none                              | optimistic concurrency and audit transaction                                     |
-| force FullCI or disable omission                 | `override`                | `override`                | none                              | monotonic safety command                                                         |
-| enable omission                                  | `activate` and `override` | `activate` and `override` | none                              | exact disabled latch and production admission                                    |
-| evidence and statistics read                     | `audit`                   | `audit`                   | none                              | bounded retained-evidence query and redaction policy                             |
-| future provider mutation                         | capability-specific       | capability-specific       | admitted GitHub App write profile | durable remote-effect fencing and reconciliation                                 |
+| Operation family                                 | Human role                | Machine role              | Provider plane                                    | Additional proof                                                                 |
+|--------------------------------------------------|---------------------------|---------------------------|---------------------------------------------------|----------------------------------------------------------------------------------|
+| inventory, workbench, discovery, provider status | `read`                    | `read`                    | GitHub App read profile                           | exact installation and repository relation                                       |
+| configuration validation                         | `configure`               | `configure`               | none                                              | pure admission; optional exact provider-evidence receipt input                   |
+| configuration registration                       | `configure`               | `configure`               | GitHub App membership read in App scope mode only | idempotency, exact bytes, audit transaction                                      |
+| configuration status and exact source export     | `configure`               | `configure`               | GitHub App membership read in App scope mode only | bounded scope-first PostgreSQL read                                              |
+| activation                                       | `activate`                | `activate`                | GitHub App read profile                           | fresh reviewer-permission recheck, optimistic concurrency, and audit transaction |
+| rollback                                         | `activate`                | `activate`                | GitHub App membership read in App scope mode only | optimistic concurrency and audit transaction                                     |
+| force FullCI or disable omission                 | `override`                | `override`                | GitHub App membership read in App scope mode only | monotonic safety command                                                         |
+| enable omission                                  | `activate` and `override` | `activate` and `override` | GitHub App membership read in App scope mode only | exact disabled latch and production admission                                    |
+| evidence and statistics read                     | `audit`                   | `audit`                   | GitHub App membership read in App scope mode only | bounded retained-evidence query and redaction policy                             |
+| future provider mutation                         | capability-specific       | capability-specific       | admitted GitHub App write profile                 | durable remote-effect fencing and reconciliation                                 |
 
 The read operation may issue a bounded, repository- and observation-bound
 `current-read-receipt`. Pure validation may consume that receipt but cannot
@@ -178,9 +189,12 @@ The implementation must:
 - issue only an opaque HttpOnly, Secure, SameSite=Lax, Path=/ session cookie.
 
 The confidential BFF authenticates to the token endpoint only with
-`client_secret_basic`. Its high-entropy secret is deployment-custodied and is
-never a human credential. The stable production profile does not enable
-Keycloak's preview client-secret-rotation feature. Rotation therefore drains
+`client_secret_basic`. The provider form-decodes both Basic credentials (RFC
+6749, section 2.3.1), so the client percent-encodes `%`, `+` and non-ASCII
+characters of the secret and leaves every other secret byte-identical. Its
+high-entropy secret is deployment-custodied and is never a human credential.
+The stable production profile does not enable Keycloak's preview
+client-secret-rotation feature. Rotation therefore drains
 the login and callback ingress, waits out the bounded transaction window,
 regenerates the secret, deploys and proves it on every replica, and only then
 restores ingress. Existing opaque sessions remain valid; a partially rotated
@@ -206,14 +220,28 @@ skew. Its `jti` is retained durably until the token can no longer satisfy the
 expiration, maximum-age, and clock-skew policy. The admitted token then deletes
 every session matching the exact `(issuer, sid)` or authorized subject-wide
 form.
+
+Evidence acquired before a logout cannot create a later session. The logout
+transaction also retains a revocation marker for its exact target and `iat`.
+Session insertion takes the same lock and rejects an ID token whose `iat` is not
+later than a retained marker for its `(issuer, sid)`, `(issuer, sub)` or
+`(issuer, sid, sub)`; the browser then starts a new sign-in. Both instants come
+from the issuer, so coordinator clock skew does not affect the comparison, and
+an equal second is refused. A sign-in after the logout has a later `iat` and
+succeeds. A marker is kept for 15 minutes, far longer than one callback request
+can hold an ID token. Falsifiers are a session created from an ID token issued
+no later than an acknowledged logout of the same target, and a refused session
+for another target or for a later ID token.
+
 RP-initiated logout deletes local authority first, then uses the discovered
 logout endpoint with the exact client id and registered post-logout URI.
 Failure of remote logout cannot restore the local session.
 
 Short lifetime plus back-channel logout bounds the residual revocation window.
-Immediate revocation is not claimed. If an owner later requires a smaller
-window than this bound, token introspection or per-command reauthentication
-becomes a new requirement rather than an implicit implementation detail.
+Revocation before the provider's logout token arrives is not claimed. If an
+owner later requires a smaller window than this bound, token introspection or
+per-command reauthentication becomes a new requirement rather than an implicit
+implementation detail.
 
 ### 4.2 Browser Request Integrity
 

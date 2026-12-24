@@ -151,7 +151,10 @@ atomicity then makes partial visibility impossible to admitted readers.
 ## 4. Trust And Boundary Rules
 
 - `config_control` owns pure admission and recomputation of every epoch hash;
-  persistence re-admits supplied drafts before durable registration.
+  persistence re-admits supplied drafts before durable registration and stored
+  drafts on every load. An equal draft that the same process already admitted or
+  rejected is not parsed again; see
+  [Config Policy Admission](config-control.md#8-identities).
 - `config_epochs` owns rollback command shape, the coverage-comparison port,
   result algebra, fail-closed admission, audit-input construction, and pointer
   transition semantics. It does not parse policy source or interpret planning
@@ -168,6 +171,35 @@ atomicity then makes partial visibility impossible to admitted readers.
 - The caller supplies an already authenticated actor identity. The application
   authorizer proves repository scope before this module binds that identity into
   audit evidence; transport authentication remains owned by `api/http`.
+
+### 4.1 Inadmissible Active Epoch
+
+A later release may reject a policy that it once activated, or may return other
+contract identities for the same source. Such a retained epoch is inadmissible.
+No caller interprets it: planning takes its FullCI path, and export reports
+unavailability.
+
+```text
+Baseline(S) needs only the pointer (epochId, revision) in Active[S]
+Review(S, target), inadmissible retained epoch with target.epochId => epoch_conflict
+Review(S, target), inadmissible active with another epochId
+  => diff = whole-document replacement
+Activate(S, target) => the usual pointer comparison, review and target admission
+Rollback(S, target), inadmissible active => coverage_unproven
+Rollback(S, target), inadmissible target => target_unavailable
+```
+
+A reviewed proposal with another `epochId` can therefore replace the epoch.
+Rollback cannot, because the coverage relation has no readable left side. Both
+rollback answers are final for that input, unlike `unavailable`, which permits a
+retry.
+
+`epochId` does not bind the contract identities. After an identity change, equal
+source keeps its `epochId` and conflicts with the retained row, so it cannot
+replace itself. A repository whose workflows did not change generates equal
+source: its policy stays inadmissible, its plans stay FullCI, and no operation of
+this module ends that state. A release that changes a contract identity therefore
+needs a versioned reader or a migration first.
 
 ## 5. Lock Order And Reconciliation
 
@@ -189,6 +221,15 @@ as `ExactDuplicate` or no effect; it never creates a second transition.
 - an empty, non-scalar, or over-4096-byte contract resource identity cannot
   construct an admitted epoch draft;
 - same epoch identity with changed bytes is an identity conflict;
+- a stored epoch with any changed field is rejected even after its exact draft
+  was proved in the same process;
+- a reviewed proposal with another `epochId` replaces an active epoch that
+  current admission rejects, while equal content reports an epoch conflict and a
+  changed active revision still stops it;
+- a retained epoch that current admission rejects is rejected again on every
+  load without repeating admission in the same process;
+- rollback from an inadmissible active epoch reports unproven coverage rather
+  than an unavailable store;
 - same scoped registration operation with any changed client fact conflicts;
 - two operation identifiers for equal source reuse one content epoch;
 - registration failure cannot retain only an epoch, receipt, or audit event;

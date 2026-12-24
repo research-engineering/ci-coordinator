@@ -14,6 +14,7 @@ const AUTH_LOGOUT_PATH = "/api/v1/auth/keycloak/logout";
 const AUTH_BACKCHANNEL_LOGOUT_PATH = "/api/v1/auth/keycloak/backchannel-logout";
 const REPOSITORY_ATTESTATION_START_PATH = "/api/v1/repository-attestations/github/start";
 const REPOSITORY_ATTESTATION_CALLBACK_PATH = "/api/v1/repository-attestations/github/callback";
+const GITHUB_ISSUER = "https://github.com/login/oauth";
 const CONFIG_ACTIVATIONS_PATH = "/api/v1/config/activations";
 const WORKBENCH_PATH = /^\/api\/v1\/workbench\/repositories\/([1-9][0-9]*)\/([1-9][0-9]*)$/;
 const WORKFLOW_DISCOVERY_PATH =
@@ -140,7 +141,9 @@ function githubCallbackQueryIsAdmitted(url: URL): boolean {
   if (
     url.searchParams.getAll("code").length !== 1 ||
     url.searchParams.getAll("state").length !== 1 ||
-    [...url.searchParams.keys()].some((key) => key !== "code" && key !== "state")
+    url.searchParams.getAll("iss").length > 1 ||
+    (url.searchParams.get("iss") ?? GITHUB_ISSUER) !== GITHUB_ISSUER ||
+    [...url.searchParams.keys()].some((key) => !["code", "state", "iss"].includes(key))
   ) {
     return false;
   }

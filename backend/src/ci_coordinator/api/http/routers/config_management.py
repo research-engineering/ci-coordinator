@@ -18,10 +18,10 @@ from ci_coordinator.api.http.config_lifecycle_contracts import (
     ConfigEpochRegistrationBody,
     ConfigEpochRollbackBody,
     ExplicitConfigEpochActivationBody,
-    PolicyDiagnosticBody,
     admit_config_request,
     config_admission_error,
     config_error,
+    policy_diagnostic_bodies,
 )
 from ci_coordinator.api.http.contracts import ErrorBody
 from ci_coordinator.api.http.dependencies import ConfigManagementRouteDependencies
@@ -30,6 +30,7 @@ from ci_coordinator.api.http.security import (
     CONTROL_PLANE_SESSION,
     WWW_AUTHENTICATE_OPENAPI,
 )
+from ci_coordinator.api.http.strict_json_route import bounded_json_route
 from ci_coordinator.app import (
     ActivateConfigEpoch,
     ConfigActivationOutcome,
@@ -49,6 +50,8 @@ MAX_CONFIG_REGISTRATION_BODY_BYTES = (
     MAX_POLICY_SOURCE_BYTES * 6 + MAX_CONFIG_OPERATION_ID_UTF8_BYTES * 6 + 1_024
 )
 MAX_CONFIG_COMMAND_BODY_BYTES = 16 * 1024
+# The largest admitted config command has eight scalar members, or 33 elements.
+CONFIG_JSON_ROUTE = bounded_json_route(maximum_elements=64)
 
 
 def config_control_error_payload(
@@ -96,7 +99,7 @@ CONFIG_MANAGEMENT_BODY_LIMITS = (
 def build_config_management_router(
     dependencies: ConfigManagementRouteDependencies,
 ) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=CONFIG_JSON_ROUTE)
 
     @router.post(
         CONFIG_EPOCHS_PATH,
@@ -161,19 +164,10 @@ def build_config_management_router(
                 headers=CONFIG_NO_STORE_HEADER,
             )
         if result.state == "invalid":
-            diagnostics = tuple(
-                PolicyDiagnosticBody(
-                    code=item.code,
-                    phase=item.phase,
-                    rule_id=item.rule_id,
-                    instance_pointer=item.instance_pointer,
-                )
-                for item in result.diagnostics
-            )
             return config_error(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "invalid_config",
-                diagnostics=diagnostics,
+                diagnostics=policy_diagnostic_bodies(result.diagnostics),
             )
         if result.state == "forbidden":
             return config_error(status.HTTP_403_FORBIDDEN, "forbidden")

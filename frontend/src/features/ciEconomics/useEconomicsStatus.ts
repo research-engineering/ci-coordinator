@@ -6,6 +6,8 @@ type StatusRead<T> = {
   readonly value?: T;
   readonly failure?: EconomicsFailure;
   readonly refreshing: boolean;
+  /** The latest read was started by polling, not by the operator, so it is not announced. */
+  readonly polled?: boolean;
 };
 
 export function useEconomicsStatus<T>(
@@ -28,7 +30,7 @@ export function useEconomicsStatus<T>(
       clearTimeout(timer);
       timer = undefined;
     }
-    async function read() {
+    async function read(polled = false) {
       stopTimer();
       if (!active) return;
       if (document.visibilityState !== "visible") {
@@ -45,6 +47,7 @@ export function useEconomicsStatus<T>(
       setState((previous) => ({
         ...(previous.key === key ? previous : { key }),
         refreshing: true,
+        polled,
       }));
       try {
         const result = await readStatus(controller.signal);
@@ -52,12 +55,13 @@ export function useEconomicsStatus<T>(
         automatic = result.kind === "ready" && shouldPoll(result.value);
         setState((previous) =>
           result.kind === "ready"
-            ? { key, value: result.value, refreshing: false }
+            ? { key, value: result.value, refreshing: false, polled }
             : {
                 key,
                 ...(previous.key === key && previous.value ? { value: previous.value } : {}),
                 failure: result,
                 refreshing: false,
+                polled,
               },
         );
       } catch {
@@ -68,19 +72,21 @@ export function useEconomicsStatus<T>(
           ...(previous.key === key && previous.value ? { value: previous.value } : {}),
           failure: { kind: "network-failure" },
           refreshing: false,
+          polled,
         }));
       } finally {
         inFlight = undefined;
         if (active && queued && document.visibilityState === "visible") {
           void read();
         } else if (active && automatic && document.visibilityState === "visible") {
-          timer = setTimeout(() => void read(), 15_000);
+          timer = setTimeout(() => void read(true), 15_000);
         }
       }
     }
     function visibilityChanged() {
       stopTimer();
-      if ((automatic || queued) && document.visibilityState === "visible" && !inFlight) void read();
+      if ((automatic || queued) && document.visibilityState === "visible" && !inFlight)
+        void read(!queued);
     }
     refreshAction.current = () => void read();
     document.addEventListener("visibilitychange", visibilityChanged);

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import OrderedDict
 from dataclasses import replace
 from io import StringIO
 from typing import Literal
@@ -12,9 +13,12 @@ from sqlalchemy import text
 from ci_coordinator.audit_replay import AuditEventInput, prepare_audit_event
 from ci_coordinator.audit_replay.replay import AllAuditReplayFilter
 from ci_coordinator.config_control import (
+    PolicyAdmissionResult,
     PolicySourceFormat,
     RepositoryScope,
     ValidatedEpochDraft,
+    admit_policy_document,
+    epoch_integrity,
 )
 from ci_coordinator.config_epochs import (
     ConfigEpochActivationApplied,
@@ -22,10 +26,13 @@ from ci_coordinator.config_epochs import (
     ConfigEpochActivationDuplicate,
     ConfigEpochActivationOperationConflict,
     ConfigEpochActivationRevisionConflict,
+    ConfigEpochRegistrationCommand,
+    ConfigEpochRegistrationCommitted,
     ConfigEpochRegistrationCreated,
     ConfigEpochRegistrationDuplicate,
     ConfigEpochReplayCommand,
     prepare_config_epoch_activation,
+    prepare_config_epoch_registration,
 )
 from ci_coordinator.persistence import (
     PersistenceInvariantViolation,
@@ -37,6 +44,7 @@ from ci_coordinator.persistence.config_epoch_schema_attestation import (
 )
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.replay_cli import ReplayCommand, execute_replay
+from ci_coordinator.runtime.policy_admission import ProcessPolicyAdmission
 
 from ._audit_replay_support import load_test_audit_records
 from ._config_epoch_support import config_epoch_draft
@@ -84,6 +92,112 @@ def test_register_activate_and_exact_operation_replay(
             assert replay.record.active == snapshot.active
         finally:
             await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_worker_admission_covers_registration_export_and_repeated_active_loads(
+    monkeypatch: pytest.MonkeyPatch,
+    runtime_postgres_database_url: str,
+) -> None:
+    monkeypatch.setattr(epoch_integrity, "_admission_by_draft", OrderedDict())
+    admissions = _observe_admissions(monkeypatch)
+
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            draft = await ProcessPolicyAdmission()(_draft("json").source_bytes, "json")
+            assert isinstance(draft, ValidatedEpochDraft)
+            async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
+                assert isinstance(
+                    await unit_of_work.config_epochs.register_operation(
+                        prepare_config_epoch_registration(
+                            ConfigEpochRegistrationCommand(
+                                draft=draft,
+                                operation_id="register-worker-admitted",
+                                actor="operator:123",
+                                occurred_at="2026-07-14T12:00:00.000Z",
+                            )
+                        )
+                    ),
+                    ConfigEpochRegistrationCommitted,
+                )
+                assert (
+                    await unit_of_work.config_epochs.load_epoch(draft.scope, draft.epoch_id)
+                    == draft
+                )
+                assert isinstance(
+                    await unit_of_work.config_epochs.activate(
+                        prepare_config_epoch_activation(
+                            _command(draft.scope, draft.epoch_id, None, "activate-worker-admitted")
+                        )
+                    ),
+                    ConfigEpochActivationApplied,
+                )
+                await unit_of_work.commit()
+            assert admissions == []
+
+            monkeypatch.setattr(epoch_integrity, "_admission_by_draft", OrderedDict())
+            for _ in range(10):
+                async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
+                    snapshot = await unit_of_work.config_epochs.load_active(draft.scope)
+                    await unit_of_work.rollback()
+                assert snapshot is not None
+                assert snapshot.draft == draft
+            assert admissions == [draft.source_bytes]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("document_schema_id", "changed"),
+        ("producer_feasibility_profile_id", "changed"),
+        ("compiled_policy_bytes", b"{}"),
+        ("source_hash", "0" * 64),
+    ],
+)
+def test_changed_stored_epoch_is_rejected_after_its_exact_draft_was_proved(
+    monkeypatch: pytest.MonkeyPatch,
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    column: str,
+    value: object,
+) -> None:
+    monkeypatch.setattr(epoch_integrity, "_admission_by_draft", OrderedDict())
+
+    async def scenario() -> None:
+        draft = _draft("json")
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        migration_engine = create_postgres_engine(postgres_database_url)
+        try:
+            async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
+                await unit_of_work.config_epochs.register(draft)
+                assert (
+                    await unit_of_work.config_epochs.load_epoch(draft.scope, draft.epoch_id)
+                    == draft
+                )
+                await unit_of_work.commit()
+            async with migration_engine.begin() as connection:
+                await connection.execute(text("SET LOCAL session_replication_role = replica"))
+                await connection.execute(
+                    text(f"UPDATE ci_coordinator.config_epochs SET {column} = :value"),
+                    {"value": value},
+                )
+            admissions = _observe_admissions(monkeypatch)
+            for _ in range(3):
+                async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
+                    with pytest.raises(
+                        PersistenceInvariantViolation, match="stored config epoch is invalid"
+                    ):
+                        await unit_of_work.config_epochs.load_epoch(draft.scope, draft.epoch_id)
+            assert admissions == [draft.source_bytes]
+        finally:
+            await engine.dispose()
+            await migration_engine.dispose()
 
     asyncio.run(scenario())
 
@@ -575,6 +689,17 @@ def test_immutable_epoch_and_activation_rows_reject_direct_mutation(
 
 def _draft(source_format: PolicySourceFormat) -> ValidatedEpochDraft:
     return config_epoch_draft(source_format)
+
+
+def _observe_admissions(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    admissions: list[bytes] = []
+
+    def admit(source: bytes, source_format: str) -> PolicyAdmissionResult:
+        admissions.append(source)
+        return admit_policy_document(source, source_format)
+
+    monkeypatch.setattr(epoch_integrity, "admit_policy_document", admit)
+    return admissions
 
 
 def _command(

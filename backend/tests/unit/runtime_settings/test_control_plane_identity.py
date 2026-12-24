@@ -238,6 +238,17 @@ def test_credentials_cannot_reuse_the_session_key(field_name: str) -> None:
     )
 
 
+def test_client_secret_reuse_names_the_reused_secret_instead_of_the_session_key() -> None:
+    mapping = _identity_mapping()
+    mapping["CI_COORDINATOR_GITHUB_APP_CLIENT_SECRET"] = mapping[
+        "CI_COORDINATOR_KEYCLOAK_BROWSER_CLIENT_SECRET"
+    ]
+
+    assert admit_control_plane_identity_settings(mapping) == RuntimeSettingsRejection(
+        "invalid_setting_value", "CI_COORDINATOR_GITHUB_APP_CLIENT_SECRET"
+    )
+
+
 def test_partial_profile_requires_an_explicit_authentication_mode() -> None:
     assert admit_control_plane_identity_settings(
         {"CI_COORDINATOR_KEYCLOAK_ISSUER": _TEST_ISSUER}

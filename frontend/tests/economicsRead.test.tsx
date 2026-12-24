@@ -75,3 +75,31 @@ test("unexpected rejection has a finite visible failure and unmount aborts outst
   hook.unmount();
   expect(signals[0]?.aborted).toBe(true);
 });
+
+test("a hidden view aborts its unfinished read and restarts it once on return", async () => {
+  const pending: { signal: AbortSignal; settle: (value: number) => void }[] = [];
+  const read = (signal: AbortSignal) =>
+    new Promise<EconomicsResult<number>>((resolve) =>
+      pending.push({ signal, settle: (value) => resolve({ kind: "ready", value }) }),
+    );
+  const hook = renderHook(({ active }) => useEconomicsRead(read, 0, active), {
+    initialProps: { active: true },
+  });
+  hook.rerender({ active: false });
+  act(() => hook.result.current.refresh());
+  expect(pending).toHaveLength(1);
+  expect(pending[0]?.signal.aborted).toBe(true);
+  await act(async () => pending[0]?.settle(1));
+  expect(hook.result.current.state).toEqual({ kind: "loading" });
+
+  hook.rerender({ active: true });
+  expect(pending).toHaveLength(2);
+  await act(async () => pending[1]?.settle(2));
+  const settled = { kind: "settled", result: { kind: "ready", value: 2 } };
+  expect(hook.result.current.state).toEqual(settled);
+
+  hook.rerender({ active: false });
+  hook.rerender({ active: true });
+  expect(hook.result.current.state).toEqual(settled);
+  expect(pending).toHaveLength(2);
+});
