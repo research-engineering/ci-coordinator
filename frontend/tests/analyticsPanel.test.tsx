@@ -83,6 +83,20 @@ test("unconfigured history exposes an explicit configuration action, not a mutat
   expect(fetch).toHaveBeenCalledOnce();
 });
 
+test("a failed first status read stops claiming that history is loading", async () => {
+  const first = Promise.withResolvers<Response>();
+  const fetch = vi.fn(() => first.promise);
+  vi.stubGlobal("fetch", fetch);
+  render(<AnalyticsPanel scope={scope} onHistory={vi.fn()} />);
+  expect(screen.getByText("Loading history status")).toBeVisible();
+  await act(async () => first.reject(new TypeError("Failed to fetch")));
+  expect(await screen.findByText("Connection failed")).toBeVisible();
+  expect(screen.queryByText("Loading history status")).not.toBeInTheDocument();
+  fetch.mockImplementation(() => new Promise<Response>(() => {}));
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(screen.getByText("Loading history status")).toBeVisible();
+});
+
 test("server refusal is visible without an empty success chart", async () => {
   vi.stubGlobal(
     "fetch",

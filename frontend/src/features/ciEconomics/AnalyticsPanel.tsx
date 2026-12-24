@@ -79,9 +79,9 @@ export function AnalyticsPanel({
               refreshEpoch={refreshEpoch}
             />
           )
-        ) : (
+        ) : status.state.refreshing ? (
           <p role="status">Loading history status</p>
-        )}
+        ) : null}
       </div>
     </section>
   );
