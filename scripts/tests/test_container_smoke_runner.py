@@ -12,12 +12,12 @@ from scripts.bounded_process import CommandResult
 def test_health_deadline_uses_sixty_seconds_and_one_second_polling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    times = iter((1_000, 1_000, 61_000))
+    times = iter((1_000, 1_000, 1_500, 61_000))
     sleeps: list[None] = []
-    calls: list[tuple[tuple[str, ...], str]] = []
+    calls: list[tuple[tuple[str, ...], str, float]] = []
 
-    def output(args: Sequence[str], label: str) -> str:
-        calls.append((tuple(args), label))
+    def output(args: Sequence[str], label: str, timeout_seconds: float = 600) -> str:
+        calls.append((tuple(args), label, timeout_seconds))
         return "starting"
 
     monkeypatch.setattr(runner, "_monotonic_ms", lambda: next(times))
@@ -36,14 +36,36 @@ def test_health_deadline_uses_sixty_seconds_and_one_second_polling(
                 "container-name",
             ),
             "container health state",
+            60,
         )
     ]
+
+
+@pytest.mark.parametrize("answered_at", [60_999, 61_000])
+def test_healthy_answer_after_the_deadline_is_not_accepted(
+    monkeypatch: pytest.MonkeyPatch, answered_at: int
+) -> None:
+    times = iter((1_000, 51_000, answered_at))
+    limits: list[float] = []
+
+    def output(_args: Sequence[str], _label: str, timeout_seconds: float = 600) -> str:
+        limits.append(timeout_seconds)
+        return "healthy"
+
+    monkeypatch.setattr(runner, "_monotonic_ms", lambda: next(times))
+
+    if answered_at < 61_000:
+        runner._await_healthy(output, "container-name")
+    else:
+        with pytest.raises(RuntimeError, match=r"^container health deadline exceeded$"):
+            runner._await_healthy(output, "container-name")
+    assert limits == [10]
 
 
 def test_unhealthy_state_fails_without_sleeping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    times = iter((5_000, 5_000))
+    times = iter((5_000, 5_000, 5_100))
     slept = False
 
     def sleep() -> None:
@@ -54,7 +76,7 @@ def test_unhealthy_state_fails_without_sleeping(
     monkeypatch.setattr(runner, "_sleep_one_second", sleep)
 
     with pytest.raises(RuntimeError, match=r"^container became unhealthy$"):
-        runner._await_healthy(lambda _args, _label: "unhealthy", "container-name")
+        runner._await_healthy(lambda _args, _label, _timeout=0: "unhealthy", "container-name")
 
     assert not slept
 
@@ -66,7 +88,7 @@ def test_health_deadline_rejects_a_regressed_monotonic_sample(
     monkeypatch.setattr(runner, "_monotonic_ms", lambda: next(times))
 
     with pytest.raises(RuntimeError, match=r"^monotonic clock regressed$"):
-        runner._await_healthy(lambda _args, _label: "starting", "container-name")
+        runner._await_healthy(lambda _args, _label, _timeout=0: "starting", "container-name")
 
 
 def test_spawn_enforces_byte_buffer_limit() -> None:
@@ -138,7 +160,7 @@ def test_runner_rejects_missing_inspection_result_and_still_cleans_up(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     calls: list[tuple[str, tuple[str, ...], int]] = []
-    limits: list[int] = []
+    limits: list[float] = []
     results = iter(
         (
             CommandResult(0, "", ""),
@@ -154,7 +176,7 @@ def test_runner_rejects_missing_inspection_result_and_still_cleans_up(
         args: Sequence[str],
         *,
         max_buffer: int,
-        timeout_seconds: int = 600,
+        timeout_seconds: float = 600,
     ) -> CommandResult:
         calls.append((command, tuple(args), max_buffer))
         limits.append(timeout_seconds)
@@ -184,4 +206,4 @@ def test_runner_rejects_missing_inspection_result_and_still_cleans_up(
     assert calls[0][2] == 10_000_000
     assert calls[3][2:] == (1_048_576,)
     assert calls[4][2:] == (1_048_576,)
-    assert limits == [1_500, 600, 600, 600, 600]
+    assert limits == [1_500, 600, 60, 600, 600]

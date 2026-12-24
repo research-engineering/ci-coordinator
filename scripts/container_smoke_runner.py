@@ -29,7 +29,7 @@ class RunCommand(Protocol):
 
 
 class OutputCommand(Protocol):
-    def __call__(self, args: Sequence[str], label: str, /) -> str: ...
+    def __call__(self, args: Sequence[str], label: str, timeout_seconds: float = ..., /) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +69,7 @@ class _DockerCommands:
         self,
         args: Sequence[str],
         label: str,
-        timeout_seconds: int = _COMMAND_TIMEOUT_SECONDS,
+        timeout_seconds: float = _COMMAND_TIMEOUT_SECONDS,
     ) -> CommandResult:
         result = _spawn(
             self._docker, args, max_buffer=_RUN_MAX_BUFFER, timeout_seconds=timeout_seconds
@@ -81,8 +81,13 @@ class _DockerCommands:
             raise RuntimeError(f"{label} failed: {detail}")
         return result
 
-    def output(self, args: Sequence[str], label: str) -> str:
-        return self.run(args, label).stdout.strip()
+    def output(
+        self,
+        args: Sequence[str],
+        label: str,
+        timeout_seconds: float = _COMMAND_TIMEOUT_SECONDS,
+    ) -> str:
+        return self.run(args, label, timeout_seconds).stdout.strip()
 
     def print_logs(self, container: str) -> None:
         result = _spawn(
@@ -209,7 +214,10 @@ def _await_healthy(output: OutputCommand, container: str) -> None:
         status = output(
             ["inspect", "--format", "{{.State.Health.Status}}", container],
             "container health state",
+            (deadline - current) / 1000,
         )
+        if _monotonic_ms() >= deadline:
+            break
         if status == "healthy":
             return
         if status == "unhealthy":
@@ -231,7 +239,7 @@ def _spawn(
     args: Sequence[str],
     *,
     max_buffer: int,
-    timeout_seconds: int = _COMMAND_TIMEOUT_SECONDS,
+    timeout_seconds: float = _COMMAND_TIMEOUT_SECONDS,
 ) -> CommandResult:
     return spawn(
         command,
