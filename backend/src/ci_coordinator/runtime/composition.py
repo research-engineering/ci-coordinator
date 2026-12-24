@@ -787,6 +787,7 @@ def _compose_connected_dependencies(
                         ingestion_store=TransactionalWebhookIngestionStore(webhook_uow),
                         clock=clock,
                         offer_preparation=preparation.offer,
+                        observe_refusal=runtime_metrics.webhook_refused,
                     ),
                 ),
                 operator_controls=OperatorControlsRouteDependencies(

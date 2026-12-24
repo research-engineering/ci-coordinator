@@ -230,6 +230,7 @@ _MAINTENANCE_OPERATIONS: Final[tuple[MaintenanceOperationName, ...]] = (
     "ci_history_delivery",
     "ci_history_detail_cleanup",
 )
+_WEBHOOK_REFUSAL_REASONS: Final = frozenset({"busy", "store_unavailable", "worker_failed"})
 _HISTORY_DELIVERY_OUTCOMES: Final = frozenset(
     {
         "applied",
@@ -386,6 +387,12 @@ class RuntimeMetrics:
         self._invalid_oidc = Counter(
             "ci_coordinator_invalid_oidc_total",
             "Rejected GitHub Actions identities by bounded reason.",
+            ("reason",),
+            registry=prometheus,
+        )
+        self._webhook_refusals = Counter(
+            "ci_coordinator_webhook_refusals_total",
+            "GitHub webhook deliveries refused as unavailable by bounded reason.",
             ("reason",),
             registry=prometheus,
         )
@@ -616,6 +623,9 @@ class RuntimeMetrics:
 
     def invalid_oidc(self, reason: str) -> None:
         self._safe_increment(self._invalid_oidc, _oidc_reason(reason))
+
+    def webhook_refused(self, reason: str) -> None:
+        self._safe_increment(self._webhook_refusals, _member(reason, set(_WEBHOOK_REFUSAL_REASONS)))
 
     def config_activation(self, result: str) -> None:
         category = result if result in _CONFIG_ACTIVATION_RESULTS else "other"
@@ -891,6 +901,7 @@ class RuntimeMetrics:
         _initialize(self._verifier_rejections, (*sorted(_FALLBACK_REASONS), "other"))
         _initialize(self._signed_envelopes, ("created", "duplicate"))
         _initialize(self._invalid_oidc, (*sorted(_OIDC_REASONS), "other"))
+        _initialize(self._webhook_refusals, (*sorted(_WEBHOOK_REFUSAL_REASONS), "other"))
         for result in sorted(_CONFIG_ACTIVATION_RESULTS):
             self._safe_initialize(self._config_activations, result)
         _initialize(

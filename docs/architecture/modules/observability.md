@@ -144,6 +144,8 @@ models.
   production authority was prepared;
 - planning unavailability by a closed stage and reason algebra;
 - GitHub API unavailability by bounded surface;
+- webhook deliveries refused as unavailable, by busy admission, failed worker or
+  unavailable store;
 - HTTP count and duration by method, route template, and status class;
 - overall and dependency readiness gauges;
 - reconciliation background health, terminal transitions, and round outcomes;

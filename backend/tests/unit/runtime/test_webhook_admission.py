@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 
 import pytest
 from anyio import BrokenWorkerProcess, CapacityLimiter, to_process
+from prometheus_support import prometheus_samples
 
 from ci_coordinator.api.http.webhook_ingress import (
     WebhookAdmissionUnavailable,
@@ -29,7 +31,9 @@ from ci_coordinator.github_ingestion.ports import PreparedDeliveryClaim
 from ci_coordinator.github_ingestion.seeds import DynamicCiSeed
 from ci_coordinator.identity_admission import RejectedIdentity
 from ci_coordinator.kernel import FixedClock
+from ci_coordinator.observability import RuntimeMetrics
 from ci_coordinator.runtime.webhook_admission import (
+    _PROCESS_ADMISSION_GATE,
     ProcessWebhookAdmission,
     _prepare_webhook_in_worker,
 )
@@ -177,6 +181,51 @@ def test_process_admission_rejects_concurrent_work_without_queueing(
         assert isinstance(await first, SeedIngestion)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cause", ["busy", "worker_failed", "store_unavailable", None])
+def test_each_unavailable_delivery_is_counted_under_its_own_cause(
+    monkeypatch: pytest.MonkeyPatch, cause: str | None
+) -> None:
+    command = webhook_command()
+    profile = load_bundled_profile()
+    prepared = _prepare_webhook_in_worker(command.headers, command.raw_body, SECRET, NOW, profile)
+
+    async def run_sync(*_: object, **__: object) -> object:
+        if cause == "worker_failed":
+            raise BrokenWorkerProcess
+        return prepared
+
+    class Store(ClaimingDeliveries):
+        async def commit(
+            self, key: PreparedDeliveryClaim, observation: DurableWorkflowObservation | None
+        ) -> DeliveryIdempotencyResult:
+            if cause == "store_unavailable":
+                return DeliveryStoreUnavailable()
+            return await super().commit(key, observation)
+
+    monkeypatch.setattr(to_process, "run_sync", run_sync)
+    metrics = RuntimeMetrics()
+    admission = ProcessWebhookAdmission(
+        secret=SECRET,
+        profile=profile,
+        ingestion_store=Store(),
+        clock=FixedClock(NOW),
+        observe_refusal=metrics.webhook_refused,
+    )
+
+    with _PROCESS_ADMISSION_GATE if cause == "busy" else nullcontext():
+        result = asyncio.run(admission(command))
+
+    assert isinstance(result, SeedIngestion) is (cause is None)
+    samples = prometheus_samples(metrics)
+    assert {
+        reason: samples[("ci_coordinator_webhook_refusals_total", (("reason", reason),))]
+        for reason in ("busy", "worker_failed", "store_unavailable", "other")
+    } == {
+        reason: int(reason == cause)
+        for reason in ("busy", "worker_failed", "store_unavailable", "other")
+    }
 
 
 def test_cancelled_admission_releases_the_process_gate_for_the_next_delivery(

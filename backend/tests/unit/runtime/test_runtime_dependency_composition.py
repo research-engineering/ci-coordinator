@@ -79,6 +79,7 @@ from ci_coordinator.runtime.maintenance_round import (
     MaintenanceOperation,
 )
 from ci_coordinator.runtime.reconciliation_service import PeriodicReconciliationService
+from ci_coordinator.runtime.webhook_admission import ProcessWebhookAdmission
 from ci_coordinator.runtime_settings import NonEnforcingRuntimeSettings, admit_runtime_settings
 from ci_coordinator.runtime_settings.contracts import (
     SecretValue,
@@ -205,10 +206,15 @@ def test_observation_composes_background_membership_and_independent_bounds(
     assert factory.call_count == 1
     routes = factory.call_args.args[0]
     assert type(routes) is HttpRouteDependencies
+    assert routes.webhook is not None
+    webhook_admission = routes.webhook.webhook_ingress
+    assert type(webhook_admission) is ProcessWebhookAdmission
+    metrics = observed["metrics"]
+    assert type(metrics) is RuntimeMetrics
+    assert webhook_admission._observe_refusal == metrics.webhook_refused
     assert type(observed["store"]) is TransactionalObservationStore
     assert type(observed["provider"]) is GitHubCiEconomicsSources
     assert type(observed["repository_access"]) is GitHubRepositoryAccess
-    assert type(observed["metrics"]) is RuntimeMetrics
     assert len(str(observed["worker_id"])) == 64
     assert bounded["ci_observation_discovery"][0] == 55
     assert bounded["ci_observation_gap_cleanup"][0] == 10
