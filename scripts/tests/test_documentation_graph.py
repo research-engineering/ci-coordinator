@@ -185,6 +185,41 @@ def test_invalid_link_forms_fail_closed(
 
 
 @pytest.mark.parametrize(
+    "destination",
+    (
+        "file:///docs/document.md",
+        "FILE:///docs/document.md",
+        "javascript:void",
+        "vbscript:void",
+        "data:text/plain,document",
+        "data:image/png;base64,AAAA",
+    ),
+)
+@pytest.mark.parametrize(
+    "markup",
+    ("[Target]({})", "![Target]({})", "[Target][reference]\n\n[reference]: {}", "<{}>"),
+    ids=("link", "image", "reference", "autolink"),
+)
+def test_schemes_that_the_parser_disables_are_still_rejected(
+    tmp_path: Path, markup: str, destination: str
+) -> None:
+    _write(tmp_path, "README.md", f"# Root\n\n{markup.format(destination)}\n")
+
+    issues = _issues(tmp_path, ("README.md",))
+
+    scheme = destination.partition(":")[0].lower()
+    assert any(issue.endswith(f"unsupported external scheme: {scheme}") for issue in issues)
+
+
+def test_a_scheme_in_code_is_not_a_link(tmp_path: Path) -> None:
+    _write(tmp_path, "README.md", "# Root\n\n`[Target](file:///docs/document.md)`\n")
+
+    summary = admit_documentation_graph(tmp_path, policy=_policy(), repository_paths=("README.md",))
+
+    assert (summary.local_link_count, summary.external_link_count) == (0, 0)
+
+
+@pytest.mark.parametrize(
     "html",
     (
         '<a href="docs/document.md">Document</a>',
