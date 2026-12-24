@@ -12,6 +12,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
+from contextvars import Context
 from pathlib import Path
 from typing import Final, cast
 
@@ -96,7 +97,9 @@ def test_registration_left_behind_is_reported_through_a_symlinked_temporary_dire
     owner.add_detached_worktree(owner.git(("rev-parse", "HEAD")).stdout.strip())
     _run([GIT, "-C", str(repository), "worktree", "lock", str(owner.worktree)])
 
-    result = owner.cleanup()
+    # Only a cleanup without a borrowed process scope may list registrations. A managed
+    # test run lends its own scope, so leave that scope for this one call.
+    result = Context().run(owner.cleanup)
 
     assert (result.state, result.residual_registration) == ("failed", True)
     listed = _run([GIT, "-C", str(repository), "worktree", "list", "--porcelain"]).stdout
