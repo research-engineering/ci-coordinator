@@ -10,6 +10,7 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import takewhile
 from pathlib import Path
 from typing import Final, Protocol
 
@@ -399,21 +400,20 @@ class ComposeProject:
         protected_path: str | None,
     ) -> None:
         container_id = self._service_container_id(service)
-        status = self._checked(("docker", "exec", container_id, "cat", "/proc/1/status")).stdout
-        fields = {
-            key: value.strip()
-            for line in status.splitlines()
-            for key, separator, value in (line.partition(":"),)
-            if separator
-        }
-        expected_identity = "\t".join([str(expected_uid)] * 4)
-        if (
-            fields.get("Uid") != expected_identity
-            or fields.get("Gid") != expected_identity
-            or fields.get("CapEff") != "0000000000000000"
-            or fields.get("NoNewPrivs") != "1"
+        # The provider starts the healthcheck beside PID 1, so the entrypoint's
+        # privilege drop proves nothing about it. Observe the same launcher.
+        healthcheck = self._checked(
+            ("docker", "inspect", "--format", "{{json .Config.Healthcheck.Test}}", container_id)
+        ).stdout
+        for subject, launcher, status_path in (
+            ("runtime", (), "/proc/1/status"),
+            ("healthcheck", _healthcheck_launcher(healthcheck), "/proc/self/status"),
         ):
-            raise ComposeError(f"{service} runtime privilege boundary is invalid")
+            status = self._checked(
+                ("docker", "exec", container_id, *launcher, "cat", status_path)
+            ).stdout
+            if not _is_unprivileged(status, expected_uid):
+                raise ComposeError(f"{service} {subject} privilege boundary is invalid")
         if protected_path is None:
             return
         metadata = self._checked(
@@ -608,6 +608,42 @@ def _provider_operation(argv: Sequence[str]) -> str:
     if argv and argv[0] == "docker" and len(argv) > 1 and argv[1] in _DOCKER_OPERATIONS:
         return f"Docker {argv[1]}"
     return "Development provider command"
+
+
+def _is_unprivileged(status: str, expected_uid: int) -> bool:
+    fields = {
+        key: value.strip()
+        for line in status.splitlines()
+        for key, separator, value in (line.partition(":"),)
+        if separator
+    }
+    expected_identity = "\t".join([str(expected_uid)] * 4)
+    return (
+        fields.get("Uid") == expected_identity
+        and fields.get("Gid") == expected_identity
+        and fields.get("CapEff") == "0000000000000000"
+        and fields.get("NoNewPrivs") == "1"
+    )
+
+
+def _healthcheck_launcher(raw: str) -> tuple[str, ...]:
+    try:
+        test: object = json.loads(raw)
+    except json.JSONDecodeError:
+        test = None
+    if (
+        not isinstance(test, list)
+        or len(test) < 2
+        or test[0] != "CMD"
+        or not all(isinstance(argument, str) for argument in test)
+    ):
+        raise ComposeError(
+            "container healthcheck is invalid", reason=Reason.INVALID_PROVIDER_RESPONSE
+        )
+    if test[1] != "setpriv":
+        return ()
+    options = takewhile(lambda argument: argument.startswith("--"), test[2:])
+    return ("setpriv", *options)
 
 
 def _parse_service_status(raw: str) -> tuple[ServiceStatus, ...]:

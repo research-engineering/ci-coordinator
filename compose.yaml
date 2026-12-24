@@ -148,6 +148,14 @@ services:
     healthcheck:
       test:
         - CMD
+        # Docker starts the probe as the container user, outside the entrypoint.
+        # Repeat the entrypoint's privilege drop before application code runs.
+        - setpriv
+        - --reuid=65532
+        - --regid=65532
+        - --clear-groups
+        - --bounding-set=-all
+        - --no-new-privs
         - python
         - -m
         - ci_coordinator.runtime.healthcheck

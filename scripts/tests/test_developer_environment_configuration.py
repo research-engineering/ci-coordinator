@@ -280,6 +280,22 @@ def test_runtime_services_copy_file_secrets_into_private_tmpfs() -> None:
         "exec python -m ci_coordinator.runtime"
     )
 
+    entrypoint = (REPO_ROOT / "docker/development/secret-entrypoint.sh").read_text()
+    privilege_drop = shlex.split(
+        entrypoint[entrypoint.index("exec setpriv") :]
+        .replace("\\\n", " ")
+        .replace("$runtime_uid", "65532")
+        .replace("$runtime_gid", "65532")
+    )
+    assert privilege_drop[0] == "exec" and privilege_drop[-1] == "$@"
+    assert services["backend"]["healthcheck"]["test"] == [
+        "CMD",
+        *privilege_drop[1:-1],
+        "python",
+        "-m",
+        "ci_coordinator.runtime.healthcheck",
+    ]
+
     frontend_healthcheck = services["frontend"]["healthcheck"]["test"]
     assert frontend_healthcheck[:2] == ["CMD", "node"]
     assert (

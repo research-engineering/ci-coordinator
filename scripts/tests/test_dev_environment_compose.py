@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 from scripts.dev_environment.compose import (
     _FILE_PRESENCE_COMMAND,
     CommandResult,
@@ -17,6 +18,26 @@ from scripts.dev_environment.compose import (
 )
 from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
 from scripts.dev_environment.secrets import ensure_instance_state
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_PROTECTED_PATH = "/run/ci-coordinator-secrets/runtime-dsn"
+_PRIVILEGE_DROP = (
+    "setpriv",
+    "--reuid=65532",
+    "--regid=65532",
+    "--clear-groups",
+    "--bounding-set=-all",
+    "--no-new-privs",
+)
+_PRIVILEGED = {"Uid": "0", "Gid": "0", "CapEff": "00000000a80425fb", "NoNewPrivs": "0"}
+_UNPRIVILEGED = {"Uid": "65532", "Gid": "65532", "CapEff": "0000000000000000", "NoNewPrivs": "1"}
+
+
+def _declared_healthcheck(service: str) -> list[str]:
+    compose = YAML(typ="safe").load(_REPO_ROOT / "compose.yaml")
+    test = compose["services"][service]["healthcheck"]["test"]
+    assert isinstance(test, list)
+    return test
 
 
 class FakeRunner:
@@ -30,7 +51,10 @@ class FakeRunner:
         interrupt_stream: bool = False,
         compose_version: str = "5.3.0",
         port_host: str = "127.0.0.1",
-        runtime_valid: bool = True,
+        runtime_status: Mapping[str, str] | None = None,
+        healthcheck_status: Mapping[str, str] | None = None,
+        container_user_status: Mapping[str, str] = _PRIVILEGED,
+        healthcheck: object = None,
         failing_operation: str | None = None,
     ) -> None:
         self.identity = identity
@@ -40,7 +64,10 @@ class FakeRunner:
         self.interrupt_stream = interrupt_stream
         self.compose_version = compose_version
         self.port_host = port_host
-        self.runtime_valid = runtime_valid
+        self.runtime_status = {**_UNPRIVILEGED, **(runtime_status or {})}
+        self.healthcheck_status = {**_UNPRIVILEGED, **(healthcheck_status or {})}
+        self.container_user_status = container_user_status
+        self.healthcheck = _declared_healthcheck("backend") if healthcheck is None else healthcheck
         self.failing_operation = failing_operation
         self.calls: list[tuple[tuple[str, ...], Path, bool, Mapping[str, str]]] = []
 
@@ -79,14 +106,16 @@ class FakeRunner:
             ("ps", "--quiet", "frontend"),
         }:
             return CommandResult(0, "a" * 64 + "\n")
-        if args[:3] == ("docker", "exec", "a" * 64) and args[-1] == "/proc/1/status":
-            capability = "0000000000000000" if self.runtime_valid else "0000000000000001"
+        if args[-2:] == ("{{json .Config.Healthcheck.Test}}", "a" * 64):
+            return CommandResult(0, json.dumps(self.healthcheck) + "\n")
+        if args == ("docker", "exec", "a" * 64, "cat", "/proc/1/status"):
+            return CommandResult(0, _process_status(self.runtime_status))
+        if args[:3] == ("docker", "exec", "a" * 64) and args[-2:] == ("cat", "/proc/self/status"):
+            # Without a launcher the provider starts the probe as the container user.
+            dropped = args[3:-2] == _PRIVILEGE_DROP
             return CommandResult(
                 0,
-                "Uid:\t65532\t65532\t65532\t65532\n"
-                "Gid:\t65532\t65532\t65532\t65532\n"
-                f"CapEff:\t{capability}\n"
-                "NoNewPrivs:\t1\n",
+                _process_status(self.healthcheck_status if dropped else self.container_user_status),
             )
         if args[:3] == ("docker", "exec", "a" * 64) and "--format=%u:%g:%a:%F" in args:
             return CommandResult(0, "65532:65532:400:regular file\n")
@@ -130,6 +159,13 @@ class FakeRunner:
             }:
                 return CommandResult(0)
         raise AssertionError(f"unexpected command: {args!r}")
+
+
+def _process_status(fields: Mapping[str, str]) -> str:
+    return "".join(
+        f"{key}:\t" + "\t".join([value] * (4 if key in {"Uid", "Gid"} else 1)) + "\n"
+        for key, value in fields.items()
+    )
 
 
 @pytest.fixture
@@ -421,35 +457,83 @@ def test_diagnostic_identity_matches_quiet_identity_under_compose_truncation(
     assert backend.container_id == "a" * 64
 
 
-def test_runtime_boundary_admits_exact_pid_and_tmpfs_secret_identity(
+def test_runtime_boundary_admits_exact_pid_healthcheck_and_tmpfs_secret_identity(
     prepared: tuple[InstanceIdentity, dict[str, str]],
 ) -> None:
     identity, environment = prepared
-    project = ComposeProject(identity, environment, runner=FakeRunner(identity))
+    runner = FakeRunner(identity)
+    project = ComposeProject(identity, environment, runner=runner)
 
-    project.assert_runtime_boundary(
-        "backend",
-        expected_uid=65_532,
-        protected_path="/run/ci-coordinator-secrets/runtime-dsn",
-    )
+    project.assert_runtime_boundary("backend", expected_uid=65_532, protected_path=_PROTECTED_PATH)
+
+    assert [call[0][3:] for call in runner.calls if call[0][:2] == ("docker", "exec")] == [
+        ("cat", "/proc/1/status"),
+        (*_PRIVILEGE_DROP, "cat", "/proc/self/status"),
+        ("stat", "--format=%u:%g:%a:%F", _PROTECTED_PATH),
+    ]
 
 
-def test_runtime_boundary_rejects_residual_capability(
+def test_runtime_boundary_admits_a_healthcheck_started_as_the_unprivileged_container_user(
     prepared: tuple[InstanceIdentity, dict[str, str]],
+) -> None:
+    identity, environment = prepared
+    status = {**_UNPRIVILEGED, "Uid": "1000", "Gid": "1000"}
+    runner = FakeRunner(
+        identity,
+        runtime_status=status,
+        container_user_status=status,
+        healthcheck=_declared_healthcheck("frontend"),
+    )
+    project = ComposeProject(identity, environment, runner=runner)
+
+    project.assert_runtime_boundary("frontend", expected_uid=1_000, protected_path=None)
+
+    assert [call[0][3:] for call in runner.calls if call[0][:2] == ("docker", "exec")] == [
+        ("cat", "/proc/1/status"),
+        ("cat", "/proc/self/status"),
+    ]
+
+
+@pytest.mark.parametrize("subject", ["runtime", "healthcheck"])
+@pytest.mark.parametrize("field", ["Uid", "Gid", "CapEff", "NoNewPrivs"])
+def test_runtime_boundary_rejects_each_residual_privilege(
+    prepared: tuple[InstanceIdentity, dict[str, str]], subject: str, field: str
+) -> None:
+    identity, environment = prepared
+    residual = {field: _PRIVILEGED[field]}
+    runner = FakeRunner(
+        identity,
+        runtime_status=residual if subject == "runtime" else None,
+        healthcheck_status=residual if subject == "healthcheck" else None,
+    )
+    project = ComposeProject(identity, environment, runner=runner)
+
+    with pytest.raises(ComposeError, match=f"^backend {subject} privilege boundary is invalid$"):
+        project.assert_runtime_boundary(
+            "backend", expected_uid=65_532, protected_path=_PROTECTED_PATH
+        )
+
+
+@pytest.mark.parametrize(
+    ("healthcheck", "failure"),
+    [
+        (["CMD", "python", "-m", "ci_coordinator.runtime.healthcheck"], "privilege boundary"),
+        (["CMD", *_PRIVILEGE_DROP[:-1], "python"], "privilege boundary"),
+        (["CMD-SHELL", "setpriv --reuid=65532 python"], "healthcheck is invalid"),
+        (["NONE"], "healthcheck is invalid"),
+        ([], "healthcheck is invalid"),
+    ],
+)
+def test_runtime_boundary_rejects_a_healthcheck_outside_the_privilege_drop(
+    prepared: tuple[InstanceIdentity, dict[str, str]], healthcheck: list[str], failure: str
 ) -> None:
     identity, environment = prepared
     project = ComposeProject(
-        identity,
-        environment,
-        runner=FakeRunner(identity, runtime_valid=False),
+        identity, environment, runner=FakeRunner(identity, healthcheck=healthcheck)
     )
 
-    with pytest.raises(ComposeError, match="privilege boundary"):
-        project.assert_runtime_boundary(
-            "backend",
-            expected_uid=65_532,
-            protected_path="/run/ci-coordinator-secrets/runtime-dsn",
-        )
+    with pytest.raises(ComposeError, match=failure):
+        project.assert_runtime_boundary("backend", expected_uid=65_532, protected_path=None)
 
 
 def test_service_runtime_identity_uses_container_and_start_timestamp(
