@@ -54,9 +54,12 @@ _PROVIDER_ENVIRONMENT_KEYS: Final = frozenset(
     }
 )
 _OBSERVATION_TIMEOUT_SECONDS: Final = 30.0
+_BUILD_TIMEOUT_SECONDS: Final = 300.0
 _START_TIMEOUT_SECONDS: Final = 300.0
 _STOP_TIMEOUT_SECONDS: Final = 120.0
-_COMPOSE_OPERATIONS: Final = frozenset({"config", "down", "port", "ps", "stop", "up", "version"})
+_COMPOSE_OPERATIONS: Final = frozenset(
+    {"build", "config", "down", "port", "ps", "stop", "up", "version"}
+)
 _DOCKER_OPERATIONS: Final = frozenset({"exec", "inspect", "network", "ps", "volume"})
 _FILE_PRESENCE_COMMAND: Final = (
     'if [ -f "$1" ]; then printf "present\\n"; '
@@ -199,6 +202,11 @@ class ComposeProject:
 
     def up(self) -> LocalEndpoints:
         self.validate()
+        # A failed image build must leave the running backend in service.
+        self._checked(
+            (*self._compose_prefix(), "build"),
+            timeout_seconds=_BUILD_TIMEOUT_SECONDS,
+        )
         # Reapplying the database ACL requires the runtime principal to be
         # drained. Stop its client without replacing PostgreSQL or its volume.
         self._checked(
@@ -210,7 +218,6 @@ class ComposeProject:
                 *self._compose_prefix(),
                 "up",
                 "--detach",
-                "--build",
                 "--wait",
                 "--wait-timeout",
                 "240",

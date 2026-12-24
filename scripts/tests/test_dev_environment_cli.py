@@ -253,7 +253,14 @@ def test_an_unsafe_lock_file_is_invalid_state_and_not_an_argument_error(tmp_path
 @pytest.mark.parametrize(
     "operation,plan,reason,command,status",
     [
-        ("up", {"fail": {"compose up": 17}}, "provider_command_failed", "Docker Compose up", 17),
+        (
+            "up",
+            {"fail": {"compose build": 17}},
+            "provider_command_failed",
+            "Docker Compose build",
+            17,
+        ),
+        ("up", {"fail": {"compose up": 1}}, "provider_command_failed", "Docker Compose up", 1),
         (
             "up",
             {"fail": {"compose config": 15}},
@@ -277,6 +284,7 @@ def test_an_unsafe_lock_file_is_invalid_state_and_not_an_argument_error(tmp_path
     ],
     ids=[
         "failed-build",
+        "failed-start",
         "invalid-model",
         "failed-query",
         "failed-status",

@@ -128,8 +128,9 @@ terminal and wait for its successful completion, then apply the new model:
 mise run dev:up
 ```
 
-`dev:up` validates before changing resources, stops the backend to drain its
-database connections, then reapplies migrations and runtime access before
+`dev:up` validates the model and builds the images before changing resources, so a
+failed build leaves the running services in place. It then stops the backend to
+drain its database connections and reapplies migrations and runtime access before
 starting it again. PostgreSQL, existing volumes and credentials are preserved. Use
 `dev:down -- --stop-watch` from another terminal when the intended operation is
 shutdown of the whole stack. Ordinary shutdown preserves data. `dev:reset` is

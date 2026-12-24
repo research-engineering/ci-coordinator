@@ -35,7 +35,7 @@ from pathlib import Path
 home = Path(__file__).resolve().parent
 plan = json.loads((home / "plan.json").read_text())
 arguments = sys.argv[1:]
-names = "version config stop up down port watch logs ps network volume inspect".split()
+names = "version config build stop up down port watch logs ps network volume inspect".split()
 label = next(name for name in names if name in arguments)
 if arguments[0] == "compose":
     label = "compose " + label
@@ -248,6 +248,7 @@ def _await(condition: Callable[[], bool]) -> None:
 @pytest.mark.parametrize(
     "operation,provider",
     [
+        ("up", "compose build"),
         ("up", "compose stop"),
         ("up", "compose up"),
         ("watch", "compose up"),

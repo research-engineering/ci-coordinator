@@ -141,7 +141,8 @@ class FakeRunner:
                 ("stop", "backend"),
                 ("down", "--remove-orphans"),
                 ("down", "--volumes", "--remove-orphans"),
-                ("up", "--detach", "--build", "--wait", "--wait-timeout", "240"),
+                ("build",),
+                ("up", "--detach", "--wait", "--wait-timeout", "240"),
             }:
                 return CommandResult(0)
         raise AssertionError(f"unexpected command: {args!r}")
@@ -189,16 +190,16 @@ def test_up_uses_exact_project_and_discovers_dynamic_ports(
         )
         for call in compose_calls
     )
-    assert any("--wait" in call and "--build" in call for call in compose_calls)
     operations = [call[call.index("--file") + 2 :] for call in compose_calls]
-    assert operations[:3] == [
+    assert operations[:4] == [
         ("config", "--quiet"),
+        ("build",),
         ("stop", "backend"),
-        ("up", "--detach", "--build", "--wait", "--wait-timeout", "240"),
+        ("up", "--detach", "--wait", "--wait-timeout", "240"),
     ]
 
 
-@pytest.mark.parametrize("failed_phase", ["config", "stop"])
+@pytest.mark.parametrize("failed_phase", ["config", "build", "stop"])
 def test_up_does_not_cross_a_failed_admission_or_runtime_stop(
     prepared: tuple[InstanceIdentity, dict[str, str]], failed_phase: str
 ) -> None:
@@ -210,7 +211,7 @@ def test_up_does_not_cross_a_failed_admission_or_runtime_stop(
         project.up()
 
     assert not any("up" in call[0] for call in runner.calls)
-    if failed_phase == "config":
+    if failed_phase != "stop":
         assert not any("stop" in call[0] for call in runner.calls)
     assert not any("down" in call[0] or "--volumes" in call[0] for call in runner.calls)
 
