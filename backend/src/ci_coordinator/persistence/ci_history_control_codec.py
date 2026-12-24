@@ -23,6 +23,7 @@ from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.kernel.canonical_json import MAX_SAFE_JSON_INTEGER
 from ci_coordinator.persistence.canonical_row import (
     decode_canonical_object,
+    decoding_stored_row,
     encode_canonical_object,
     require_bytes,
 )
@@ -69,6 +70,7 @@ def encode_history_dataset(dataset: HistoryDataset) -> dict[str, object]:
     }
 
 
+@decoding_stored_row()
 def decode_history_dataset(row: Mapping[str, object] | RowMapping) -> HistoryDataset:
     columns = _DatasetColumns.model_validate(
         {name: row.get(name) for name in _DatasetColumns.model_fields}
@@ -180,6 +182,7 @@ def encode_history_scan(state: HistoryScanState) -> dict[str, object]:
     }
 
 
+@decoding_stored_row()
 def decode_history_scan(row: Mapping[str, object] | RowMapping) -> HistoryScanState:
     raw = require_bytes(row.get("state_canonical"), "history scan")
     decode_canonical_object(raw, maximum_bytes=MAX_HISTORY_SCAN_BYTES, context="history scan")

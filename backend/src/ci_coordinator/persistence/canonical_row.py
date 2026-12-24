@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from hashlib import sha256
 from typing import cast
 
@@ -15,6 +16,15 @@ _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 class CanonicalRowCodecError(ValueError):
     pass
+
+
+@contextmanager
+def decoding_stored_row() -> Iterator[None]:
+    """Report stored values that break a domain type rule as a codec error, not as a defect."""
+    try:
+        yield
+    except (OverflowError, TypeError) as error:
+        raise CanonicalRowCodecError("stored row contradicts its domain types") from error
 
 
 def encode_canonical_object(value: object, *, maximum_bytes: int, context: str) -> bytes:

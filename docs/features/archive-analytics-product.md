@@ -208,8 +208,10 @@ requires `generation`, `createdFrom`, `createdUntil`; optional `workflowId`,
 OpenAPI bounds. Use exact UTC-midnight ISO timestamps. Authentication is audit
 session/bearer plus current repository authorization. Unknown/duplicate inputs
 return 400; authentication/access/dependency errors retain 401/403/503 and
-no-store. A supported read returns `{outcome: available, report, unavailable:
-null}`; a typed budget/generation/data limitation returns HTTP 200 with
+no-store. A foreign store result or a failed calculation is a redacted 500 with
+one private diagnostic, not a temporary 503. A supported read returns
+`{outcome: available, report, unavailable: null}`; a typed
+budget/generation/data limitation returns HTTP 200 with
 `{outcome: unavailable, report: null, unavailable: {reason}}`. Forecast and
 degradation statuses are independent inside the report. All keys are camelCase;
 units/population/query/map/revisions/cutoff accompany the values.

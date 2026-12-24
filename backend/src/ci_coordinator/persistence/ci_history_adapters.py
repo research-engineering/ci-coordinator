@@ -71,7 +71,7 @@ class TransactionalHistoryStore:
         self._unit_of_work = unit_of_work
 
     async def configure_history(self, command: ConfigureHistory) -> HistoryConfigurationResult:
-        async with self._transaction() as transaction:
+        async with self._request_transaction() as transaction:
             result = await configure_history(
                 transaction.history_connection, transaction.history_audit, command
             )
@@ -80,7 +80,7 @@ class TransactionalHistoryStore:
             return result
 
     async def history_status(self, scope: RepositoryScope) -> HistoryStatus:
-        async with self._transaction() as transaction:
+        async with self._request_transaction() as transaction:
             return await history_status(transaction.history_connection, scope)
 
     async def expire_details(self) -> int:
@@ -91,7 +91,7 @@ class TransactionalHistoryStore:
             return expired
 
     async def repair_history_gaps(self, command: RepairHistoryGaps) -> HistoryGapRepairResult:
-        async with self._transaction() as transaction:
+        async with self._request_transaction() as transaction:
             result = await repair_history_gaps(
                 transaction.history_connection, transaction.history_audit, command
             )
@@ -235,8 +235,18 @@ class TransactionalHistoryStore:
 
     @asynccontextmanager
     async def _transaction(self) -> AsyncIterator[PostgresHistoryUnitOfWork]:
+        """Fail one background item, not its whole lane, when an operation raises a TypeError."""
+        try:
+            async with self._request_transaction() as transaction:
+                yield transaction
+        except TypeError as error:
+            raise CiEconomicsStoreUnavailable("history transaction unavailable") from error
+
+    @asynccontextmanager
+    async def _request_transaction(self) -> AsyncIterator[PostgresHistoryUnitOfWork]:
+        """Report failed storage or contradictory rows; leave any other error to the caller."""
         try:
             async with self._unit_of_work() as transaction:
                 yield transaction
-        except (PersistenceError, SQLAlchemyError, TypeError, ValueError) as error:
+        except (PersistenceError, SQLAlchemyError, ValueError) as error:
             raise CiEconomicsStoreUnavailable("history transaction unavailable") from error

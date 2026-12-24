@@ -91,7 +91,7 @@ def test_independent_applied_policy_operands_cannot_be_omitted_or_substituted(
         DetailRetentionPolicy.default(),
         DetailPolicyReference("repository_override", 4),
     )
-    with pytest.raises((ValueError, TypeError)):
+    with pytest.raises(ValueError):
         decode_history_retention({**encode_history_retention(retention), field: value})
 
 
@@ -100,7 +100,7 @@ def test_never_imported_state_does_not_acquire_a_policy_or_import_clock() -> Non
     row = encode_history_retention(prior)
     assert decode_history_retention(row) == prior
     assert row["detail_first_imported_at"] is None
-    with pytest.raises((TypeError, ValueError)):
+    with pytest.raises(ValueError):
         decode_history_retention({**row, "detail_first_imported_at": ARCHIVE_TIME})
 
 

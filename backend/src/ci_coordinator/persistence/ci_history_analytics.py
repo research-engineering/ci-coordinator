@@ -46,7 +46,7 @@ class TransactionalHistoryAnalyticsStore:
                 connection = transaction.history_connection
                 await connection.execute(select(func.set_config("statement_timeout", "5000", True)))
                 return await _read_snapshot(connection, query, mapping)
-        except (SQLAlchemyError, PersistenceError, ValueError, TypeError, OverflowError) as error:
+        except (SQLAlchemyError, PersistenceError, ValueError) as error:
             raise CiEconomicsStoreUnavailable("archive analytics unavailable") from error
 
 

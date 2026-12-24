@@ -49,10 +49,8 @@ def test_authorized_query_and_mapping_bind_every_returned_snapshot() -> None:
     store.read_analytics.return_value = AnalyticsRead(
         analytics_snapshot(query=analytics_query(repository_id=999)), False
     )
-    assert isinstance(
-        asyncio.run(service.read(actor="operator", query=analytics_query())),
-        CiEconomicsReadUnavailable,
-    )
+    with pytest.raises(RuntimeError, match="crosses query scope"):
+        asyncio.run(service.read(actor="operator", query=analytics_query()))
 
 
 @pytest.mark.parametrize("incomplete", [False, True])

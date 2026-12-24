@@ -22,17 +22,17 @@ class TransactionalHistoryReadStore(TransactionalHistoryStore):
     async def read_history(
         self, query: HistoryReadQuery, cursor: HistoryReadCursor | None
     ) -> HistoryReadPage | HistoryReadRejected:
-        async with self._transaction() as transaction:
+        async with self._request_transaction() as transaction:
             return await read_history(transaction.history_connection, query, cursor)
 
     async def preview_retention(
         self, selection: HistoryRetentionSelection
     ) -> HistoryRetentionPreview | None:
-        async with self._transaction() as transaction:
+        async with self._request_transaction() as transaction:
             return await preview_history_retention(transaction.history_connection, selection)
 
     async def apply_retention(self, command: ApplyHistoryRetention) -> HistoryRetentionResult:
-        async with self._transaction() as transaction:
+        async with self._request_transaction() as transaction:
             result = await apply_history_retention(
                 transaction.history_connection, transaction.history_audit, command
             )
