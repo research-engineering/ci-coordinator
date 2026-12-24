@@ -176,7 +176,23 @@ def pytest_runtestloop(session: pytest.Session) -> Generator[None, object, objec
         _emit(session, "test_loop_finished")
 
 
+def _uncombined_coverage(config: pytest.Config) -> list[str]:
+    """Name the data files that pytest-cov kept because it could not read them."""
+    controller = getattr(config.pluginmanager.get_plugin("_cov"), "cov_controller", None)
+    if controller is None:
+        return []
+    data_file = Path(controller.cov.get_option("run:data_file"))
+    return sorted(path.name for path in data_file.parent.glob(f"{data_file.name}.*"))
+
+
 def pytest_sessionfinish(session: pytest.Session) -> None:
+    uncombined = _uncombined_coverage(session.config)
+    if uncombined and session.exitstatus == pytest.ExitCode.OK:
+        # coverage.py only warns here, so lost measurements would look like a passed run.
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_line(f"\nunreadable coverage data files: {', '.join(uncombined)}")
     borrow = session.config.stash.get(_MANAGED, None)
     if borrow is not None:
         session.exitstatus = borrow.completion_status(session.exitstatus)

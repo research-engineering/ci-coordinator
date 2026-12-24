@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
+from coverage import CoverageData
 from scripts import python_coverage_diagnostics as diagnostics
 from scripts.bounded_process import current_process_scope, spawn
 from scripts.dev_environment.environment import MANAGED_PROCESS_ARGUMENT
@@ -310,3 +311,87 @@ def test_native_unmanaged_diagnostics_does_not_import_managed_environment(tmp_pa
     )
     assert result.status == 0 and result.error is None, result.stderr
     assert '"coveragePhase": "session_finished"' in result.stdout
+
+
+# A child that dies while it writes: its database promises pages that the file does not have.
+_CHILD_KILLED_WHILE_WRITING = """
+import os, signal
+import coverage
+current = coverage.Coverage.current()
+if current is not None:
+    path = current.get_data().data_filename()
+    os.truncate(path, os.path.getsize(path) // 2)
+os.kill(os.getpid(), signal.SIGKILL)
+"""
+_CHILD_WITH_PACKAGE_CODE = "from ci_coordinator.kernel import canonical_json"
+
+
+@pytest.mark.parametrize(
+    ("child", "status", "tooling", "damage", "passes"),
+    [
+        pytest.param(_CHILD_KILLED_WHILE_WRITING, -9, True, False, True, id="killed-tooling-child"),
+        pytest.param(
+            _CHILD_KILLED_WHILE_WRITING, -9, False, False, False, id="killed-measured-child"
+        ),
+        pytest.param(_CHILD_WITH_PACKAGE_CODE, 0, False, False, True, id="finished-child"),
+        pytest.param(
+            _CHILD_WITH_PACKAGE_CODE, 0, False, True, False, id="finished-child-damaged-data"
+        ),
+    ],
+)
+def test_only_lost_coverage_data_fails_a_passed_run(
+    tmp_path: Path, child: str, status: int, tooling: bool, damage: bool, passes: bool
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    configuration = root / "backend/pyproject.toml"
+    test = tmp_path / "test_case.py"
+    test.write_text(
+        "import os, subprocess, sys\nfrom pathlib import Path\n"
+        "def test_case():\n"
+        f"    child = subprocess.run([sys.executable, '-c', {child!r}], check=False)\n"
+        f"    assert child.returncode == {status}\n"
+        f"    if {damage}:\n"
+        "        data, = Path(__file__).parent.glob('.coverage.*')\n"
+        "        os.truncate(data, data.stat().st_size // 2)\n"
+    )
+    # The unclosed database fails a run only when it is collected late, so collect it early.
+    (tmp_path / "conftest.py").write_text(
+        "import gc, pytest\n"
+        "@pytest.hookimpl(wrapper=True, tryfirst=True)\n"
+        "def pytest_runtestloop():\n"
+        "    result = yield\n"
+        "    gc.collect()\n"
+        "    return result\n"
+    )
+    data = tmp_path / ".coverage"
+    result = spawn(
+        sys.executable,
+        (
+            *("-m", "pytest", "-c", str(configuration), f"--rootdir={tmp_path}"),
+            *("-p", "no:cacheprovider", "-p", "scripts.python_coverage_diagnostics"),
+            *(("-p", "scripts.tests.conftest") if tooling else ()),
+            *("--cov=ci_coordinator", "--cov-branch", f"--cov-config={configuration}"),
+            *("--cov-report=", "--cov-fail-under=0", "--color=no", "-q", str(test)),
+        ),
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join((str(root), str(root / "backend/src"))),
+            "PYTEST_ADDOPTS": "",
+            "COVERAGE_FILE": str(data),
+        },
+        max_buffer=1024 * 1024,
+        timeout_seconds=60,
+    )
+    assert "1 passed" in result.stdout, result.stdout + result.stderr
+    unread = [path.name for path in tmp_path.glob(".coverage.*")]
+    assert result.status == (0 if passes else 1), result.stdout + result.stderr
+    assert len(unread) == (0 if passes else 1)
+    assert ("unreadable coverage data files: " in result.stdout) is not passes
+    assert all(name in result.stdout for name in unread)
+    if child == _CHILD_WITH_PACKAGE_CODE and passes:
+        combined = CoverageData(basename=str(data))
+        combined.read()
+        measured = {Path(name).as_posix() for name in combined.measured_files()}
+        combined.close(force=True)
+        assert any(name.endswith("ci_coordinator/kernel/canonical_json.py") for name in measured)

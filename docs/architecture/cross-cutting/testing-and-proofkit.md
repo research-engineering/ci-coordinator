@@ -112,6 +112,12 @@ coverage policy, and neither is a claim of semantic adequacy. Requirement
 falsifiers, mutation tests, and external admission remain independently
 necessary.
 
+Python children of backend tests are measured too. Children of `scripts/tests`
+are not: many of them are stopped on purpose, and a signal that arrives while a
+measured child writes its data file damages that file. Package code that only
+such a child would run therefore needs a backend test. A coverage data file that
+cannot be read fails the run instead of silently lowering the score.
+
 `backend/pyproject.toml`, `backend/requirements-dev.lock`, and `backend/uv.lock`
 own dependency truth. Installation proof MUST synchronize a clean environment
 from locked dependencies; a globally installed package is not evidence.
