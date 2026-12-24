@@ -23,26 +23,37 @@ def _imports() -> dict[str, object]:
     }
 
 
-def run(app: object, **options: object) -> None:
-    import asyncio
+class Config:
+    def __init__(self, app: object, **options: object) -> None:
+        self.app = app
+        self.options = options
 
-    from anyio import CapacityLimiter, to_process
 
-    async def observe() -> tuple[object, object]:
-        limiter = CapacityLimiter(1)
-        first = await to_process.run_sync(_imports, cancellable=True, limiter=limiter)
-        second = await to_process.run_sync(_imports, cancellable=True, limiter=limiter)
-        return first, second
+class Server:
+    def __init__(self, config: Config) -> None:
+        self.config = config
 
-    first, second = asyncio.run(observe())
-    print(
-        json.dumps(
-            {
-                "parent": _imports(),
-                "children": [first, second],
-                "app_type": [type(app).__module__, type(app).__name__],
-                "options": options,
-            },
-            sort_keys=True,
+    def run(self) -> None:
+        import asyncio
+
+        from anyio import CapacityLimiter, to_process
+
+        async def observe() -> tuple[object, object]:
+            limiter = CapacityLimiter(1)
+            first = await to_process.run_sync(_imports, cancellable=True, limiter=limiter)
+            second = await to_process.run_sync(_imports, cancellable=True, limiter=limiter)
+            return first, second
+
+        first, second = asyncio.run(observe())
+        app = self.config.app
+        print(
+            json.dumps(
+                {
+                    "parent": _imports(),
+                    "children": [first, second],
+                    "app_type": [type(app).__module__, type(app).__name__],
+                    "options": self.config.options,
+                },
+                sort_keys=True,
+            )
         )
-    )
