@@ -16,6 +16,13 @@ type HistoryGapReason = Literal[
     "incomparable",
     "provider_deferred",
 ]
+type HistoryRecheckGapReason = Literal[
+    "provider_not_found",
+    "retry_exhausted",
+    "job_population_incomplete",
+    "incomparable",
+    "provider_deferred",
+]
 
 
 class HistoryGap(EconomicsPayloadModel):
@@ -55,9 +62,7 @@ class HistoryRecheckGap(EconomicsPayloadModel):
     workflow_id: ObservationPositiveId = Field(alias="workflowId")
     run_attempt: ObservationPositiveId = Field(alias="runAttempt")
     run_created_at: ArchiveInstant = Field(alias="runCreatedAt")
-    reason: Literal[
-        "provider_not_found", "retry_exhausted", "job_population_incomplete", "incomparable"
-    ]
+    reason: HistoryRecheckGapReason
 
     @property
     def scope(self) -> RepositoryScope:

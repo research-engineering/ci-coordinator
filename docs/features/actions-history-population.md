@@ -272,6 +272,17 @@ its attempts or deadline. Reserve is admission policy, not a promise to absorb
 unbounded provider traffic. Full admission records visible degradation and
 never reports successful collection.
 
+A run that is not finished, for example one that waits for an approval, keeps
+its queue entry while at most 192 runs are pending, and a repair-only run while
+at most 96 repair runs are. Above that occupancy the next read that still finds
+it unfinished records a durable `provider_deferred` gap for the exact attempt
+and releases the entry in the same transaction. The last quarter of each limit
+therefore stays available to runs that can be read, so waiting runs cannot stop
+the import or the discovery of the repository. If the gap quota is exhausted,
+the run keeps waiting. A completion event, recent discovery or an administrator
+retry of the recorded gap admits the attempt again; until its complete facts are
+retained, the gap stays unresolved.
+
 Historical traversal and recheck collection receive separate bounded turns
 within the existing maintenance service. Its runtime callback drains each lane
 independently for at most 16 items inside one 45-second budget; the existing

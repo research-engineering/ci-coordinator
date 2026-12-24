@@ -20,16 +20,20 @@ from ci_coordinator.ci_economics.history_attempts import HistoryAttemptCursor
 from ci_coordinator.ci_economics.history_commands import ConfigureHistory, HistoryConfigured
 from ci_coordinator.ci_economics.history_configuration import HistoryConfiguration
 from ci_coordinator.ci_economics.history_rechecks import (
+    MAX_HISTORY_RECHECK_RUNS,
+    MAX_HISTORY_REPAIR_RUNS,
     HistoryRecheckClaim,
     HistoryRecheckHint,
     HistoryRecheckSource,
     HistoryRecheckState,
+    initial_history_recheck,
 )
 from ci_coordinator.ci_economics.observation_scan import ObservationLease
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.persistence import ci_history_recheck_completion
 from ci_coordinator.persistence.ci_history_codec import encode_archive_statistics
 from ci_coordinator.persistence.ci_history_control_codec import encode_history_dataset
+from ci_coordinator.persistence.ci_history_read_codec import read_history_gap
 from ci_coordinator.persistence.ci_history_recheck_codec import encode_history_recheck
 from ci_coordinator.persistence.ci_history_recheck_rows import (
     RecheckCasAuthority,
@@ -301,6 +305,76 @@ def test_gap_blocked_exhausted_run_does_not_rank_its_repository_before_others(
             assert (
                 await store.claim_recheck(worker_id="b" * 64, source="recent") == "capacity_reached"
             )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("source", "limit"),
+    [("recent", MAX_HISTORY_RECHECK_RUNS), ("repair", MAX_HISTORY_REPAIR_RUNS)],
+)
+def test_unfinished_runs_release_a_full_queue_with_a_durable_retryable_gap(
+    runtime_postgres_database_url: str, source: HistoryRecheckSource, limit: int
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        store = history_store(engine)
+        original = history_command()
+        command = ConfigureHistory.model_validate(
+            {
+                **original.model_dump(),
+                "configuration": {
+                    **original.configuration.model_dump(),
+                    "quota": {**original.configuration.quota.model_dump(), "gaps": 1},
+                },
+            }
+        )
+
+        async def wait_for_unfinished_run() -> int:
+            claim = await store.claim_recheck(worker_id="a" * 64, source=source)
+            assert isinstance(claim, HistoryRecheckClaim)
+            assert await store.wait_for_history_attempt(claim) == "applied"
+            return claim.state.hint.cursor.workflow_run_id
+
+        try:
+            configured = await store.configure_history(command)
+            assert isinstance(configured, HistoryConfigured)
+            now = await database_now(engine)
+            states = (
+                initial_history_recheck(
+                    configured.snapshot,
+                    replace(_hint(source), cursor=replace(_hint().cursor, workflow_run_id=run_id)),
+                    now,
+                )
+                for run_id in range(1000, 1000 + limit)
+            )
+            async with engine.begin() as connection:
+                await connection.execute(
+                    insert(ci_history_rechecks),
+                    [encode_history_recheck(state) for state in states if state is not None],
+                )
+            assert await store.enqueue_recheck(_hint(source)) == "capacity_reached"
+
+            released = await wait_for_unfinished_run()
+            async with engine.connect() as connection:
+                assert await load_history_recheck(connection, original.scope, 1, released) is None
+                row = (await connection.execute(select(ci_history_gaps))).mappings().one()
+                gap = read_history_gap(dict(row), original.scope, 1)
+                assert (gap.reason, gap.workflow_run_id, gap.run_attempt) == (
+                    "provider_deferred",
+                    released,
+                    1,
+                )
+                assert gap.retry_supported and gap.resolution == "missing"
+            assert await store.enqueue_recheck(_hint(source)) == "admitted"
+
+            kept = await wait_for_unfinished_run()
+            async with engine.connect() as connection:
+                state = await load_history_recheck(connection, original.scope, 1, kept)
+                assert state is not None and state.lease is None and state.acquisition_count == 0
+                assert await _counts(connection) == (0, 0, 1, limit)
         finally:
             await engine.dispose()
 

@@ -10,6 +10,8 @@ from ci_coordinator.kernel.canonical_json import MAX_SAFE_JSON_INTEGER
 
 MAX_HISTORY_RECHECK_RUNS: Final = 256
 MAX_HISTORY_REPAIR_RUNS: Final = 128
+MAX_HISTORY_WAITING_OCCUPANCY: Final = 192
+MAX_HISTORY_WAITING_REPAIR_OCCUPANCY: Final = 96
 MAX_HISTORY_RECHECK_ACQUISITIONS: Final = 3
 HISTORY_RECHECK_BACKOFF_SECONDS: Final = 60
 MAX_HISTORY_RECHECK_JITTER_SECONDS: Final = 60
@@ -115,6 +117,21 @@ class HistoryRecheckTransition:
 
 
 def recheck_capacity_available(total: int, repair_only: int, source: HistoryRecheckSource) -> bool:
+    _require_occupancy(total, repair_only, source)
+    return total < MAX_HISTORY_RECHECK_RUNS and (
+        source == "recent" or repair_only < MAX_HISTORY_REPAIR_RUNS
+    )
+
+
+def recheck_waiting_admitted(total: int, repair_only: int, source: HistoryRecheckSource) -> bool:
+    """Whether an unfinished run may keep its slot; the last quarter serves readable runs."""
+    _require_occupancy(total, repair_only, source)
+    return total <= MAX_HISTORY_WAITING_OCCUPANCY and (
+        source == "recent" or repair_only <= MAX_HISTORY_WAITING_REPAIR_OCCUPANCY
+    )
+
+
+def _require_occupancy(total: int, repair_only: int, source: HistoryRecheckSource) -> None:
     if (
         type(total) is not int
         or type(repair_only) is not int
@@ -123,9 +140,6 @@ def recheck_capacity_available(total: int, repair_only: int, source: HistoryRech
         or source not in {"recent", "repair"}
     ):
         raise ValueError("recheck capacity requires bounded exact counts and source")
-    return total < MAX_HISTORY_RECHECK_RUNS and (
-        source == "recent" or repair_only < MAX_HISTORY_REPAIR_RUNS
-    )
 
 
 def initial_history_recheck(

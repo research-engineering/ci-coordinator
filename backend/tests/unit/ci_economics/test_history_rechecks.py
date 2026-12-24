@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from typing import Literal
@@ -17,6 +18,7 @@ from ci_coordinator.ci_economics.history_rechecks import (
     initial_history_recheck,
     merge_history_recheck_hint,
     recheck_capacity_available,
+    recheck_waiting_admitted,
     recover_exhausted_history_recheck,
 )
 from ci_coordinator.config_control import RepositoryScope
@@ -357,11 +359,35 @@ def test_separate_source_reserve_never_exceeds_total_bound(
 
 
 @pytest.mark.parametrize(
+    "total,repairs,source,allowed",
+    [
+        (1, 0, "recent", True),
+        (192, 96, "recent", True),
+        (192, 128, "recent", True),
+        (193, 0, "recent", False),
+        (96, 96, "repair", True),
+        (192, 96, "repair", True),
+        (97, 97, "repair", False),
+        (193, 1, "repair", False),
+    ],
+)
+def test_unfinished_runs_leave_a_quarter_of_each_limit_to_readable_runs(
+    total: int, repairs: int, source: HistoryRecheckSource, allowed: bool
+) -> None:
+    assert recheck_waiting_admitted(total, repairs, source) is allowed
+    if allowed:
+        assert recheck_capacity_available(total, min(repairs, 96), source)
+
+
+@pytest.mark.parametrize("decide", [recheck_capacity_available, recheck_waiting_admitted])
+@pytest.mark.parametrize(
     "total,repairs", [(True, 0), (1, True), (-1, 0), (257, 0), (2, 3), (129, 129)]
 )
-def test_capacity_counts_must_be_admitted_not_clamped(total: int, repairs: int) -> None:
+def test_capacity_counts_must_be_admitted_not_clamped(
+    total: int, repairs: int, decide: Callable[[int, int, HistoryRecheckSource], bool]
+) -> None:
     with pytest.raises(ValueError):
-        recheck_capacity_available(total, repairs, "recent")
+        decide(total, repairs, "recent")
 
 
 @pytest.mark.parametrize("revision", [MAX_SAFE_JSON_INTEGER - 1, MAX_SAFE_JSON_INTEGER])
