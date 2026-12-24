@@ -45,8 +45,8 @@ const VIEWS = [
 export function WorkbenchPage() {
   const navigation = useConsoleNavigation();
   const { scope, view, tab } = navigation.route;
-  const identity = useControlPlaneSession();
   const returnTo = consoleHref(navigation.route);
+  const identity = useControlPlaneSession(() => beginSessionLogin(returnTo, true));
   const [selection, setSelection] = useState<{
     readonly scope: WorkbenchScope;
     readonly name: string | undefined;
@@ -78,16 +78,6 @@ export function WorkbenchPage() {
     identity.state.kind === "settled" && identity.state.result.kind === "authenticated"
       ? identity.state.result.session
       : undefined;
-
-  useEffect(() => {
-    if (!identity.recoveryRequired) return;
-    const recover = () => {
-      if (document.visibilityState === "visible") beginSessionLogin(returnTo, true);
-    };
-    recover();
-    document.addEventListener("visibilitychange", recover);
-    return () => document.removeEventListener("visibilitychange", recover);
-  }, [identity.recoveryRequired, returnTo]);
 
   useEffect(() => {
     if (!session) return;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { combinedSignal } from "../../api/shared/boundedFetch";
 import { consoleHref, readConsoleRoute } from "../workbench/navigation";
 
 export const LOGIN_PATH = "/api/v1/auth/keycloak/start";
@@ -6,6 +7,8 @@ const STORAGE_KEY = "ci-coordinator.session-return.v1";
 const HINT_TTL_MS = 600_000;
 const AUTOMATIC_COOLDOWN_MS = 120_000;
 const MAX_HINT_LENGTH = 1024;
+const RECOVERY_LOCK = "ci-coordinator.session-recovery";
+const RECOVERY_WAIT_MS = 30_000;
 const hintSchema = z.strictObject({
   version: z.literal(1),
   attemptedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -46,6 +49,30 @@ export function beginSessionLogin(returnTo: string, automatic: boolean): boolean
   }
   globalThis.location.assign(LOGIN_PATH);
   return true;
+}
+
+/** Lets one window of this browser recover at a time, because all of them share one session. */
+export async function recoverExclusively(
+  signal: AbortSignal,
+  recover: () => Promise<void>,
+): Promise<void> {
+  // Browsers offer locks only in a secure context.
+  if (!navigator.locks) return recover();
+  let admitted = false;
+  try {
+    await navigator.locks.request(
+      RECOVERY_LOCK,
+      { signal: combinedSignal(signal, RECOVERY_WAIT_MS) },
+      () => {
+        admitted = true;
+        return recover();
+      },
+    );
+  } catch (error) {
+    if (admitted || signal.aborted) throw error;
+    // A refused or overdue lock loses the coordination, not the recovery itself.
+    await recover();
+  }
 }
 
 export function consumeSessionReturn(): string | undefined {

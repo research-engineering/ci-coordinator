@@ -29,7 +29,8 @@ request generations distinguish old evidence from fresh admission.
 ```text
 authenticated -- expiry/current cookie-API 401 --> invalidate --> checking
 checking -- fresh admitted 200 --> authenticated(new generation)
-checking -- 401 --> anonymous --> bounded ordinary SSO navigation
+checking -- 401 while visible --> anonymous --> bounded ordinary SSO navigation
+checking -- 401 while hidden --> anonymous -- page shown --> checking
 checking -- other failure --> explicit failure/retry
 authenticated -- repeat challenge with exhausted recheck budget --> challenged
 challenged -- explicit check --> checking
@@ -53,6 +54,7 @@ RecoverFromChallenge => current subscription and same-origin cookie API
                         and not an identity endpoint and not aborted
 RedirectAutomatically => prior authentication and fresh anonymous response
                          and visible page and persisted loop budget
+                         and the same recovery turn as that response
 RestoreRoute => fresh authenticated session and valid one-use local hint
 Recovery => zero automatic mutation replay and zero token persistence
 ```
@@ -68,6 +70,23 @@ at most one challenge-triggered recheck until explicit retry or a new session,
 so a feature that persistently rejects a valid session cannot cause a loop.
 Budget exhaustion never preserves UI authority: a subsequent current challenge
 invalidates it, unmounts protected content and requires an explicit session check.
+
+All windows of one browser share one session cookie and one server login
+transaction. Two simultaneous logins therefore cancel each other, and a login
+started from an old anonymous answer replaces a session that another window has
+already renewed. Recovery takes an exclusive same-origin Web Lock around the
+recheck and the login navigation it starts. The lock ends when the navigation
+replaces the document, when the window closes, or after 15 seconds if the
+navigation stalls. The next window then repeats the recheck itself and usually
+finds the renewed session. An anonymous answer that arrives while the page is
+hidden is not kept as a reason to log in; showing the page repeats the recheck.
+Waiting is bounded by 30 seconds. A browser without locks, a refused lock or an
+overdue turn falls back to recovery in that window alone, so coordination can
+fail but recovery cannot hang. A turn grants no authority and stores nothing.
+A provider page that asks for credentials also replaces the document and ends
+the turn, so another window may then open its own login; the server still admits
+only the latest transaction.
+
 Install response observation in the commit/layout phase before descendant passive
 effects can capture their first request. The bounded registration performs no I/O
 or layout measurement; transport remains independent of identity policy.
@@ -113,6 +132,7 @@ client or making a policy-free transport depend on a feature.
 |--------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------|
 | Keep error and require reload                                      | Rejected: reproduces the observed unusable transition and loses context.                                                   |
 | Add a sign-in link only                                            | Retained as fallback, insufficient as the sole recovery for an established session.                                        |
+| Record a login lease in shared storage                             | Rejected: a closed window leaves a stale lease; the browser releases a lock by itself.                                     |
 | Increase session TTL or store refresh tokens                       | Rejected: changes security/custody for a navigation problem.                                                               |
 | Revalidate then bounded top-level SSO                              | Selected: uses current authorization and ordinary provider flow; costs one bounded read and, when necessary, a navigation. |
 | Hidden iframe, new OIDC SDK, global fetch patch or query framework | Not needed by this scoped contract; adds provider/browser or ownership complexity.                                         |
@@ -133,7 +153,8 @@ development rollout must repeat real login, expiry recovery and logout.
 
 Platform references: [React effect lifecycle](https://react.dev/reference/react/useEffect),
 [session storage](https://developer.mozilla.org/en-US/docs/Web/API/Window/sessionStorage),
-[page visibility](https://developer.mozilla.org/en-US/docs/Web/API/Page_Visibility_API).
+[page visibility](https://developer.mozilla.org/en-US/docs/Web/API/Page_Visibility_API),
+[Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API).
 Storage availability and effect cleanup are explicit inputs, not assumptions
 that browser APIs always succeed. No global optimality or production claim is
 made by this design.
