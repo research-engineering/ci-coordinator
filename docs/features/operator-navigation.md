@@ -73,6 +73,10 @@ Display a provider-admitted repository name from catalog selection only while
 its repository and session-authority coordinates still match. Direct links
 may show explicit repository/installation IDs until a catalog selection supplies
 that label; labels never enter API authority or a trusted URL parameter.
+Every repository-scoped page repeats that label and the exact repository and
+installation IDs under its heading and puts the label into the browser tab title,
+because the sidebar is hidden on phones and when it is collapsed. A rollback
+confirmation names the repository IDs of the command it sends.
 
 ## Interaction And Disclosure
 

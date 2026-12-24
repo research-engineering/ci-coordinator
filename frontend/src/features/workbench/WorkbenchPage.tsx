@@ -68,6 +68,10 @@ export function WorkbenchPage() {
     selection?.scope.repositoryId === scope?.repositoryId
       ? selection?.name
       : undefined;
+  const repositoryLabel = scope && (repositoryName ?? `Repository ${scope.repositoryId}`);
+  const documentTitle = [title, selected && repositoryLabel, "CI Coordinator"]
+    .filter(Boolean)
+    .join(" | ");
   const repositoryCreatedAt =
     selection?.authorityRevision === identity.authorityRevision &&
     selection?.scope.installationId === scope?.installationId &&
@@ -89,13 +93,16 @@ export function WorkbenchPage() {
   }, [session]);
 
   useEffect(() => {
-    document.title = `${title} | CI Coordinator`;
+    document.title = documentTitle;
+  }, [documentTitle]);
+
+  useEffect(() => {
     if (previousView.current !== view) {
       heading.current?.focus();
       setMenuOpen(false);
       previousView.current = view;
     }
-  }, [title, view]);
+  }, [view]);
 
   function selectScope(nextScope: WorkbenchScope, name?: string, createdAt?: string) {
     setSelection({
@@ -180,7 +187,7 @@ export function WorkbenchPage() {
             <div className="repository-navigation">
               <p className="navigation-group-label">Selected repository</p>
               <p className="navigation-scope">
-                {repositoryName ?? `Repository ${scope.repositoryId}`}
+                {repositoryLabel}
                 <span>Installation {scope.installationId}</span>
               </p>
               {VIEWS.map(({ id, label, icon: Icon }) => (
@@ -213,6 +220,14 @@ export function WorkbenchPage() {
             <h1 ref={heading} tabIndex={-1}>
               {title}
             </h1>
+            {selected && scope ? (
+              <p className="page-scope">
+                {repositoryName ? <strong>{repositoryName}</strong> : null}
+                <span>
+                  Repository {scope.repositoryId}, installation {scope.installationId}
+                </span>
+              </p>
+            ) : null}
           </div>
         </header>
         {identity.state.kind === "settled" && !identity.loggingOut ? (

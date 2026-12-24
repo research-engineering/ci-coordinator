@@ -126,6 +126,39 @@ test("discovers the organization and repository before opening exact evidence", 
   ).toBeVisible();
 });
 
+function pageHeader() {
+  const header = screen.getByRole("heading", { level: 1 }).closest("header");
+  if (!header) throw new Error("page header is missing");
+  return within(header);
+}
+
+test("every repository page names its repository outside the sidebar", async () => {
+  renderApp();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Open" }));
+  for (const name of ["Overview", "Configuration", "CI economics", "Governance"]) {
+    await user.click(screen.getByRole("link", { name }));
+    expect(pageHeader().getByText("example-org/ci-coordinator")).toBeVisible();
+    expect(pageHeader().getByText("Repository 1, installation 1")).toBeVisible();
+    expect(document.title).toBe(`${name} | example-org/ci-coordinator | CI Coordinator`);
+  }
+  await user.click(screen.getByRole("link", { name: "Repositories" }));
+  expect(pageHeader().queryByText("example-org/ci-coordinator")).not.toBeInTheDocument();
+  expect(document.title).toBe("Repositories | CI Coordinator");
+});
+
+test("a direct repository link is named by its exact ids", async () => {
+  history.replaceState(
+    null,
+    "",
+    "/workbench?installationId=7&repositoryId=31&limit=10&view=configuration",
+  );
+  renderApp(async () => Response.json({ ok: false, error: "unavailable" }, { status: 503 }));
+  await screen.findByText("Session service unavailable");
+  expect(pageHeader().getByText("Repository 31, installation 7")).toBeVisible();
+  expect(document.title).toBe("Configuration | Repository 31 | CI Coordinator");
+});
+
 test("scans the selected repository and discloses evidence before policy source", async () => {
   const user = userEvent.setup();
   renderApp();

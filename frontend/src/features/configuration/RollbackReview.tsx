@@ -67,6 +67,10 @@ export function RollbackReview({
         <>
           <h4>Confirm rollback</h4>
           <dl>
+            <dt>Repository</dt>
+            <dd>
+              Repository {review.body.repositoryId}, installation {review.body.installationId}
+            </dd>
             <dt>Current epoch</dt>
             <dd>
               <code>{review.currentEpochId}</code>

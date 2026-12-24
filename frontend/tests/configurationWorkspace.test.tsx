@@ -387,6 +387,7 @@ test("a rollback reason survives an invisible page for its own target, but its r
   render(<ConfigurationPage {...props()} />);
   await selectRollback();
   expect(screen.getByRole("button", { name: "Confirm rollback" })).toBeVisible();
+  expect(screen.getByText("Repository 1, installation 1")).toBeVisible();
   show("hidden");
   expect(screen.queryByLabelText("Reason")).not.toBeInTheDocument();
   show("visible");
