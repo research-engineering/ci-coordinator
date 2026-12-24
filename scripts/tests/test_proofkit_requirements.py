@@ -1,17 +1,25 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 from scripts import proofkit_requirements
 from scripts.bounded_git import BoundedGitCommandError, BoundedGitError
+from scripts.proofkit_common import JsonObject
 from scripts.proofkit_requirements import (
     _parse_json_report,
+    assert_binding_witness_paths_exist,
     assert_blocking_requirements_have_executable_tests,
     assert_required_tuple_relation_preserved,
+    requirement_transition_base_ref,
+    requirement_transition_report,
     validate_required_binding_tuples,
+    validate_requirement_source_replacements,
 )
 from scripts.proofkit_route_sources import RouteAuthority
 
@@ -248,3 +256,206 @@ def test_requirements_report_rejects_a_document_only_blocking_requirement(
         proofkit_requirements.requirements_report(
             repo_root=tmp_path, env={}, proofkit_executable="unused"
         )
+
+
+_REMOVED_SOURCE = "docs/specs/previous/requirements.v1.json"
+_NEXT_SOURCE = "docs/specs/next/requirements.v1.json"
+
+
+def _git(root: Path, *arguments: str) -> str:
+    result = subprocess.run(
+        ("git", "-C", str(root), *arguments),
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
+    )
+    return result.stdout.strip()
+
+
+def _repository(root: Path) -> None:
+    _git(root, "init", "--quiet")
+    _git(root, "config", "user.name", "Requirement Probe")
+    _git(root, "config", "user.email", "requirements@example.invalid")
+
+
+def _commit_source(root: Path, path: str, requirement_id: str) -> str:
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(_source(requirement_id)), encoding="utf-8")
+    _git(root, "add", "--all")
+    _git(root, "commit", "--quiet", "--message", requirement_id)
+    return _git(root, "rev-parse", "HEAD")
+
+
+def _source(requirement_id: str) -> JsonObject:
+    return {"sourceId": "ci-coordinator.probe", "requirements": [{"requirementId": requirement_id}]}
+
+
+def _replacement(previous: str, following: str) -> JsonObject:
+    return {"nextRequirementId": following, "previousRequirementId": previous}
+
+
+@pytest.fixture
+def replaced_source(tmp_path: Path) -> tuple[Path, str, JsonObject]:
+    """A repository whose complete requirement source moved to another path and identity."""
+    _repository(tmp_path)
+    base = _commit_source(tmp_path, _REMOVED_SOURCE, "REQ-PREVIOUS")
+    (tmp_path / _REMOVED_SOURCE).unlink()
+    _commit_source(tmp_path, _NEXT_SOURCE, "REQ-NEXT")
+    manifest: JsonObject = {
+        "schemaVersion": 2,
+        "requirementReplacements": [_replacement("REQ-PREVIOUS", "REQ-NEXT")],
+        "transitions": [
+            {
+                "transitionId": "source-replacement",
+                "baselineVariants": [
+                    {
+                        "bindingState": "unbound",
+                        "bindingSetSha256": "0" * 64,
+                        "affectedRequirementIds": [],
+                    }
+                ],
+                "paths": [_REMOVED_SOURCE],
+                "disposition": {
+                    "kind": "obsolete",
+                    "authorityRefs": ["REQ-NEXT"],
+                    "rationale": "The requirement moved to its successor.",
+                },
+            }
+        ],
+    }
+    return tmp_path, base, manifest
+
+
+def _validate_replacement(root: Path, base: str | None, manifest: JsonObject) -> int:
+    path = root / "proofkit/proof-owner-retirements.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    return validate_requirement_source_replacements(
+        [_REMOVED_SOURCE], [_NEXT_SOURCE], base, repo_root=root
+    )
+
+
+def test_removed_requirement_source_is_admitted_with_its_retirement_and_replacement(
+    replaced_source: tuple[Path, str, JsonObject],
+) -> None:
+    assert _validate_replacement(*replaced_source) == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    (
+        pytest.param(
+            lambda manifest: manifest["transitions"][0].update(paths=["docs/specs/other.json"]),
+            rf"lacks proof-owner retirement: {_REMOVED_SOURCE}$",
+            id="undeclared-removal",
+        ),
+        pytest.param(
+            lambda manifest: manifest["requirementReplacements"].clear(),
+            r"lacks live requirement replacements: REQ-PREVIOUS$",
+            id="no-replacement",
+        ),
+        pytest.param(
+            lambda manifest: manifest.update(
+                requirementReplacements=[_replacement("REQ-PREVIOUS", "REQ-ABSENT")]
+            ),
+            r"lacks live requirement replacements: REQ-PREVIOUS$",
+            id="replacement-is-not-live",
+        ),
+    ),
+)
+def test_removed_requirement_source_without_a_live_successor_is_rejected(
+    replaced_source: tuple[Path, str, JsonObject],
+    change: Callable[[JsonObject], object],
+    message: str,
+) -> None:
+    root, base, manifest = replaced_source
+    change(manifest)
+
+    with pytest.raises(ValueError, match=message):
+        _validate_replacement(root, base, manifest)
+
+
+def test_removed_requirement_source_needs_a_base_revision(
+    replaced_source: tuple[Path, str, JsonObject],
+) -> None:
+    root, _base, manifest = replaced_source
+
+    with pytest.raises(ValueError, match="requires an explicit base revision"):
+        _validate_replacement(root, None, manifest)
+
+
+def test_transition_base_prefers_dirty_sources_then_the_configured_range(tmp_path: Path) -> None:
+    _repository(tmp_path)
+    first, second, third = (
+        _commit_source(tmp_path, _NEXT_SOURCE, identifier)
+        for identifier in ("REQ-FIRST", "REQ-SECOND", "REQ-THIRD")
+    )
+
+    def base(configured: str | None = None) -> str | None:
+        environment = {} if configured is None else {"PROOFKIT_BASE_REF": configured}
+        return requirement_transition_base_ref([_NEXT_SOURCE], repo_root=tmp_path, env=environment)
+
+    assert base(first) == first
+    assert base() == second
+    _git(tmp_path, "update-ref", "refs/remotes/origin/master", first)
+    assert base() == first
+    (tmp_path / _NEXT_SOURCE).write_text("{}", encoding="utf-8")
+    assert base(first) == third
+    _git(tmp_path, "add", "--all")
+    assert base(first) == third
+
+
+def test_only_a_changed_requirement_source_is_submitted_as_a_transition(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _repository(tmp_path)
+    previous = _commit_source(tmp_path, _NEXT_SOURCE, "REQ-PREVIOUS")
+    current = _commit_source(tmp_path, _NEXT_SOURCE, "REQ-NEXT")
+    submitted: list[tuple[str, object, object]] = []
+
+    def submit(
+        command: str, value: Mapping[str, object], *, repo_root: Path, executable: str
+    ) -> JsonObject:
+        assert (repo_root, executable) == (tmp_path, "proofkit")
+        submitted.append((command, value["previous"], value["next"]))
+        return {"command": command}
+
+    monkeypatch.setattr(proofkit_requirements, "run_proofkit_with_input", submit)
+
+    def report(base: str | None, previous_files: tuple[str, ...]) -> list[JsonObject]:
+        return requirement_transition_report(
+            _NEXT_SOURCE, base, previous_files, repo_root=tmp_path, executable="proofkit"
+        )
+
+    assert report(previous, (_NEXT_SOURCE,)) == [{"command": "requirement-source-transition"}]
+    assert submitted == [
+        ("requirement-source-transition", _source("REQ-PREVIOUS"), _source("REQ-NEXT"))
+    ]
+    assert report(current, (_NEXT_SOURCE,)) == []
+    assert report(previous, ()) == []
+    assert report(None, (_NEXT_SOURCE,)) == []
+    assert len(submitted) == 1
+
+
+def test_binding_witness_must_be_a_file_inside_the_repository(tmp_path: Path) -> None:
+    root = tmp_path / "repository"
+    (root / "scripts").mkdir(parents=True)
+    (root / "scripts/owner.py").touch()
+    (tmp_path / "outside.py").touch()
+    (root / "scripts/link.py").symlink_to(tmp_path / "outside.py")
+
+    def admit(path: str) -> None:
+        assert_binding_witness_paths_exist([{"witnessPath": path}], repo_root=root)
+
+    admit("scripts/owner.py")
+    for path, message in (
+        ("scripts/absent.py", r"does not exist: scripts/absent\.py$"),
+        ("../outside.py", r"does not exist: \.\./outside\.py$"),
+        ("scripts", r"is not a repository-owned file: scripts$"),
+        ("scripts/link.py", r"is not a repository-owned file: scripts/link\.py$"),
+        (str(root / "scripts/owner.py"), "must be a repository-relative file"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            admit(path)
