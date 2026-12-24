@@ -409,3 +409,179 @@ test("callback confirmation preserves its original baseline instead of rebasing 
   expect(bodies[1]).toMatchObject({ expectedActive: C3 });
   expect(bodies[1]).not.toMatchObject({ operationId: "old-review" });
 });
+
+function controlProps() {
+  return {
+    scope,
+    proposal: workflowDiscoveryFixture().proposal,
+    session,
+    expectedActive: A1,
+    authorityRevision: 1,
+    snapshotReadRevision: 0,
+    snapshotLoading: false,
+    onConfirmed: vi.fn(),
+    onRefreshSnapshot: vi.fn(),
+    onLockedChange: vi.fn(),
+  };
+}
+
+interface CommandFailure {
+  readonly error: string;
+  readonly label: string;
+  readonly status: number;
+  readonly uncertain?: true;
+}
+
+function failedCommand({ error, status }: CommandFailure, details = {}): Response {
+  if (error === "network-failure") throw new TypeError("connection closed");
+  return Response.json(error === "invalid-response" ? {} : { ok: false, error, ...details }, {
+    status,
+  });
+}
+
+const verificationFailures: readonly CommandFailure[] = [
+  { status: 401, error: "unauthenticated", label: "Administrator session expired" },
+  {
+    status: 403,
+    error: "forbidden",
+    label: "Configure role and repository maintain permission are required",
+  },
+  { status: 409, error: "blocked", label: "Proposal is no longer reviewable" },
+  { status: 409, error: "stale", label: "Proposal changed" },
+  { status: 409, error: "legacy_new_operation_unsupported", label: "older contract" },
+  { status: 422, error: "diff_limit", label: "Semantic diff exceeds" },
+  { status: 409, error: "baseline_conflict", label: "Active configuration changed" },
+  { status: 409, error: "operation_conflict", label: "conflicts with retained evidence" },
+  { status: 409, error: "epoch_conflict", label: "Draft epoch conflicts" },
+  { status: 429, error: "rate_limited", label: "rate limited" },
+  { status: 400, error: "invalid_callback", label: "callback was rejected" },
+  { status: 409, error: "replayed", label: "callback was rejected" },
+  { status: 503, error: "overloaded", label: "service is busy", uncertain: true },
+  { status: 503, error: "unavailable", label: "service is unavailable", uncertain: true },
+  { status: 200, error: "invalid-response", label: "response was rejected", uncertain: true },
+  { status: 0, error: "network-failure", label: "could not be reached", uncertain: true },
+];
+
+test.each(verificationFailures)(
+  "HTTP $status $error verification is explained without unlocking activation",
+  async (failure) => {
+    const { label, uncertain = false } = failure;
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        bodies.push(await request.text());
+        return failedCommand(failure);
+      }),
+    );
+    const props = controlProps();
+    render(<RepositoryActivationControl {...props} />);
+    await userEvent.click(screen.getByRole("button", { name: "Verify authority" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(label);
+    expect(screen.queryByRole("button", { name: "Activate proposal" })).not.toBeInTheDocument();
+    expect(props.onLockedChange).toHaveBeenLastCalledWith(uncertain);
+    const retry = screen.queryByRole("button", { name: "Retry repository verification" });
+    expect(retry !== null).toBe(uncertain);
+    if (!retry) return;
+    await userEvent.click(retry);
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toBe(bodies[0]);
+  },
+);
+
+const activationFailures: readonly CommandFailure[] = [
+  { status: 401, error: "unauthenticated", label: "Administrator session expired" },
+  { status: 403, error: "forbidden", label: "Activate role is required" },
+  { status: 409, error: "legacy_new_operation_unsupported", label: "older contract" },
+  { status: 409, error: "attestation_invalid", label: "Repository review is missing, expired" },
+  { status: 409, error: "revision_conflict", label: "Active configuration changed" },
+  { status: 404, error: "target_unavailable", label: "epoch is unavailable" },
+  { status: 409, error: "conflict", label: "conflicts with retained evidence" },
+  { status: 409, error: "coverage_reducing", label: "reduce required validation coverage" },
+  { status: 409, error: "coverage_unproven", label: "coverage is not proved" },
+  { status: 413, error: "invalid_config", label: "violates the configuration contract" },
+  { status: 503, error: "overloaded", label: "service is busy", uncertain: true },
+  { status: 503, error: "unavailable", label: "service is unavailable", uncertain: true },
+  { status: 200, error: "invalid-response", label: "response was rejected", uncertain: true },
+  { status: 0, error: "network-failure", label: "could not be reached", uncertain: true },
+];
+
+test.each(activationFailures)(
+  "HTTP $status $error activation is explained without claiming a receipt",
+  async (failure) => {
+    const { label, uncertain = false } = failure;
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        if (request.url.endsWith("/start"))
+          return Response.json({ ok: false, error: "already_reviewed" }, { status: 409 });
+        bodies.push(await request.text());
+        return failedCommand(failure, { diagnostics: [] });
+      }),
+    );
+    const props = controlProps();
+    render(<RepositoryActivationControl {...props} />);
+    await userEvent.click(screen.getByRole("button", { name: "Verify authority" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Activate proposal" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(label);
+    expect(props.onConfirmed).not.toHaveBeenCalled();
+    expect(props.onLockedChange).toHaveBeenLastCalledWith(uncertain);
+    const retry = screen.queryByRole("button", { name: "Retry configuration activation" });
+    expect(retry !== null).toBe(uncertain);
+    if (!retry) return;
+    await userEvent.click(retry);
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toBe(bodies[0]);
+  },
+);
+
+test.each([
+  ["session", { session: undefined }, "Administrator session required"],
+  ["target epoch", { proposal: { admittedEpochId: null } }, "has no activation target"],
+  ["configure role", { session: { roles: ["read", "activate"] } }, "configure role required"],
+  [
+    "current active read",
+    { expectedActive: undefined },
+    "A fresh active configuration read is required",
+  ],
+] as const)("a missing %s offers no command", async (_name, change, label) => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const props = controlProps();
+  render(
+    <RepositoryActivationControl
+      {...props}
+      proposal={{ ...props.proposal, ...("proposal" in change ? change.proposal : {}) }}
+      session={
+        "session" in change
+          ? change.session && { ...session, roles: [...change.session.roles] }
+          : session
+      }
+      expectedActive={"expectedActive" in change ? change.expectedActive : A1}
+    />,
+  );
+  expect(screen.getByText(new RegExp(label))).toBeVisible();
+  for (const name of ["Verify authority", "Activate proposal"]) {
+    const button = screen.queryByRole("button", { name });
+    if (button) expect(button).toBeDisabled();
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("a reviewed proposal still requires the activate role", async () => {
+  const fetch = vi.fn(async () =>
+    Response.json({ ok: false, error: "already_reviewed" }, { status: 409 }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <RepositoryActivationControl
+      {...controlProps()}
+      session={{ ...session, roles: ["read", "configure"] }}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Verify authority" }));
+  expect(await screen.findByText("activate role required")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Activate proposal" })).not.toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
