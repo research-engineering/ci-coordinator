@@ -16,6 +16,7 @@ from ci_coordinator.persistence.compatibility_contracts import (
     validate_successor,
 )
 from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
+from ci_coordinator.persistence.review_renewal_migration import renewal_declarations
 from ci_coordinator.persistence.schema_capabilities import (
     AUDIT_LEDGER,
     CONFIG_EPOCH_LIFECYCLE_V2,
@@ -27,6 +28,7 @@ from ci_coordinator.persistence.schema_capabilities import (
     SHADOW_RECONCILIATION_STATE_V2,
     CapabilityDefinition,
     capability_descriptor_hash,
+    definitions_for,
     proposal_review_registration_requirements,
     shadow_reconciliation_state_requirements,
 )
@@ -292,3 +294,12 @@ def test_declaration_hash_binds_every_identity_coordinate() -> None:
         protocol_version=profile.protocol_version + 1,
         capabilities=capabilities,
     )
+
+
+def test_released_capabilities_keep_their_descriptors() -> None:
+    for declaration in renewal_declarations():
+        validate_declaration(load_bundled_profile(), declaration)
+        assert (
+            tuple(item.declaration() for item in definitions_for(declaration.capabilities))
+            == declaration.capabilities
+        )

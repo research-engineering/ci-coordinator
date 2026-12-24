@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
 
@@ -22,6 +23,7 @@ from ci_coordinator.persistence import (
     compatibility_repository,
     control_plane_identity_schema_attestation,
     control_plane_session_repository,
+    schema_capabilities,
 )
 from ci_coordinator.persistence.compatibility_contracts import (
     CapabilityDeclaration,
@@ -124,6 +126,7 @@ def admitted_connection(monkeypatch: pytest.MonkeyPatch) -> _Connection:
         "proposal_review_renewal_schema_matches_contract",
         "repository_attestation_schema_matches_contract",
         "public_access_is_restricted",
+        "application_enforcement_is_active",
         "application_routines_are_security_invoker",
         "application_schema_is_empty_of_public_default_privileges",
         "runtime_principal_is_restricted",
@@ -276,6 +279,45 @@ def test_identity_move_preserves_public_failures_before_body_sql(
     asyncio.run(scenario())
     assert connection.events.count("identity") == 1
     assert connection.events[-1] == "end"
+
+
+def test_declared_capability_without_an_attestation_is_rejected(
+    admitted_connection: _Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = admitted_connection
+    unattested = replace(AUDIT_LEDGER, capability_id="unattested-state/v1")
+    monkeypatch.setitem(
+        schema_capabilities._CAPABILITY_DEFINITIONS, unattested.capability_id, unattested
+    )
+    connection.provided = tuple(sorted((*connection.provided, unattested.declaration())))
+
+    def requirements(profile: CompatibilityProfile) -> tuple[CapabilityDeclaration, ...]:
+        return (*proposal_review_registration_requirements(profile), unattested.declaration())
+
+    with pytest.raises(DatabaseCapabilityUnavailable, match="has no attestation"):
+        asyncio.run(_admit(connection, requirements))
+    asyncio.run(_admit(connection, proposal_review_registration_requirements))
+
+
+class _FactsRequested(Exception):
+    pass
+
+
+class _FactlessConnection:
+    def __getattr__(self, _name: str) -> object:
+        raise _FactsRequested
+
+
+@pytest.mark.parametrize(
+    "capability_id",
+    sorted({*schema_capabilities._CAPABILITY_DEFINITIONS} - {"control-plane-identity-state/v1"}),
+)
+def test_every_known_capability_collects_its_own_facts(capability_id: str) -> None:
+    connection = cast(AsyncConnection, _FactlessConnection())
+    with pytest.raises(_FactsRequested):
+        asyncio.run(
+            compatibility_admission.attest_required_capabilities(connection, {capability_id})
+        )
 
 
 async def _admit(

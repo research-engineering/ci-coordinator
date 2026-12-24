@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import Final
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
@@ -20,6 +21,23 @@ from ci_coordinator.persistence.errors import (
     DatabaseQueryCancelled,
 )
 
+# Retention arithmetic, timestamp decoding and catalog attestation read these settings, so a
+# server, database or role default must not reach a coordinator transaction.
+FIXED_TRANSACTION_SETTINGS_SQL: Final = (
+    "pg_catalog.set_config('search_path', 'pg_catalog', true), "
+    "pg_catalog.set_config('TimeZone', 'UTC', true), "
+    "pg_catalog.set_config('DateStyle', 'ISO, MDY', true), "
+    "pg_catalog.set_config('IntervalStyle', 'postgres', true), "
+    "pg_catalog.set_config('quote_all_identifiers', 'off', true), "
+    "pg_catalog.set_config('standard_conforming_strings', 'on', true)"
+)
+
+# PostgreSQL keeps counting from the first transaction_timeout it saw, so a limit takes effect only
+# after a server, database, role or connection default has been cleared by an earlier statement.
+CLEAR_TRANSACTION_TIMEOUT_SQL: Final = (
+    "SELECT pg_catalog.set_config('transaction_timeout', '0', true)"
+)
+
 
 class CompatibilityFenceMode(Enum):
     PARTICIPANT = "participant"
@@ -30,12 +48,12 @@ async def configure_transaction_timeouts(
     connection: AsyncConnection,
     timeouts: CompatibilityTimeouts,
 ) -> None:
-    """Set the complete local timeout profile before waiting on the fence."""
+    """Set the complete local settings and timeout profile before waiting on the fence."""
     try:
+        await connection.execute(text(CLEAR_TRANSACTION_TIMEOUT_SQL))
         await connection.execute(
             text(
-                "SELECT pg_catalog.set_config('search_path', "
-                "'pg_catalog', true), "
+                f"SELECT {FIXED_TRANSACTION_SETTINGS_SQL}, "
                 "pg_catalog.set_config('lock_timeout', :lock_timeout, true), "
                 "pg_catalog.set_config('statement_timeout', :statement_timeout, true), "
                 "pg_catalog.set_config('transaction_timeout', :transaction_timeout, true)"

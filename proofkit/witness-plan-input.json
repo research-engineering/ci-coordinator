@@ -157,7 +157,7 @@
         ]
       }
     ],
-    "maxTimeoutMs": 38846000,
+    "maxTimeoutMs": 39014000,
     "nonCacheableCredentialClasses": [],
     "parallelGroups": [
       "build",
@@ -940,7 +940,7 @@
       "networkPolicy": "none",
       "parallelGroup": "test",
       "schemaVersion": 1,
-      "timeoutMs": 276000
+      "timeoutMs": 444000
     },
     {
       "argv": [
@@ -1790,7 +1790,7 @@
       "networkPolicy": "external",
       "parallelGroup": "quality",
       "schemaVersion": 1,
-      "timeoutMs": 38846000
+      "timeoutMs": 39014000
     },
     {
       "argv": [

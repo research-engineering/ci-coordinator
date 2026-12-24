@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Final
 
@@ -11,6 +12,8 @@ from sqlalchemy.exc import ArgumentError
 MIGRATION_DATABASE_DSN_ENV: Final = "CI_COORDINATOR_MIGRATION_DATABASE_DSN"
 MIGRATION_DATABASE_URL_PLACEHOLDER: Final = "postgresql+psycopg://invalid/ci_coordinator"
 MAX_MIGRATION_DATABASE_DSN_BYTES: Final = 4_096
+# The part that SQLAlchemy reads as scheme, user name and password.
+_SCHEME_AND_CREDENTIALS: Final = re.compile(r"[\w+]+://(?:[^:/]*(?::[^@]*)?@)?")
 
 
 def resolve_migration_database_url(
@@ -30,10 +33,14 @@ def resolve_migration_database_url(
         or any(character in candidate for character in ("\x00", "\n", "\r"))
     ):
         raise ValueError("migration database DSN is missing or invalid")
+    # An unescaped "@" ends the password early. The rest would become a host, port or database name,
+    # and connection errors print those.
+    if "@" in _SCHEME_AND_CREDENTIALS.sub("", candidate, count=1):
+        raise ValueError("migration database DSN is missing or invalid")
     try:
         url = make_url(candidate)
-    except ArgumentError as error:
-        raise ValueError("migration database DSN is missing or invalid") from error
+    except (ArgumentError, ValueError):
+        raise ValueError("migration database DSN is missing or invalid") from None
     if url.drivername != "postgresql+psycopg" or not url.database:
         raise ValueError("migration database DSN must target PostgreSQL through psycopg")
     return candidate

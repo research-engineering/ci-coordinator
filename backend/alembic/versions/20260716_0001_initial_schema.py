@@ -8,8 +8,6 @@ from typing import Final
 import sqlalchemy as sa
 from alembic import op
 
-from ci_coordinator.governance_baseline import MAX_BASELINE_COMMAND_BYTES
-from ci_coordinator.governance_observation import MAX_GOVERNANCE_STATE_BYTES
 from ci_coordinator.persistence.control_plane_identity_schema_attestation import (
     control_plane_identity_schema_matches_contract_sync,
 )
@@ -33,6 +31,8 @@ depends_on: str | Sequence[str] | None = None
 
 _SCHEMA: Final = "ci_coordinator"
 _SAFE_INTEGER_MAX: Final = 9_007_199_254_740_991
+_MAX_GOVERNANCE_STATE_BYTES: Final = 2_200_000
+_MAX_BASELINE_COMMAND_BYTES: Final = 8_192
 _DECLARATION_HASH: Final = "bf041595a29ddad2f1ca8acac7a159b42d462ef94a281f7315ed0710911a6d66"
 _CAPABILITIES: Final = (
     ("audit-ledger/v1", "fe3386e46ad68c320bdf906cc242ddb9d6ad7f3a211ae39550ef9d973dbe0d76"),
@@ -1334,7 +1334,7 @@ def _create_governance_baseline_state() -> None:
                 CHECK (octet_length(operation_id) BETWEEN 1 AND 256),
             CONSTRAINT ck_governance_baselines_state_bytes CHECK (
                 octet_length(state_canonical_json)
-                BETWEEN 1 AND {MAX_GOVERNANCE_STATE_BYTES}
+                BETWEEN 1 AND {_MAX_GOVERNANCE_STATE_BYTES}
             ),
             CONSTRAINT ck_governance_baselines_time_order
                 CHECK (observed_at <= approved_at),
@@ -1391,7 +1391,7 @@ def _create_governance_baseline_state() -> None:
                 CHECK (octet_length(operation_id) BETWEEN 1 AND 256),
             CONSTRAINT ck_governance_baseline_operations_command_bytes CHECK (
                 octet_length(command_canonical_json)
-                BETWEEN 1 AND {MAX_BASELINE_COMMAND_BYTES}
+                BETWEEN 1 AND {_MAX_BASELINE_COMMAND_BYTES}
             ),
             CONSTRAINT ck_governance_baseline_operations_result CHECK (
                 result_kind IN ('accepted', 'unchanged')

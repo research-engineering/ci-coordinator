@@ -9,6 +9,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ci_coordinator.persistence._schema_core import APPLICATION_SCHEMA
+from ci_coordinator.persistence.catalog_definitions import definition_rows
 
 _RELATION: Final = "repository_attestation_transactions"
 _EXPECTED_COLUMNS: Final = (
@@ -132,9 +133,8 @@ def repository_attestation_schema_mismatches_sync(connection: Connection) -> tup
             {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
         )
     )
-    constraints = tuple(
-        tuple(row)
-        for row in connection.execute(
+    constraints = definition_rows(
+        connection.execute(
             text(
                 "SELECT constraint_metadata.conname, constraint_metadata.contype::text, "
                 "pg_get_constraintdef(constraint_metadata.oid, true), "
@@ -149,9 +149,8 @@ def repository_attestation_schema_mismatches_sync(connection: Connection) -> tup
             {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
         )
     )
-    indexes = frozenset(
-        tuple(row)
-        for row in connection.execute(
+    indexes = definition_rows(
+        connection.execute(
             text(
                 "SELECT index_relation.relname, index_metadata.indisunique, "
                 "index_metadata.indisprimary, index_metadata.indisvalid, "
@@ -223,7 +222,7 @@ def repository_attestation_schema_mismatches_sync(connection: Connection) -> tup
             or row[6] is not expected_no_inherit
         ):
             mismatches.append(f"constraint:{row[0]}")
-    if indexes != _EXPECTED_INDEXES:
+    if frozenset(indexes) != _EXPECTED_INDEXES:
         mismatches.append("indexes")
     if table != ("r", "p", False, False, True, True):
         mismatches.append("table")

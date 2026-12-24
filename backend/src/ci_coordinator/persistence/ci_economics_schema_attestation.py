@@ -6,6 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from ci_coordinator.persistence.catalog_definitions import definition_rows
 from ci_coordinator.persistence.catalog_observation import (
     column_rows,
     relation_rows,
@@ -51,7 +52,7 @@ def ci_economics_schema_mismatch_details_sync(
 ) -> tuple[tuple[str, str], ...]:
     parameters = {"schema": APPLICATION_SCHEMA, "relations": list(contract.relations)}
     columns = column_rows(connection, contract.relations)
-    constraint_rows = tuple(
+    constraint_rows = definition_rows(
         connection.execute(
             text(
                 "SELECT relation.relname, constraint_metadata.conname, "
@@ -75,7 +76,7 @@ def ci_economics_schema_mismatch_details_sync(
         (row[0], row[1], row[2], row[4], row[5], row[6], row[7]) for row in constraint_rows
     )
     constraint_definitions = {(row[0], row[1]): row[3] for row in constraint_rows}
-    index_rows = tuple(
+    index_rows = definition_rows(
         connection.execute(
             text(
                 "SELECT table_metadata.relname, index_relation.relname, "

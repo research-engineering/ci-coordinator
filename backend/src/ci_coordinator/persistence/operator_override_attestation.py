@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from ci_coordinator.persistence.catalog_definitions import canonical_definition, definition_rows
 from ci_coordinator.persistence.operator_override_schema import operator_overrides
 from ci_coordinator.persistence.schema import APPLICATION_SCHEMA
 
@@ -29,9 +30,8 @@ def operator_override_state_schema_matches_contract_sync(connection: Connection)
             {"schema": APPLICATION_SCHEMA, "relation": relation},
         )
     )
-    constraints = tuple(
-        tuple(row)
-        for row in connection.execute(
+    constraints = definition_rows(
+        connection.execute(
             text(
                 "SELECT conname, contype, pg_get_constraintdef(pg_constraint.oid, true), "
                 "condeferrable, condeferred, convalidated, conenforced "
@@ -53,7 +53,8 @@ def operator_override_state_schema_matches_contract_sync(connection: Connection)
         {"schema": APPLICATION_SCHEMA, "relation": relation},
     ).one_or_none()
     indexes = tuple(
-        connection.scalars(
+        canonical_definition(definition)
+        for definition in connection.scalars(
             text(
                 "SELECT pg_get_indexdef(index_metadata.indexrelid) "
                 "FROM pg_index AS index_metadata "

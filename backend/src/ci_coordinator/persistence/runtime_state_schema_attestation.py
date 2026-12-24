@@ -10,6 +10,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ci_coordinator.kernel import canonical_json
+from ci_coordinator.persistence.catalog_definitions import definition_rows
 from ci_coordinator.persistence.schema import APPLICATION_SCHEMA
 
 type CatalogProjection = tuple[str, str, int, str]
@@ -161,7 +162,9 @@ def _runtime_ingress_predecessor_projection_matches(
 ) -> bool:
     parameters = {"schema": APPLICATION_SCHEMA, "relations": list(_RELATIONS)}
     for _label, statement, expected_count, expected_digest in _RUNTIME_INGRESS_ISSUANCE_PROJECTIONS:
-        facts = [list(row) for row in connection.execute(text(statement), parameters)]
+        facts = [
+            list(row) for row in definition_rows(connection.execute(text(statement), parameters))
+        ]
         if successor:
             addition = {
                 "columns": "expires_at",
@@ -187,7 +190,9 @@ async def webhook_body_identity_schema_matches_contract(connection: AsyncConnect
 def webhook_body_identity_schema_matches_contract_sync(connection: Connection) -> bool:
     parameters = {"schema": APPLICATION_SCHEMA}
     for _label, statement, expected_count, expected_digest in _WEBHOOK_BODY_IDENTITY_PROJECTIONS:
-        facts = [list(row) for row in connection.execute(text(statement), parameters)]
+        facts = [
+            list(row) for row in definition_rows(connection.execute(text(statement), parameters))
+        ]
         if (
             len(facts) != expected_count
             or sha256(canonical_json(facts)).hexdigest() != expected_digest

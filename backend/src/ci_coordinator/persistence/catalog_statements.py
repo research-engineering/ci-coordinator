@@ -32,16 +32,3 @@ RELATION_CONSTRAINTS_SQL: Final = (
     "WHERE namespace.nspname = :schema AND relation.relname = :relation "
     "AND contype <> 'n'"
 )
-
-RELATION_TRIGGERS_SQL: Final = (
-    "SELECT trigger_metadata.tgname, function_metadata.proname, "
-    "function_metadata.prosecdef, trigger_metadata.tgenabled, "
-    "trigger_metadata.tgtype, function_metadata.proowner = namespace.nspowner "
-    "FROM pg_trigger AS trigger_metadata "
-    "JOIN pg_class AS relation ON relation.oid = trigger_metadata.tgrelid "
-    "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
-    "JOIN pg_proc AS function_metadata "
-    "ON function_metadata.oid = trigger_metadata.tgfoid "
-    "WHERE namespace.nspname = :schema AND relation.relname = :relation "
-    "AND NOT trigger_metadata.tgisinternal"
-)

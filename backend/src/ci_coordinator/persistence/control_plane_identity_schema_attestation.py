@@ -9,9 +9,12 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ci_coordinator.persistence._schema_core import APPLICATION_SCHEMA
+from ci_coordinator.persistence.catalog_definitions import definition_rows
 from ci_coordinator.persistence.catalog_observation import (
     column_rows,
     relation_rows,
+    row_trigger_fact,
+    trigger_rows,
 )
 
 _RELATIONS: Final = ("control_plane_logout_replays", "control_plane_sessions")
@@ -225,9 +228,8 @@ def control_plane_identity_schema_matches_contract_sync(connection: Connection) 
             {"schema": APPLICATION_SCHEMA, "relations": _RELATIONS},
         )
     )
-    constraints = tuple(
-        tuple(row)
-        for row in connection.execute(
+    constraints = definition_rows(
+        connection.execute(
             text(
                 "SELECT relation.relname, constraint_metadata.conname, "
                 "constraint_metadata.contype::text, "
@@ -243,9 +245,8 @@ def control_plane_identity_schema_matches_contract_sync(connection: Connection) 
             {"schema": APPLICATION_SCHEMA, "relations": _RELATIONS},
         )
     )
-    indexes = frozenset(
-        tuple(row)
-        for row in connection.execute(
+    indexes = definition_rows(
+        connection.execute(
             text(
                 "SELECT relation.relname, index_relation.relname, "
                 "index_metadata.indisunique, index_metadata.indisprimary, "
@@ -264,25 +265,6 @@ def control_plane_identity_schema_matches_contract_sync(connection: Connection) 
         )
     )
     tables = relation_rows(connection, _RELATIONS)
-    triggers = tuple(
-        tuple(row)
-        for row in connection.execute(
-            text(
-                "SELECT relation.relname, trigger_metadata.tgname, function_metadata.proname, "
-                "function_metadata.prosecdef, trigger_metadata.tgenabled, "
-                "trigger_metadata.tgtype, function_metadata.proowner = namespace.nspowner "
-                "FROM pg_trigger AS trigger_metadata "
-                "JOIN pg_class AS relation ON relation.oid = trigger_metadata.tgrelid "
-                "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
-                "JOIN pg_proc AS function_metadata "
-                "ON function_metadata.oid = trigger_metadata.tgfoid "
-                "WHERE namespace.nspname = :schema AND relation.relname IN :relations "
-                "AND NOT trigger_metadata.tgisinternal ORDER BY relation.relname, "
-                "trigger_metadata.tgname"
-            ).bindparams(bindparam("relations", expanding=True)),
-            {"schema": APPLICATION_SCHEMA, "relations": _RELATIONS},
-        )
-    )
     routine = connection.execute(
         text(
             "SELECT routine.proname, pg_get_function_identity_arguments(routine.oid), "
@@ -318,22 +300,19 @@ def control_plane_identity_schema_matches_contract_sync(connection: Connection) 
             and row[7] is (row[2] in {"f", "p", "u"})
             for row in constraints
         )
-        and indexes == _EXPECTED_INDEXES
+        and frozenset(indexes) == _EXPECTED_INDEXES
         and tables
         == (
             ("control_plane_logout_replays", "r", "p", False, False, True, True),
             ("control_plane_sessions", "r", "p", False, False, True, True),
         )
-        and triggers
+        and trigger_rows(connection, _RELATIONS)
         == (
-            (
+            row_trigger_fact(
                 "control_plane_sessions",
                 "tr_control_plane_sessions_immutable",
                 "reject_control_plane_session_mutation",
-                False,
-                "O",
                 19,
-                True,
             ),
         )
         and routine == _EXPECTED_ROUTINE

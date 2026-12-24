@@ -50,6 +50,7 @@ from ci_coordinator.persistence.data_attestation import (
     audit_ledger_seed_is_valid_sync,
 )
 from ci_coordinator.persistence.database_security_attestation import (
+    application_enforcement_is_active_sync,
     application_routines_are_security_invoker_sync,
     public_access_is_restricted_sync,
 )
@@ -208,5 +209,9 @@ def attest_resulting_capabilities(
         raise RuntimeError("resulting application schema grants authority to PUBLIC")
     if not application_routines_are_security_invoker_sync(connection):
         raise RuntimeError("resulting application schema has a SECURITY DEFINER routine")
+    if not application_enforcement_is_active_sync(connection):
+        raise RuntimeError(
+            "resulting application schema has altered ownership, triggers, or rewrite rules"
+        )
     if not application_schema_is_empty_of_public_default_privileges_sync(connection):
         raise RuntimeError("resulting application schema has a PUBLIC default privilege")

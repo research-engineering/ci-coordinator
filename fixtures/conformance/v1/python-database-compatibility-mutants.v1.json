@@ -313,7 +313,7 @@
       "requirementIds": ["REQ-CI-CORE-015"],
       "file": "backend/src/ci_coordinator/persistence/compatibility_admission.py",
       "operator": "skip-audit-schema-attestation",
-      "original": "if \"audit-ledger/v1\" in capability_ids and not await schema_matches_contract(connection):",
+      "original": "if requires(\"audit-ledger/v1\") and not await schema_matches_contract(connection):",
       "replacement": "if False:",
       "witnessId": "database-compatibility.skip-audit-schema-attestation",
       "command": [
@@ -370,8 +370,8 @@
       "requirementIds": ["REQ-CI-CORE-015"],
       "file": "backend/src/ci_coordinator/persistence/migration_protocol.py",
       "operator": "append-without-resulting-capability-attestation",
-      "original": "    _validate_forward_relation(profile, predecessor, proposed)\n    attest_resulting_capabilities(proposed)\n    _insert_declaration(connection, proposed)",
-      "replacement": "    _validate_forward_relation(profile, predecessor, proposed)\n    _insert_declaration(connection, proposed)",
+      "original": "    _validate_forward_relation(profile, predecessor, proposed)\n    _require_historical_descriptors(connection, proposed)\n    attest_resulting_capabilities(proposed)\n    _insert_declaration(connection, proposed)",
+      "replacement": "    _validate_forward_relation(profile, predecessor, proposed)\n    _require_historical_descriptors(connection, proposed)\n    _insert_declaration(connection, proposed)",
       "witnessId": "database-compatibility.append-without-resulting-capability-attestation",
       "command": [
         "backend/.venv/bin/python",

@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from ci_coordinator.persistence.catalog_definitions import definition_rows
 from ci_coordinator.persistence.schema import APPLICATION_SCHEMA
 
 type ColumnFact = tuple[str, str, str, bool]
@@ -410,7 +411,7 @@ def _shadow_predecessor_projection_matches(connection: Connection, *, successor:
     column_facts: tuple[ColumnFact, ...] = tuple(
         (row[0], row[1], row[2], row[3] is True) for row in columns
     )
-    constraints = tuple(
+    constraints = definition_rows(
         connection.execute(
             text(
                 "SELECT relation.relname, conname, contype, "
@@ -428,7 +429,7 @@ def _shadow_predecessor_projection_matches(connection: Connection, *, successor:
     constraint_facts: tuple[ConstraintFact, ...] = tuple(
         (row[0], row[1], row[2], row[3], row[4], row[5], row[6]) for row in constraints
     )
-    indexes = tuple(
+    indexes = definition_rows(
         connection.execute(
             text(
                 "SELECT table_metadata.relname, index_relation.relname, "

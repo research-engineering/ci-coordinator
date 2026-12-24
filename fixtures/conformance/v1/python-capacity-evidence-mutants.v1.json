@@ -2,8 +2,8 @@
   "schemaVersion": "ci-python-capacity-evidence-mutation-suite/v1",
   "suiteId": "ci-python-capacity-evidence/v1",
   "timeoutMs": 4000,
-  "outerTimeoutMs": 276000,
-  "expectedKilled": 27,
+  "outerTimeoutMs": 444000,
+  "expectedKilled": 48,
   "canonicalInventoryIds": [
     "CE01",
     "CE02",
@@ -31,7 +31,28 @@
     "CE24",
     "CE25",
     "CE26",
-    "CE27"
+    "CE27",
+    "CE28",
+    "CE29",
+    "CE30",
+    "CE31",
+    "CE32",
+    "CE33",
+    "CE34",
+    "CE35",
+    "CE36",
+    "CE37",
+    "CE38",
+    "CE39",
+    "CE40",
+    "CE41",
+    "CE42",
+    "CE43",
+    "CE44",
+    "CE45",
+    "CE46",
+    "CE47",
+    "CE48"
   ],
   "expectedMutantIds": [
     "CE01",
@@ -60,13 +81,37 @@
     "CE24",
     "CE25",
     "CE26",
-    "CE27"
+    "CE27",
+    "CE28",
+    "CE29",
+    "CE30",
+    "CE31",
+    "CE32",
+    "CE33",
+    "CE34",
+    "CE35",
+    "CE36",
+    "CE37",
+    "CE38",
+    "CE39",
+    "CE40",
+    "CE41",
+    "CE42",
+    "CE43",
+    "CE44",
+    "CE45",
+    "CE46",
+    "CE47",
+    "CE48"
   ],
   "expectedInvalidMutantIds": [],
   "ownerClassCoverage": {
-    "audit-checkpoint-authenticity": ["CE08", "CE09", "CE14"],
+    "audit-checkpoint-authenticity": ["CE08", "CE09", "CE14", "CE28", "CE29"],
     "audit-checkpoint-model": ["CE17"],
-    "audit-storage-closure": ["CE11", "CE12", "CE13"],
+    "audit-checkpoint-time": ["CE30", "CE31", "CE32", "CE33", "CE34"],
+    "audit-retention-identity": ["CE37", "CE38", "CE39", "CE40", "CE41"],
+    "audit-retention-time": ["CE35", "CE36"],
+    "audit-storage-closure": ["CE11", "CE12", "CE13", "CE42", "CE43", "CE44", "CE45", "CE46", "CE47", "CE48"],
     "audit-successor-integrity": ["CE10"],
     "capacity-budget-domain": ["CE03", "CE04", "CE05"],
     "capacity-receipt-authenticity": ["CE01", "CE02"],
@@ -657,6 +702,426 @@
         "-m",
         "pytest",
         "backend/tests/unit/integrations/test_github_runner_capacity.py::test_provider_withholds_capacity_when_a_read_bound_is_exceeded[pages]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE28",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/audit_replay/checkpoint_admission.py",
+      "operator": "ignore-checkpoint-signing-key-identity",
+      "original": "    if envelope.key_id != expected_key_id:",
+      "replacement": "    if False:",
+      "witnessId": "audit-checkpoint.exact-signing-key",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/audit_replay/test_checkpoint.py::test_checkpoint_admission_rejects_a_foreign_identity[key]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE29",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/audit_replay/checkpoint_admission.py",
+      "operator": "ignore-checkpoint-artifact-identity",
+      "original": "        or envelope.statement.artifact_digest != expected_artifact_digest",
+      "replacement": "        or False",
+      "witnessId": "audit-checkpoint.exact-artifact",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/audit_replay/test_checkpoint.py::test_checkpoint_admission_rejects_a_foreign_identity[artifact]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE30",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/audit_replay/checkpoint_admission.py",
+      "operator": "accept-expired-checkpoint",
+      "original": "    if now >= envelope.expires_at:",
+      "replacement": "    if False:",
+      "witnessId": "audit-checkpoint.admission-expiry",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/audit_replay/test_checkpoint.py::test_checkpoint_admission_enforces_each_time_condition[expired]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE31",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/audit_replay/checkpoint_admission.py",
+      "operator": "accept-unbounded-checkpoint-lifetime",
+      "original": "        envelope.expires_at - envelope.signed_at > MAX_AUDIT_CHECKPOINT_LIFETIME",
+      "replacement": "        False",
+      "witnessId": "audit-checkpoint.maximum-lifetime",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/audit_replay/test_checkpoint.py::test_checkpoint_admission_enforces_each_time_condition[lifetime-too-long]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE32",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/audit_replay/checkpoint_admission.py",
+      "operator": "accept-signature-before-observation",
+      "original": "        or not envelope.statement.observed_at <= envelope.signed_at",
+      "replacement": "        or False",
+      "witnessId": "audit-checkpoint.observation-precedes-signature",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/audit_replay/test_checkpoint.py::test_checkpoint_admission_enforces_each_time_condition[signed-before-observation]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE33",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/audit_replay/checkpoint_admission.py",
+      "operator": "accept-unbounded-checkpoint-signing-delay",
+      "original": "        or envelope.signed_at - envelope.statement.observed_at > MAX_AUDIT_CHECKPOINT_SIGNING_DELAY",
+      "replacement": "        or False",
+      "witnessId": "audit-checkpoint.maximum-signing-delay",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/audit_replay/test_checkpoint.py::test_checkpoint_admission_enforces_each_time_condition[signed-too-late]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE34",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/audit_replay/checkpoint_admission.py",
+      "operator": "ignore-expiry-after-checkpoint-admission",
+      "original": "            and self.__valid_from <= value.astimezone(UTC) < self.__expires_at",
+      "replacement": "            and self.__valid_from <= value.astimezone(UTC)",
+      "witnessId": "audit-checkpoint.returned-expiry",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/audit_replay/test_checkpoint.py::test_admitted_checkpoint_is_valid_only_inside_its_signed_interval",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE35",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "accept-expired-retention-checkpoint",
+      "original": "    if type(checkpoint) is not AuthenticatedAuditCheckpoint or not checkpoint.is_valid_at(now):",
+      "replacement": "    if type(checkpoint) is not AuthenticatedAuditCheckpoint:",
+      "witnessId": "audit-retention.checkpoint-expiry",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_retention_rejects_evidence_outside_its_validity_interval[checkpoint-expired]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE36",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "accept-expired-retention-capacity",
+      "original": "    if type(capacity) is not CapacityQualified or not capacity.is_valid_at(now):",
+      "replacement": "    if type(capacity) is not CapacityQualified:",
+      "witnessId": "audit-retention.capacity-expiry",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_retention_rejects_evidence_outside_its_validity_interval[capacity-expired]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE37",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "ignore-capacity-artifact-identity",
+      "original": "        identity.artifact_digest != checkpoint.statement.artifact_digest",
+      "replacement": "        False",
+      "witnessId": "audit-retention.capacity-artifact",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_retention_rejects_capacity_measured_for_another_subject[artifact]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE38",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "ignore-capacity-database-identity",
+      "original": "        or identity.database_identity_digest != checkpoint.statement.database_identity_digest",
+      "replacement": "        or False",
+      "witnessId": "audit-retention.capacity-database",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_retention_rejects_capacity_measured_for_another_subject[database]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE39",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "ignore-inventory-database-identity",
+      "original": "        or inventory.database_identity_digest != checkpoint.statement.database_identity_digest",
+      "replacement": "        or False",
+      "witnessId": "audit-retention.inventory-database",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_retention_rejects_a_self_consistent_inventory_of_another_subject[database]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE40",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "ignore-inventory-checkpoint-identity",
+      "original": "        inventory.checkpoint_envelope_digest != checkpoint.envelope_digest",
+      "replacement": "        False",
+      "witnessId": "audit-retention.inventory-checkpoint",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_retention_rejects_a_self_consistent_inventory_of_another_subject[checkpoint]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE41",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "ignore-inventory-successor-identity",
+      "original": "        or inventory.successor_chain_digest != successor.successor_chain_digest",
+      "replacement": "        or False",
+      "witnessId": "audit-retention.inventory-successor",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_retention_rejects_a_self_consistent_inventory_of_another_subject[successor]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE42",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "accept-missing-storage-copy-kind",
+      "original": "        if any(kind_counts[kind] < 1 for kind in (\"backup\", \"live\", \"quarantine\", \"wal\")):",
+      "replacement": "        if False:",
+      "witnessId": "audit-retention.every-copy-kind",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_inventory_requires_every_copy_kind",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE43",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "ignore-copy-checkpoint-binding",
+      "original": "            copy.checkpoint_envelope_digest != self.checkpoint_envelope_digest",
+      "replacement": "            False",
+      "witnessId": "audit-retention.copy-checkpoint",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_inventory_rejects_a_copy_with_another_binding[checkpoint_envelope_digest]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE44",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "ignore-copy-successor-binding",
+      "original": "            or copy.successor_chain_digest != self.successor_chain_digest",
+      "replacement": "            or False",
+      "witnessId": "audit-retention.copy-successor",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_inventory_rejects_a_copy_with_another_binding[successor_chain_digest]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE45",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "ignore-copy-key-inventory-binding",
+      "original": "            or copy.key_binding_inventory_digest != self.key_binding_inventory_digest",
+      "replacement": "            or False",
+      "witnessId": "audit-retention.copy-key-inventory",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_inventory_rejects_a_copy_with_another_binding[key_binding_inventory_digest]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE46",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "accept-restore-from-unretained-backup",
+      "original": "            source_backup is None\n            or self.restore_evidence.content_digest != source_backup.content_digest",
+      "replacement": "            source_backup is not None\n            and self.restore_evidence.content_digest != source_backup.content_digest",
+      "witnessId": "audit-retention.restore-source-retained",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_inventory_rejects_restore_evidence_that_proves_no_retained_backup[unretained-backup]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE47",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "ignore-restore-checkpoint-binding",
+      "original": "            or self.restore_evidence.checkpoint_envelope_digest != self.checkpoint_envelope_digest",
+      "replacement": "            or False",
+      "witnessId": "audit-retention.restore-checkpoint",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_inventory_rejects_restore_evidence_that_proves_no_retained_backup[other-checkpoint]",
+        "-q"
+      ],
+      "environment": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "backend/src"
+      }
+    },
+    {
+      "id": "CE48",
+      "requirementIds": ["REQ-CI-RUNTIME-037"],
+      "file": "backend/src/ci_coordinator/capacity_qualification/audit_storage.py",
+      "operator": "ignore-restore-successor-binding",
+      "original": "            or self.restore_evidence.successor_chain_digest != self.successor_chain_digest",
+      "replacement": "            or False",
+      "witnessId": "audit-retention.restore-successor",
+      "command": [
+        "backend/.venv/bin/python",
+        "-m",
+        "pytest",
+        "backend/tests/unit/capacity_qualification/test_audit_storage.py::test_inventory_rejects_restore_evidence_that_proves_no_retained_backup[other-successor]",
         "-q"
       ],
       "environment": {

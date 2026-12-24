@@ -392,7 +392,7 @@
       "blueprintLine": 327,
       "risk": "Published request or response semantics change without an admitted version boundary",
       "applicability": "partial",
-      "rationale": "CORE-010 owns immutable published domains; UI-004 parity and CONTROL-009 exact route/profile guards exist. Those assertions do not compare every released consumer against the candidate API; no whole-API backward-compatibility claim is made. A release baseline and consumer compatibility policy remain to be admitted.",
+      "rationale": "CORE-010 owns immutable published domains; UI-004 parity and CONTROL-009 exact route/profile guards exist. Those assertions do not compare every released consumer against the candidate API; no whole-API backward-compatibility claim is made. The published contract ledger freezes the listed contract files against their release bytes; a consumer compatibility policy remains to be admitted.",
       "ownerPath": "docs/specs/ci-coordinator-core/requirements.v1.json",
       "revisitWhen": "Revisit on public API/schema version changes or admission of a supported consumer baseline.",
       "bindings": [

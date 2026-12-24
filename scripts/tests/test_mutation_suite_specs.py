@@ -651,7 +651,7 @@ def test_direct_provider_job_envelope_fails_closed() -> None:
         ("python-config-policy-admission", 75),
         ("python-database-compatibility", 36),
         ("frontend-safety-kernels", 25),
-        ("python-capacity-evidence", 27),
+        ("python-capacity-evidence", 48),
         ("python-http-admission", 27),
     ],
 )

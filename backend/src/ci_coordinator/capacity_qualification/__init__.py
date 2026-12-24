@@ -19,6 +19,7 @@ from ci_coordinator.capacity_qualification.audit_storage import (
 from ci_coordinator.capacity_qualification.codec import (
     capacity_signature_payload,
     decode_capacity_envelope,
+    decode_capacity_expectation,
     encode_capacity_envelope,
 )
 from ci_coordinator.capacity_qualification.model import (
@@ -59,5 +60,6 @@ __all__ = [
     "capacity_budget_set_digest",
     "capacity_signature_payload",
     "decode_capacity_envelope",
+    "decode_capacity_expectation",
     "encode_capacity_envelope",
 ]

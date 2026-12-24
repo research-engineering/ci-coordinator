@@ -144,6 +144,15 @@ absent-property default; `oneOf` and `allOf` do not manufacture one. Present or
 inserted values recurse through `allOf` branches in array order. JSON Schema
 validation alone never applies defaults.
 
+`docs/specs/ci-coordinator-core/published-contracts.v1.json` lists the policy,
+profile, target-file, and production-admission contracts that a release has
+published, with the source commit and SHA-256 of each file. Requirement
+admission rejects a listed file whose bytes changed, and rejects a changed or
+removed ledger entry relative to the pull request base. A different domain is a
+new versioned file with its own reader and migration under `REQ-CI-CORE-010`;
+the ledger gains its entry after a release contains it. Registries, inventories,
+and profiles that ordinary changes extend are not listed.
+
 The Python package uses byte-exact generated resource copies loaded through
 `importlib.resources`; freshness witnesses compare each copy and digest to its
 canonical owner under `docs/specs`.

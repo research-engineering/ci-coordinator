@@ -13,6 +13,10 @@ from psycopg import Connection, Cursor, sql
 from ci_coordinator.persistence.ci_economics_collection_codec import (
     COLLECTION_TRANSITION_COLUMNS,
 )
+from ci_coordinator.persistence.compatibility_fence import (
+    CLEAR_TRANSACTION_TIMEOUT_SQL,
+    FIXED_TRANSACTION_SETTINGS_SQL,
+)
 from ci_coordinator.persistence.compatibility_profile import (
     CompatibilityProfile,
     load_bundled_profile,
@@ -412,8 +416,11 @@ def _configure_and_lock(
     exclusive: bool,
 ) -> None:
     timeouts = profile.migration_timeouts if exclusive else profile.participant_timeouts
+    # PostgreSQL rejects this statement once the transaction reads at another level.
+    cursor.execute(f"SET TRANSACTION ISOLATION LEVEL {profile.isolation_level}")
+    cursor.execute(CLEAR_TRANSACTION_TIMEOUT_SQL)
     cursor.execute(
-        "SELECT pg_catalog.set_config('search_path', 'pg_catalog', true), "
+        f"SELECT {FIXED_TRANSACTION_SETTINGS_SQL}, "
         "pg_catalog.set_config('lock_timeout', %s, true), "
         "pg_catalog.set_config('statement_timeout', %s, true), "
         "pg_catalog.set_config('transaction_timeout', %s, true)",
@@ -469,7 +476,7 @@ def _require_principals(
         raise RuntimePrincipalAccessError("runtime_role_unsafe")
     if _role_owns_application_object(cursor, runtime_oid, application_schema):
         raise RuntimePrincipalAccessError("runtime_role_unsafe")
-    if _default_acl_mentions_role(cursor, runtime_oid, application_schema):
+    if _default_acl_reaches_role(cursor, runtime_oid, application_schema):
         raise RuntimePrincipalAccessError("runtime_role_unsafe")
     return runtime_oid
 
@@ -522,7 +529,7 @@ def _role_owns_application_object(
     return cursor.fetchone() != (False,)
 
 
-def _default_acl_mentions_role(
+def _default_acl_reaches_role(
     cursor: Cursor[DatabaseRow],
     role_oid: object,
     application_schema: str,
@@ -533,9 +540,9 @@ def _default_acl_mentions_role(
         "LEFT JOIN pg_catalog.pg_namespace AS namespace "
         "ON namespace.oid = default_acl.defaclnamespace "
         "CROSS JOIN LATERAL pg_catalog.aclexplode(default_acl.defaclacl) AS privilege "
-        "WHERE (default_acl.defaclnamespace = 0 OR namespace.nspname = %s) "
-        "AND privilege.grantee = %s)",
-        (application_schema, role_oid),
+        "WHERE (default_acl.defaclnamespace = 0 AND privilege.grantee = %s) "
+        "OR (namespace.nspname = %s AND privilege.grantee IN (0, %s)))",
+        (role_oid, application_schema, role_oid),
     )
     return cursor.fetchone() != (False,)
 
@@ -568,7 +575,8 @@ def _revoke_direct_access(
         if type(type_name) is not str:
             raise RuntimePrincipalAccessError("runtime_access_mismatch")
         cursor.execute(
-            sql.SQL("REVOKE ALL PRIVILEGES ON TYPE {}.{} FROM {}").format(
+            # Migrations revoke PUBLIC here too, but pg_dump does not carry row-type privileges.
+            sql.SQL("REVOKE ALL PRIVILEGES ON TYPE {}.{} FROM {}, PUBLIC").format(
                 schema,
                 sql.Identifier(type_name),
                 role,

@@ -8,8 +8,11 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from ci_coordinator.persistence.catalog_definitions import definition_rows
 from ci_coordinator.persistence.catalog_observation import (
     column_rows,
+    routine_rows,
+    trigger_rows,
 )
 from ci_coordinator.persistence.schema import APPLICATION_SCHEMA
 
@@ -287,11 +290,45 @@ _EXPECTED_STORAGE: Final = (
     ("config_epochs", "normalized_document_bytes", "x"),
     ("config_epochs", "compiled_policy_bytes", "x"),
 )
-_EXPECTED_TRIGGERS: Final = frozenset(
-    {
+_IMMUTABILITY_ROUTINE: Final = "reject_config_epoch_mutation"
+_EXPECTED_TRIGGERS: Final = tuple(
+    (
+        relation,
+        name,
+        _IMMUTABILITY_ROUTINE,
+        APPLICATION_SCHEMA,
+        False,
+        "O",
+        27,
+        True,
+        True,
+        0,
+        0,
+        "",
+        True,
+        True,
+        False,
+        False,
+    )
+    for relation, name in (
         ("config_epoch_activations", "tr_config_epoch_activations_immutable"),
         ("config_epochs", "tr_config_epochs_immutable"),
-    }
+    )
+)
+_EXPECTED_ROUTINES: Final = (
+    (
+        _IMMUTABILITY_ROUTINE,
+        "",
+        "trigger",
+        "plpgsql",
+        False,
+        "v",
+        False,
+        False,
+        True,
+        None,
+        "BEGIN RAISE EXCEPTION 'config epoch history is immutable' USING ERRCODE = '42501'; END;",
+    ),
 )
 
 
@@ -304,7 +341,7 @@ def config_epoch_lifecycle_schema_matches_contract_sync(connection: Connection) 
         connection, ("active_config_epochs", "config_epoch_activations", "config_epochs")
     )
     column_facts = tuple((row[0], row[1], row[2], row[3] is True, row[4]) for row in columns)
-    constraints = tuple(
+    constraints = definition_rows(
         connection.execute(
             text(
                 "SELECT relation.relname, conname, contype, "
@@ -353,22 +390,6 @@ def config_epoch_lifecycle_schema_matches_contract_sync(connection: Connection) 
         )
     )
     storage_facts = tuple((row[0], row[1], row[2]) for row in storage)
-    triggers = tuple(
-        connection.execute(
-            text(
-                "SELECT relation.relname, trigger_metadata.tgname, function_metadata.prosecdef "
-                "FROM pg_trigger AS trigger_metadata "
-                "JOIN pg_class AS relation ON relation.oid = trigger_metadata.tgrelid "
-                "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
-                "JOIN pg_proc AS function_metadata "
-                "ON function_metadata.oid = trigger_metadata.tgfoid "
-                "WHERE namespace.nspname = :schema AND relation.relname IN "
-                "('active_config_epochs', 'config_epoch_activations', 'config_epochs') "
-                "AND NOT trigger_metadata.tgisinternal"
-            ),
-            {"schema": APPLICATION_SCHEMA},
-        )
-    )
     unexpected_objects = connection.scalar(
         text(
             "SELECT ("
@@ -404,7 +425,7 @@ def config_epoch_lifecycle_schema_matches_contract_sync(connection: Connection) 
         )
         and table_facts == _EXPECTED_TABLES
         and storage_facts == _EXPECTED_STORAGE
-        and frozenset((row[0], row[1]) for row in triggers) == _EXPECTED_TRIGGERS
-        and all(row[2] is False for row in triggers)
+        and trigger_rows(connection, _RELATIONS) == _EXPECTED_TRIGGERS
+        and routine_rows(connection, (_IMMUTABILITY_ROUTINE,)) == _EXPECTED_ROUTINES
         and unexpected_objects == 0
     )

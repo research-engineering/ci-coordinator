@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from ci_coordinator.audit_replay import (
     AllAuditReplayFilter,
     AuditChainTipStatement,
+    AuditCheckpointAdmissionResult,
     AuditCheckpointRejection,
     AuditEventRecord,
     AuditLedgerSnapshot,
@@ -27,6 +28,11 @@ from ci_coordinator.audit_replay import (
     encode_audit_checkpoint_envelope,
     verify_audit_successor_chain,
 )
+from ci_coordinator.audit_replay.checkpoint_admission import (
+    MAX_AUDIT_CHECKPOINT_CLOCK_SKEW,
+    MAX_AUDIT_CHECKPOINT_LIFETIME,
+    MAX_AUDIT_CHECKPOINT_SIGNING_DELAY,
+)
 from ci_coordinator.audit_replay.paged_replay import AuditReplayScan, scan_audit_replay
 from ci_coordinator.kernel import FixedClock, canonical_json, hash_object, load_strict_json
 
@@ -36,6 +42,7 @@ NOW = datetime(2026, 9, 1, 12, tzinfo=UTC)
 ARTIFACT_DIGEST = "sha256:" + "a" * 64
 DATABASE_DIGEST = "b" * 64
 KEY_ID = "audit-custody-2026-09"
+_STEP = timedelta(milliseconds=1)
 PRIVATE_KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(65, 97)))
 PUBLIC_KEY_PEM = PRIVATE_KEY.public_key().public_bytes(
     Encoding.PEM,
@@ -110,7 +117,9 @@ def _encode_checkpoint(
     )
 
 
-def make_authenticated_checkpoint() -> tuple[AuthenticatedAuditCheckpoint, AuditEventRecord]:
+def make_authenticated_checkpoint(
+    lifetime: timedelta = timedelta(hours=1),
+) -> tuple[AuthenticatedAuditCheckpoint, AuditEventRecord]:
     first, second, third = _events()
     scan = asyncio.run(scan_audit_replay(_AuditRepository((first, second)), AllAuditReplayFilter()))
     statement = build_audit_chain_tip_statement(
@@ -119,17 +128,26 @@ def make_authenticated_checkpoint() -> tuple[AuthenticatedAuditCheckpoint, Audit
         artifact_digest=ARTIFACT_DIGEST,
         observed_at=NOW,
     )
-    content = _encode_checkpoint(statement)
-    admitted = admit_audit_checkpoint(
-        content,
-        public_key_pem=PUBLIC_KEY_PEM,
-        expected_key_id=KEY_ID,
-        expected_database_identity_digest=DATABASE_DIGEST,
-        expected_artifact_digest=ARTIFACT_DIGEST,
-        clock=FixedClock(NOW),
-    )
+    admitted = _admit(_encode_checkpoint(statement, expires_at=NOW + lifetime))
     assert isinstance(admitted, AuthenticatedAuditCheckpoint)
     return admitted, third
+
+
+def _admit(
+    content: bytes | None,
+    *,
+    now: datetime = NOW,
+    key_id: str = KEY_ID,
+    artifact_digest: str = ARTIFACT_DIGEST,
+) -> AuditCheckpointAdmissionResult:
+    return admit_audit_checkpoint(
+        content,
+        public_key_pem=PUBLIC_KEY_PEM,
+        expected_key_id=key_id,
+        expected_database_identity_digest=DATABASE_DIGEST,
+        expected_artifact_digest=artifact_digest,
+        clock=FixedClock(now),
+    )
 
 
 def test_checkpoint_is_produced_from_a_complete_valid_replay_and_authenticated() -> None:
@@ -253,6 +271,121 @@ def test_checkpoint_rejects_signature_beyond_the_clock_skew() -> None:
     )
 
     assert admitted == AuditCheckpointRejection("audit_checkpoint_not_yet_valid")
+
+
+def test_checkpoint_admission_rejects_absent_or_malformed_content() -> None:
+    checkpoint, _ = make_authenticated_checkpoint()
+    content = _encode_checkpoint(checkpoint.statement)
+
+    assert isinstance(_admit(content), AuthenticatedAuditCheckpoint)
+    assert _admit(None) == AuditCheckpointRejection("audit_checkpoint_missing")
+    assert _admit(content + b"\n") == AuditCheckpointRejection("audit_checkpoint_invalid")
+
+
+@pytest.mark.parametrize(
+    ("key_id", "artifact_digest", "code"),
+    [
+        pytest.param(
+            "audit-custody-2026-10", ARTIFACT_DIGEST, "audit_checkpoint_key_mismatch", id="key"
+        ),
+        pytest.param(KEY_ID, "sha256:" + "c" * 64, "audit_checkpoint_foreign", id="artifact"),
+    ],
+)
+def test_checkpoint_admission_rejects_a_foreign_identity(
+    key_id: str, artifact_digest: str, code: str
+) -> None:
+    checkpoint, _ = make_authenticated_checkpoint()
+
+    admitted = _admit(
+        _encode_checkpoint(checkpoint.statement), key_id=key_id, artifact_digest=artifact_digest
+    )
+
+    assert isinstance(admitted, AuditCheckpointRejection)
+    assert admitted.code == code
+
+
+# The statement is observed at NOW. The accepted instant of each pair is the control: one step
+# further and exactly one time condition fails.
+@pytest.mark.parametrize(
+    ("signed_at", "expires_at", "now", "code"),
+    [
+        pytest.param(
+            NOW,
+            NOW + timedelta(hours=1),
+            NOW + timedelta(hours=1) - _STEP,
+            None,
+            id="last-valid-instant",
+        ),
+        pytest.param(
+            NOW,
+            NOW + timedelta(hours=1),
+            NOW + timedelta(hours=1),
+            "audit_checkpoint_expired",
+            id="expired",
+        ),
+        pytest.param(
+            NOW, NOW + MAX_AUDIT_CHECKPOINT_LIFETIME, NOW, None, id="longest-admitted-lifetime"
+        ),
+        pytest.param(
+            NOW,
+            NOW + MAX_AUDIT_CHECKPOINT_LIFETIME + _STEP,
+            NOW,
+            "audit_checkpoint_invalid",
+            id="lifetime-too-long",
+        ),
+        pytest.param(
+            NOW + MAX_AUDIT_CHECKPOINT_SIGNING_DELAY,
+            NOW + timedelta(days=2),
+            NOW + MAX_AUDIT_CHECKPOINT_SIGNING_DELAY,
+            None,
+            id="latest-admitted-signature",
+        ),
+        pytest.param(
+            NOW + MAX_AUDIT_CHECKPOINT_SIGNING_DELAY + _STEP,
+            NOW + timedelta(days=2),
+            NOW + MAX_AUDIT_CHECKPOINT_SIGNING_DELAY + _STEP,
+            "audit_checkpoint_invalid",
+            id="signed-too-late",
+        ),
+        pytest.param(
+            NOW - _STEP,
+            NOW + timedelta(hours=1),
+            NOW,
+            "audit_checkpoint_invalid",
+            id="signed-before-observation",
+        ),
+        pytest.param(
+            NOW,
+            NOW + timedelta(hours=1),
+            NOW.replace(tzinfo=None),
+            "audit_checkpoint_invalid",
+            id="naive-clock",
+        ),
+    ],
+)
+def test_checkpoint_admission_enforces_each_time_condition(
+    signed_at: datetime, expires_at: datetime, now: datetime, code: str | None
+) -> None:
+    checkpoint, _ = make_authenticated_checkpoint()
+
+    admitted = _admit(
+        _encode_checkpoint(checkpoint.statement, signed_at=signed_at, expires_at=expires_at),
+        now=now,
+    )
+
+    assert (admitted.code if isinstance(admitted, AuditCheckpointRejection) else None) == code
+
+
+def test_admitted_checkpoint_is_valid_only_inside_its_signed_interval() -> None:
+    checkpoint, _ = make_authenticated_checkpoint()
+    valid_from = NOW - MAX_AUDIT_CHECKPOINT_CLOCK_SKEW
+    expires_at = NOW + timedelta(hours=1)
+
+    assert checkpoint.is_valid_at(valid_from)
+    assert not checkpoint.is_valid_at(valid_from - _STEP)
+    assert checkpoint.is_valid_at(expires_at - _STEP)
+    assert not checkpoint.is_valid_at(expires_at)
+    assert not checkpoint.is_valid_at(NOW.replace(tzinfo=None))
 
 
 def test_successor_rejects_a_broken_checkpoint_link() -> None:

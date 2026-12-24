@@ -73,9 +73,13 @@ def make_capacity_measurements(
     overrides = overrides or {}
     fixed_budgets = dict(CAPACITY_QUALIFICATION_PROFILE.fixed_budgets)
     measurements: list[CapacityMeasurement] = []
-    for metric_id in CAPACITY_QUALIFICATION_PROFILE.metric_ids:
+    for metric in CAPACITY_QUALIFICATION_PROFILE.metrics:
+        metric_id = metric.metric_id
+        samples = metric.minimum_sample_count
         default = (
-            (fixed_budgets[metric_id], 0, 100) if metric_id in fixed_budgets else (1_000, 100, 100)
+            (fixed_budgets[metric_id], 0, samples)
+            if metric_id in fixed_budgets
+            else (1_000, 100, samples)
         )
         budget_value, observed_value, sample_count = overrides.get(metric_id, default)
         measurements.append(

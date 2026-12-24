@@ -33,6 +33,7 @@ type CapacityNotQualifiedCode = Literal[
     "capacity_evidence_missing",
     "capacity_evidence_not_yet_valid",
     "capacity_key_mismatch",
+    "capacity_samples_insufficient",
     "capacity_signature_invalid",
 ]
 
@@ -53,6 +54,7 @@ class CapacityQualified:
     __key_id: str
     __observations: tuple[tuple[str, int], ...]
     __receipt_digest: str
+    __sample_counts: tuple[tuple[str, int], ...]
     __valid_from: datetime
     __valid_until: datetime
 
@@ -63,6 +65,7 @@ class CapacityQualified:
         "__key_id",
         "__observations",
         "__receipt_digest",
+        "__sample_counts",
         "__valid_from",
         "__valid_until",
     )
@@ -101,6 +104,11 @@ class CapacityQualified:
             "_CapacityQualified__observations",
             tuple((item.metric_id, item.observed_value) for item in measurements),
         )
+        object.__setattr__(
+            self,
+            "_CapacityQualified__sample_counts",
+            tuple((item.metric_id, item.sample_count) for item in measurements),
+        )
 
     def __setattr__(self, name: str, value: object) -> NoReturn:
         del name, value
@@ -124,6 +132,11 @@ class CapacityQualified:
     @property
     def identity(self) -> CapacityEvidenceIdentity:
         return self.__identity
+
+    @property
+    def sample_counts(self) -> tuple[tuple[str, int], ...]:
+        """How many samples stand behind each metric, in profile order."""
+        return self.__sample_counts
 
     def is_valid_at(self, value: datetime) -> bool:
         if type(value) is not datetime or value.tzinfo is None or value.utcoffset() is None:
@@ -211,6 +224,11 @@ def admit_capacity_receipt(
         return CapacityNotQualified("capacity_evidence_invalid")
     if any(item.observed_value > item.budget_value for item in receipt.measurements):
         return CapacityNotQualified("capacity_budget_exceeded")
+    if any(
+        measurement_by_id[metric.metric_id].sample_count < metric.minimum_sample_count
+        for metric in CAPACITY_QUALIFICATION_PROFILE.metrics
+    ):
+        return CapacityNotQualified("capacity_samples_insufficient")
     return CapacityQualified(
         _QUALIFIED_TOKEN,
         receipt_digest=sha256_hex(content),
