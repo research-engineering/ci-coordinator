@@ -65,6 +65,17 @@ No grant, role, SQL predicate or production data changes are authorized here.
 ## Alternatives And Falsifiers
 
 - A TTL/startup-only admission cache changes freshness and is rejected.
+- The compatibility profile permits reuse of a positive schema attestation for
+  one revision, declaration hash and required set under the fence, but no such
+  cache is implemented. A running process would stop rejecting a constraint,
+  index or trigger that changed outside the migration protocol while the
+  declaration stayed the same; the native runtime-admission tests require that
+  rejection in the next transaction. The accepted cost is visible: one local
+  PostgreSQL 18.7 observation counted 24, 36, 51 and 54 statements to open an
+  override, config-epoch, webhook and economics unit of work, taking 37 to 81 ms
+  of SQL time, of which the principal check alone took 15 to 17 ms. Reconsider
+  when this share limits a measured objective, and first decide which drift a
+  running process may miss.
 - Larger pools or another queue cannot remove repeated work in this query.
 - General transaction telemetry is useful if the remaining cause is ambiguous,
   but is not necessary to prove this already observed repeated pure operation.
