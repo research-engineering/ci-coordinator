@@ -361,6 +361,43 @@ test("hidden epochs abort reads, discard stale export, and do not publish downlo
   expect(screen.queryByRole("button", { name: "Download source" })).not.toBeInTheDocument();
 });
 
+test("a rollback reason survives an invisible page for its own target, but its review does not", async () => {
+  const status = configStatus();
+  const other = configEpoch(`${configurationSource}\n\n`);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      configJson({
+        ...status,
+        epochs: [...status.epochs, other].sort((left, right) =>
+          left.epochId < right.epochId ? -1 : 1,
+        ),
+      }),
+    ),
+  );
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const show = (state: DocumentVisibilityState) => {
+    visibility.mockReturnValue(state);
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  };
+  const inspect = async (epochId: string) =>
+    userEvent.click(
+      await screen.findByRole("button", { name: `Inspect epoch ${epochId.slice(0, 12)}` }),
+    );
+  render(<ConfigurationPage {...props()} />);
+  await selectRollback();
+  expect(screen.getByRole("button", { name: "Confirm rollback" })).toBeVisible();
+  show("hidden");
+  expect(screen.queryByLabelText("Reason")).not.toBeInTheDocument();
+  show("visible");
+  await inspect(configEpoch().epochId);
+  expect(screen.getByLabelText("Reason")).toHaveValue("Restore prior source");
+  expect(screen.queryByRole("button", { name: "Confirm rollback" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Review rollback" })).toBeEnabled();
+  await inspect(other.epochId);
+  expect(screen.getByLabelText("Reason")).toHaveValue("");
+});
+
 test("older active revisions and equal-revision identity drift fail closed", async () => {
   const status = configStatus();
   const fetch = vi

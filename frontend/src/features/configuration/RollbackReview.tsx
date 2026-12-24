@@ -8,16 +8,25 @@ import {
   rollbackCommandSchema,
 } from "../../api/configLifecycle/schema";
 
+export interface RollbackReasonDraft {
+  readonly targetEpochId: string;
+  readonly reason: string;
+}
+
 export function RollbackReview({
   status,
   target,
+  reasonDraft,
+  onReasonDraft,
   onSubmit,
 }: {
   readonly status: ConfigStatus;
   readonly target: ConfigEpoch;
+  readonly reasonDraft: RollbackReasonDraft | undefined;
+  readonly onReasonDraft: (draft: RollbackReasonDraft) => void;
   readonly onSubmit: (command: RollbackCommand) => void;
 }) {
-  const [reason, setReason] = useState("");
+  const reason = reasonDraft?.targetEpochId === target.epochId ? reasonDraft.reason : "";
   const [review, setReview] = useState<RollbackCommand>();
   const confirm = useRef<HTMLButtonElement>(null);
   const reasonInput = useRef<HTMLTextAreaElement>(null);
@@ -47,7 +56,7 @@ export function RollbackReview({
         value={reason}
         aria-invalid={reason.length > 0 && !valid}
         onChange={(event) => {
-          setReason(event.target.value);
+          onReasonDraft({ targetEpochId: target.epochId, reason: event.target.value });
           setReview(undefined);
         }}
       />

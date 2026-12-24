@@ -56,6 +56,9 @@ uncertain. Uncertain retains C and blocks replacement, including after a later
 failed replay. It has no timer retry. Navigation preserves C within S/A;
 scope/authority changes unmount it and cancel obsolete work. Hiding a view
 cancels reads and invalidates export/review without automatically replaying C.
+A typed rollback reason is a draft for one target epoch, not a review. It stays
+in the workspace within S/A while the epoch page is hidden, refreshed or paged,
+and is offered again when the same target is selected.
 Page reload does not retain commands; browser storage never contains sources,
 CSRF tokens or commands. This is a deliberate same-task lifetime boundary.
 
@@ -78,7 +81,8 @@ fields. Fetch uses the existing bounded transport, no-store, same-origin
 credentials, current CSRF and response observation. Requests do not redirect.
 The actual status cursor alias is `afterEpochId`; limit is at most 100.
 Pages are independent live reads, not a concurrent snapshot. Refresh/navigation
-invalidates the selection and review; active-pointer drift restarts pagination.
+invalidates the selection and review, but not the typed rollback reason;
+active-pointer drift restarts pagination.
 
 Export binds scope/request, epoch header, strong ETag, media type, exact byte
 count, raw RFC 9530 digest and domain source hash before publishing a download.

@@ -5,7 +5,7 @@ import type { ConfigEpoch, ConfigScope, ConfigStatus } from "../../api/configLif
 import { exportConfigSource } from "../../api/configLifecycle/source";
 import type { LifecycleFailure } from "../../api/configLifecycle/transport";
 import { ConfigurationNotice } from "./ConfigurationNotice";
-import { RollbackReview } from "./RollbackReview";
+import { type RollbackReasonDraft, RollbackReview } from "./RollbackReview";
 import { useConfigurationStatus } from "./useConfigurationStatus";
 
 export function RetainedEpochs({
@@ -35,6 +35,8 @@ export function RetainedEpochs({
     sharedReadRevision,
     minimumConflict,
   );
+  // Hiding, refreshing or paging replaces the epoch page; typed text must outlive it.
+  const [reasonDraft, setReasonDraft] = useState<RollbackReasonDraft>();
   return (
     <section aria-label="Retained configuration epochs">
       <div className="configuration-toolbar">
@@ -61,6 +63,8 @@ export function RetainedEpochs({
             status={query.result.value}
             scope={scope}
             canRollback={canRollback}
+            reasonDraft={reasonDraft}
+            onReasonDraft={setReasonDraft}
             onRollback={onRollback}
           />
           <nav className="configuration-actions" aria-label="Epoch pages">
@@ -96,11 +100,15 @@ function EpochPage({
   status,
   scope,
   canRollback,
+  reasonDraft,
+  onReasonDraft,
   onRollback,
 }: {
   readonly status: ConfigStatus;
   readonly scope: ConfigScope;
   readonly canRollback: boolean;
+  readonly reasonDraft: RollbackReasonDraft | undefined;
+  readonly onReasonDraft: (draft: RollbackReasonDraft) => void;
   readonly onRollback: (command: RollbackCommand) => void;
 }) {
   const [selected, setSelected] = useState<ConfigEpoch>();
@@ -157,6 +165,8 @@ function EpochPage({
           status={status}
           epoch={selected}
           canRollback={canRollback}
+          reasonDraft={reasonDraft}
+          onReasonDraft={onReasonDraft}
           onRollback={onRollback}
         />
       ) : null}
@@ -169,12 +179,16 @@ function EpochDetail({
   status,
   epoch,
   canRollback,
+  reasonDraft,
+  onReasonDraft,
   onRollback,
 }: {
   readonly scope: ConfigScope;
   readonly status: ConfigStatus;
   readonly epoch: ConfigEpoch;
   readonly canRollback: boolean;
+  readonly reasonDraft: RollbackReasonDraft | undefined;
+  readonly onReasonDraft: (draft: RollbackReasonDraft) => void;
   readonly onRollback: (command: RollbackCommand) => void;
 }) {
   const [failure, setFailure] = useState<LifecycleFailure>();
@@ -249,7 +263,13 @@ function EpochDetail({
       {failure ? <ConfigurationNotice failure={failure} /> : null}
       {downloaded ? <p role="status">Verified source download started.</p> : null}
       {canRollback ? (
-        <RollbackReview status={status} target={epoch} onSubmit={onRollback} />
+        <RollbackReview
+          status={status}
+          target={epoch}
+          reasonDraft={reasonDraft}
+          onReasonDraft={onReasonDraft}
+          onSubmit={onRollback}
+        />
       ) : (
         <p>Activate role required for rollback.</p>
       )}
