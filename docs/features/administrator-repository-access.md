@@ -42,7 +42,12 @@ AdministrativeScope does not imply ObservationEnabled
 ```
 
 In App scope mode, even a statically listed administrative scope requires
-provider membership. It is not a fallback around revoked access. Break-glass
+provider membership. It is not a fallback around revoked access. Configuration
+validation is the only exception: it is a pure operation without provider
+authority, so App mode requires only an administrator with the `configure` role
+and performs no membership read. A document for a repository the App cannot
+reach can be validated, but registration, status, export, activation and
+rollback still require `P(S)`. Break-glass
 retains its independent static emergency grant and never performs GitHub I/O.
 Workload roles remain least-privilege; browser administrators receive their
 effective roles from Keycloak, not from client-side role promotion.

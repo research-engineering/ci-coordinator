@@ -33,7 +33,9 @@ This requires App-wide inventory. After restarting the owned Coordinator
 service, eligible repositories become available without individual numeric-ID
 configuration. Every scoped operation checks the current App installation and
 repository identity. A removed repository is denied; a provider failure returns
-a temporary unavailable response, never a successful grant. Archived
+a temporary unavailable response, never a successful grant. Validating a policy
+document reads no repository state and does not contact GitHub; registering the
+document checks its repository. Archived
 repositories remain inspectable; repositories disabled by GitHub do not.
 
 The default scope mode is `restricted`. In that mode, `Catalog only` means the
