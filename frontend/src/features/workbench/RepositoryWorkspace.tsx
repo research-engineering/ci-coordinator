@@ -17,6 +17,14 @@ import { WorkbenchEvidence } from "./WorkbenchEvidence";
 import { WorkbenchSummary } from "./WorkbenchSummary";
 import { WorkflowDiscoveryPanel } from "./WorkflowDiscoveryPanel";
 
+/** Only these views show data of the shared snapshot; the others own their refresh. */
+const SNAPSHOT_REFRESH: Partial<Record<ConsoleView, string>> = {
+  audit: "Refresh repository snapshot",
+  configuration: "Refresh repository snapshot",
+  overview: "Refresh repository snapshot",
+  workflows: "Refresh active configuration",
+};
+
 export function RepositoryWorkspace({
   authorityRevision,
   scope,
@@ -43,19 +51,22 @@ export function RepositoryWorkspace({
   const query = useWorkbenchSnapshot(scope, authorityRevision);
   const result = query.state.kind === "settled" ? query.state.result : undefined;
   const snapshot = result?.kind === "ready" ? result.snapshot : undefined;
+  const refreshLabel = SNAPSHOT_REFRESH[view];
 
   return (
     <>
-      <button
-        type="button"
-        className="icon-button"
-        title="Refresh repository snapshot"
-        aria-label="Refresh repository snapshot"
-        disabled={query.state.kind === "loading"}
-        onClick={query.refresh}
-      >
-        <RefreshCw aria-hidden="true" />
-      </button>
+      {refreshLabel ? (
+        <button
+          type="button"
+          className="icon-button"
+          title={refreshLabel}
+          aria-label={refreshLabel}
+          disabled={query.state.kind === "loading"}
+          onClick={query.refresh}
+        >
+          <RefreshCw aria-hidden="true" />
+        </button>
+      ) : null}
       {view === "overview" || view === "audit" ? (
         query.state.kind === "loading" ? (
           <LoadingState label="Loading snapshot" />

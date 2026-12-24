@@ -78,6 +78,10 @@ installation IDs under its heading and puts the label into the browser tab title
 because the sidebar is hidden on phones and when it is collapsed. A rollback
 confirmation names the repository IDs of the command it sends.
 
+The shared repository snapshot has one refresh button. It is offered only where
+its data is visible: Overview, Audit log, Configuration, and Workflows, where it
+rereads the active configuration. Other views own the refresh of their evidence.
+
 ## Interaction And Disclosure
 
 Primary task navigation uses links with current-page semantics. Overview tabs

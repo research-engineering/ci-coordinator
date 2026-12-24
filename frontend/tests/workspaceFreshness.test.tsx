@@ -319,6 +319,51 @@ test("shared and local configuration read revisions remain independent, includin
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
 });
 
+test.each([
+  ["repositories", undefined],
+  ["activity", undefined],
+  ["overview", "Refresh repository snapshot"],
+  ["workflows", "Refresh active configuration"],
+  ["configuration", "Refresh repository snapshot"],
+  ["economics", undefined],
+  ["governance", undefined],
+  ["audit", "Refresh repository snapshot"],
+] as const)("the snapshot refresh on %s is %s", async (view, name) => {
+  let snapshots = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      if (new URL(request.url).pathname !== "/api/v1/workbench/repositories/1/1")
+        return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
+      snapshots += 1;
+      return Response.json(snapshot(A1));
+    }),
+  );
+  render(
+    <RepositoryWorkspace
+      authorityRevision={1}
+      economicsTab="registered"
+      onEconomicsTab={vi.fn()}
+      onTab={vi.fn()}
+      scope={scope}
+      session={session}
+      tab="plans"
+      view={view}
+    />,
+  );
+  await waitFor(() => expect(snapshots).toBe(1));
+  const labels = /^Refresh (repository snapshot|active configuration)$/;
+  if (name === undefined) {
+    expect(screen.queryByRole("button", { name: labels })).not.toBeInTheDocument();
+    return;
+  }
+  const refresh = screen.getByRole("button", { name: labels });
+  expect(refresh).toHaveAccessibleName(name);
+  await waitFor(() => expect(refresh).toBeEnabled());
+  await userEvent.click(refresh);
+  await waitFor(() => expect(snapshots).toBe(2));
+});
+
 test("Workspace refresh supplies B/2 to the real verification command without a navigation POST", async () => {
   let active = A1;
   const writes: unknown[] = [];
