@@ -2,6 +2,9 @@ import { webcrypto } from "node:crypto";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { RetainedReport } from "../src/api/ciEconomics/measurementSchema";
+import { RegisteredRuns } from "../src/features/ciEconomics/RegisteredRuns";
+import { SourceDiscoveryPanel } from "../src/features/ciEconomics/SourceDiscoveryPanel";
 import { ciEconomicsAttemptPageFixture } from "./ciEconomicsFixture";
 import { EconomicsConsole } from "./consoleSelectionHarness";
 import { budgetSignals } from "./economicsBudgetFixture";
@@ -212,3 +215,155 @@ test("invalid evidence supports a bounded explicit retry", async () => {
   expect(await screen.findByRole("button", { name: "Inspect run 4201, attempt 2" })).toBeVisible();
   expect(count).toBe(2);
 });
+
+test("registered runs continue from the last listed attempt and reset to the first page", async () => {
+  const first = Array.from({ length: 20 }, (_, index) =>
+    economicsSourceItem(economicsSource(4220 - index)),
+  );
+  const cursors: (string | null)[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const cursor = new URL(request.url).searchParams.get("afterCursor");
+      cursors.push(cursor);
+      return Response.json(
+        cursor === null
+          ? { ...economicsSourcePage(first), nextCursor: "4201.2" }
+          : economicsSourcePage([economicsSourceItem(economicsSource(4200))]),
+      );
+    }),
+  );
+  render(<RegisteredRuns scope={scope} />);
+  await screen.findByRole("button", { name: "Inspect run 4201, attempt 2" });
+  await userEvent.click(screen.getByRole("button", { name: "Next page" }));
+  await screen.findByRole("button", { name: "Inspect run 4200, attempt 2" });
+  expect(screen.getByText("Page 2")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "First page" }));
+  await screen.findByRole("button", { name: "Inspect run 4201, attempt 2" });
+  expect(cursors).toEqual([null, "4201.2", null]);
+});
+
+test("discovery reads consecutive provider pages and discloses only a truncated population", async () => {
+  const window = { createdFrom: "2026-09-08T00:00:00Z", createdThrough: "2026-09-08T12:00:00Z" };
+  const bodies: { pageNumber: number }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const body = (await request.json()) as (typeof bodies)[number];
+      bodies.push(body);
+      const last = body.pageNumber > 1;
+      return Response.json({
+        ...economicsDiscovery(
+          last
+            ? [economicsSource(4300)]
+            : Array.from({ length: 100 }, (_, index) => economicsSource(4400 + index)),
+        ),
+        ...window,
+        pageNumber: body.pageNumber,
+        providerTotal: last ? 102 : 101,
+        termination: last ? "truncated" : "next_page",
+      });
+    }),
+  );
+  render(<SourceDiscoveryPanel scope={scope} session={session} />);
+  fireEvent.change(screen.getByLabelText("Created from (UTC)"), {
+    target: { value: "2026-09-08T00:00:00" },
+  });
+  fireEvent.change(screen.getByLabelText("Created through (UTC)"), {
+    target: { value: "2026-09-08T12:00:00" },
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Search" }));
+  const next = await screen.findByRole("button", { name: "Next provider page" });
+  expect(screen.queryByText("Provider results are incomplete.")).not.toBeInTheDocument();
+  await userEvent.click(next);
+  expect(await screen.findByText("Provider results are incomplete.")).toBeVisible();
+  expect(screen.getByText("Run 4300")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Next provider page" })).not.toBeInTheDocument();
+  expect(bodies).toEqual([
+    { installationId: 1, repositoryId: 1, ...window, pageNumber: 1 },
+    { installationId: 1, repositoryId: 1, ...window, pageNumber: 2 },
+  ]);
+});
+
+test("comparison subtracts the selected treatment from the selected baseline", async () => {
+  const baseline = economicsReport();
+  const original = economicsReport(economicsSource(4202));
+  const measurements = original.payload.measurements.map((item) => ({
+    ...item,
+    value: (item.value ?? 0) / 2,
+  }));
+  const treatment = { ...original, payload: { ...original.payload, measurements } };
+  const reports = [treatment, baseline];
+  const byId = (id: string | null) => {
+    const report = reports.find((item) => item.reportId === id || item.source.sourceId === id);
+    if (!report) throw new Error(`fixture report ${id} missing`);
+    return report;
+  };
+  const compared: URLSearchParams[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      const parts = url.pathname.split("/");
+      if (url.pathname.endsWith("/report-comparisons")) {
+        compared.push(url.searchParams);
+        return Response.json(
+          comparison(
+            byId(url.searchParams.get("baselineReportId")),
+            byId(url.searchParams.get("treatmentReportId")),
+          ),
+        );
+      }
+      if (url.pathname.endsWith("/measurements"))
+        return Response.json(economicsMeasurements(economicsSource(Number(parts.at(-3)))));
+      if (parts.at(-1) === "reports")
+        return Response.json(economicsReportPage(byId(parts.at(-2) ?? null)));
+      if (parts.at(-2) === "reports") return Response.json(byId(parts.at(-1) ?? null));
+      return Response.json(
+        economicsSourcePage(reports.map((report) => economicsSourceItem(report.source))),
+      );
+    }),
+  );
+  render(<RegisteredRuns scope={scope} />);
+  for (const [run, role] of [
+    [4201, "Use as baseline"],
+    [4202, "Use as treatment"],
+  ] as const) {
+    await userEvent.click(
+      await screen.findByRole("button", { name: `Inspect run ${run}, attempt 2` }),
+    );
+    await userEvent.click(await screen.findByRole("button", { name: /^Inspect report/ }));
+    await userEvent.click(await screen.findByRole("button", { name: role }));
+    await userEvent.click(screen.getByRole("button", { name: "Registered runs" }));
+  }
+  await userEvent.click(screen.getByRole("button", { name: "Compare 2/2" }));
+  for (const reduction of [5, 10, 25])
+    expect(await screen.findByText(`${reduction} us reduction`)).toBeVisible();
+  expect(compared.map((query) => Object.fromEntries(query))).toEqual([
+    { baselineReportId: baseline.reportId, treatmentReportId: treatment.reportId },
+  ]);
+});
+
+function comparison(baseline: RetainedReport, treatment: RetainedReport) {
+  return {
+    schemaVersion: "ci-economics-report-comparison/v1",
+    ok: true,
+    baseline,
+    treatment,
+    pairDigest: "a".repeat(64),
+    mismatches: [],
+    coverageStatus: "not_verified",
+    causalStatus: "not_established",
+    differences: baseline.payload.measurements.map((item, index) => {
+      const before = item.value ?? 0;
+      const reduction = before - (treatment.payload.measurements[index]?.value ?? 0);
+      return {
+        counter: item.counter,
+        unit: item.unit,
+        scope: item.scope,
+        reduction,
+        relativeReduction: { numerator: reduction, denominator: before },
+      };
+    }),
+  };
+}

@@ -12,6 +12,7 @@ export default defineConfig({
         "src/features/auth/sessionNavigation.ts",
         "src/features/ciEconomics/use*.ts",
         "src/features/ciEconomics/{History,Observation,BudgetPolicy}Editor.tsx",
+        "src/features/ciEconomics/{ArchiveBrowser,ArchiveGapRepair,ArchiveRetention,SourceDiscoveryPanel}.tsx",
         "src/features/workbench/use*.ts",
         "src/features/workbench/navigation.ts",
       ],

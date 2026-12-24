@@ -256,3 +256,47 @@ test("historical signal outcomes remain separate from command failure and curren
   expect(new URL(requests[1]?.url ?? "http://invalid").search).toBe("?limit=20&outcome=breached");
   expect(requests.every((request) => request.method === "GET")).toBe(true);
 });
+
+test("signal pages continue from the last retained signal and reset to the first page", async () => {
+  const signals = [1, 2]
+    .map((revision) => budgetSignal({ ...budgetPolicy(), revision }))
+    .sort((left, right) => (left.signalId < right.signalId ? -1 : 1));
+  const [first, second] = signals;
+  if (!first || !second) throw new Error("fixture signals missing");
+  const cursors: (string | null)[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const cursor = new URL(request.url).searchParams.get("afterCursor");
+      cursors.push(cursor);
+      return Response.json(
+        cursor === null
+          ? { ...budgetSignals([first]), nextCursor: first.signalId }
+          : budgetSignals([second]),
+      );
+    }),
+  );
+  render(<BudgetSignalsPanel scope={scope} />);
+  await screen.findByText(`backend-cpu / revision ${first.policy.revision}`);
+  await userEvent.click(screen.getByRole("button", { name: "Next page" }));
+  await screen.findByText(`backend-cpu / revision ${second.policy.revision}`);
+  expect(screen.getByText("Page 2")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Next page" })).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "First page" }));
+  await screen.findByText(`backend-cpu / revision ${first.policy.revision}`);
+  expect(cursors).toEqual([null, first.signalId, null]);
+});
+
+test.each([
+  ["breached", 19, "warning"],
+  ["within budget", 20, "positive"],
+] as const)("a %s signal is presented with its own tone", async (label, maximumUs, tone) => {
+  const original = budgetPolicy();
+  const policy = { ...original, configuration: { ...original.configuration, maximumUs } };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(budgetSignals([budgetSignal(policy)]))),
+  );
+  render(<BudgetSignalsPanel scope={scope} />);
+  expect(await screen.findByText(label)).toHaveClass(`status-badge--${tone}`);
+});

@@ -1,9 +1,11 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
-import { analyticsQuerySchema } from "../src/api/ciEconomics/analyticsSchema";
+import { type AnalyticsReport, analyticsQuerySchema } from "../src/api/ciEconomics/analyticsSchema";
+import { archiveQuerySchema } from "../src/api/ciEconomics/archiveReadSchema";
 import { AnalyticsPanel } from "../src/features/ciEconomics/AnalyticsPanel";
 import { analyticsReport } from "./analyticsFixture";
+import { archivePage } from "./archiveFixture";
 import { historyDataset, historyStatus } from "./historyFixture";
 import { purposeSnapshot } from "./purposeSettingsFixture";
 
@@ -212,4 +214,104 @@ test("a refreshed generation rejects pending reports from the previous dataset",
   expect(screen.getByText("Failed jobs", { selector: "dt" }).parentElement).toHaveTextContent(
     /Failed jobs\s*1/,
   );
+});
+
+function serveReport(change: (report: AnalyticsReport) => void = () => {}) {
+  const archiveReads: URL[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/history")) return Response.json(historyStatus());
+      if (url.pathname.endsWith("/analytics/settings"))
+        return Response.json({
+          outcome: "available",
+          snapshot: purposeSnapshot(),
+          unavailable: null,
+        });
+      if (url.pathname.includes("/history/archive/")) {
+        archiveReads.push(url);
+        const query = archiveQuerySchema.parse({
+          installationId: 1,
+          repositoryId: 1,
+          generation: 1,
+          kind: "records",
+          createdFrom: url.searchParams.get("created_from"),
+          createdThrough: url.searchParams.get("created_through"),
+        });
+        return Response.json({ ...archivePage(query), records: [] });
+      }
+      const report = analyticsReport(
+        analyticsQuerySchema.parse({
+          installationId: 1,
+          repositoryId: 1,
+          generation: 1,
+          createdFrom: url.searchParams.get("createdFrom"),
+          createdUntil: url.searchParams.get("createdUntil"),
+        }),
+      );
+      change(report);
+      return Response.json({ outcome: "available", report, unavailable: null });
+    }),
+  );
+  return archiveReads;
+}
+
+test("a slowdown event opens the source runs of its own UTC day", async () => {
+  let day = "";
+  const archiveReads = serveReport((report) => {
+    day = report.buckets[1]?.day.slice(0, 10) ?? "";
+    report.degradation = {
+      ...report.degradation,
+      status: "observed_slowdown",
+      reason: "observed_duration_only",
+      events: [
+        {
+          key: "e".repeat(64),
+          day: `${day}T00:00:00Z`,
+          state: "observed_slowdown",
+          meanDurationMs: 90_000,
+        },
+      ],
+    };
+  });
+  render(<AnalyticsPanel scope={scope} onHistory={vi.fn()} />);
+  const signal = await screen.findByRole("region", { name: "Job duration signal" });
+  expect(within(signal).getByRole("listitem")).toHaveTextContent(
+    `${day}: observed slowdown (90 s)`,
+  );
+  await userEvent.click(
+    within(signal).getByRole("button", { name: `Inspect source runs for ${day}` }),
+  );
+  await screen.findByText("No retained runs match this selection.");
+  expect(Object.fromEntries(archiveReads[0]?.searchParams ?? [])).toMatchObject({
+    created_from: `${day}T00:00:00Z`,
+    created_through: `${day}T23:59:59.999999Z`,
+  });
+});
+
+test("incomplete, unavailable and conflicting attempts are disclosed beside the totals", async () => {
+  serveReport((report) => {
+    const bucket = report.buckets[0];
+    if (!bucket) throw new Error("fixture bucket missing");
+    Object.assign(bucket, {
+      coverage: "partial",
+      attempts: 4,
+      partialAttempts: 1,
+      unavailableAttempts: 1,
+      conflictAttempts: 1,
+    });
+    report.attempts += 3;
+  });
+  render(<AnalyticsPanel scope={scope} onHistory={vi.fn()} />);
+  expect(
+    await screen.findByText(/3 attempts have incomplete or conflicting job evidence/),
+  ).toBeVisible();
+});
+
+test("complete attempts carry no incomplete-evidence notice", async () => {
+  serveReport();
+  render(<AnalyticsPanel scope={scope} onHistory={vi.fn()} />);
+  await screen.findByRole("region", { name: "Job duration signal" });
+  expect(screen.queryByText(/incomplete or conflicting job evidence/)).not.toBeInTheDocument();
 });

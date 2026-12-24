@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { ArchiveBrowser } from "../src/features/ciEconomics/ArchiveBrowser";
@@ -63,6 +63,50 @@ test("records drill down to job evidence without mutation; inactive reads stop",
   view.rerender(<ArchiveBrowser {...input} active={false} />);
   await act(async () => {});
   expect(requests).toHaveLength(count);
+});
+
+function serveFilteredRecords() {
+  const requests: URL[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      requests.push(url);
+      const workflow = url.searchParams.get("workflow_id");
+      return Response.json(
+        archivePage({
+          ...archiveQuery(),
+          createdFrom: url.searchParams.get("created_from"),
+          createdThrough: url.searchParams.get("created_through"),
+          workflowId: workflow === null ? null : Number(workflow),
+        }),
+      );
+    }),
+  );
+  return requests;
+}
+
+test("the archive filter requests one workflow through the end of the last selected UTC day", async () => {
+  const requests = serveFilteredRecords();
+  render(<ArchiveBrowser {...props()} />);
+  await screen.findByRole("button", { name: /#101/ });
+  expect(Object.fromEntries(requests[0]?.searchParams ?? [])).toEqual({
+    generation: "3",
+    limit: "50",
+  });
+  for (const name of ["From (UTC)", "Through (UTC)"])
+    fireEvent.change(screen.getByLabelText(name), { target: { value: "2026-09-10" } });
+  await userEvent.type(screen.getByRole("spinbutton", { name: "Workflow ID" }), "17");
+  await userEvent.click(screen.getByRole("button", { name: "Filter" }));
+  await waitFor(() => expect(requests).toHaveLength(2));
+  expect(Object.fromEntries(requests[1]?.searchParams ?? [])).toEqual({
+    generation: "3",
+    limit: "50",
+    created_from: "2026-09-10T00:00:00Z",
+    created_through: "2026-09-10T23:59:59.999999Z",
+    workflow_id: "17",
+  });
+  expect(await screen.findByRole("button", { name: /#101/ })).toBeVisible();
 });
 
 test.each([
