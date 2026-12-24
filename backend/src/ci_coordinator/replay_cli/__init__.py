@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from ci_coordinator.audit_replay import AuditReplayRepository
 from ci_coordinator.audit_replay.paged_replay import (
     AuditReplayScan,
+    AuditReplaySnapshotChanged,
     iter_verified_replay_events,
     scan_audit_replay,
 )
@@ -182,7 +183,7 @@ async def run_replay(
     except ReplayCliConfigurationError:
         _write_json(stderr, {"code": _FAILURE_CODE})
         return 2
-    except PersistenceInvariantViolation:
+    except (AuditReplaySnapshotChanged, PersistenceInvariantViolation):
         _write_json(stderr, {"code": "persisted_audit_invalid"})
         return 4
     except Exception:

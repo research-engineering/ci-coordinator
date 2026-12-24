@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import traceback
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import cast
 from unittest.mock import Mock
 
 import jwt
@@ -17,13 +19,29 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
 )
 from jwt.algorithms import RSAAlgorithm
-from production_admission_support import make_production_admission_fixture
+from production_admission_support import (
+    ARTIFACT_DIGEST,
+    PRODUCTION_KEY_ID,
+    RELEASE_IDENTITY,
+    ROLLOUT_PROFILE_ID,
+    SOURCE_COMMIT,
+    make_production_admission_fixture,
+)
 from prometheus_support import prometheus_samples
 
 from ci_coordinator.api.http.app import create_app
 from ci_coordinator.api.http.dependencies import ForbiddenIdentity, HttpRouteDependencies
 from ci_coordinator.api.http.plan_authentication import RequestBoundActionsOidcAuthenticator
-from ci_coordinator.app import ReconciliationRoundService
+from ci_coordinator.app import (
+    DurablePlanningOverrideResolver,
+    DurableReconciliationRegistrar,
+    DynamicPlanService,
+    ReconciliationRoundService,
+)
+from ci_coordinator.app.ci_economics import (
+    CiEconomicsCollectionService,
+    CiEconomicsRetentionService,
+)
 from ci_coordinator.app.ci_history_administration import CiHistoryAdministrationService
 from ci_coordinator.app.ci_history_analytics import CiHistoryAnalyticsService
 from ci_coordinator.app.ci_history_collection import CiHistoryCollectionService
@@ -31,8 +49,11 @@ from ci_coordinator.app.ci_history_delivery import CiHistoryDeliveryService
 from ci_coordinator.app.ci_history_read import CiHistoryReadService
 from ci_coordinator.app.ci_observation_scanning import CiObservationScanningService
 from ci_coordinator.app.repository_attestation import RepositoryAttestationService
+from ci_coordinator.ci_economics import load_bundled_ci_economics_profile
 from ci_coordinator.ci_economics.observation_ports import ObservationClaimStore, ObservationProvider
+from ci_coordinator.ci_economics.report_ingestion import measurement_report_audience
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.control_plane_identity import MachineIdentityService
 from ci_coordinator.control_plane_identity.activity_query import ActivityReadService
 from ci_coordinator.identity_admission import (
     ActionsOidcJwkSet,
@@ -46,25 +67,47 @@ from ci_coordinator.integrations.github import GitHubReviewerProviderAdapter
 from ci_coordinator.integrations.github.ci_economics_sources import GitHubCiEconomicsSources
 from ci_coordinator.integrations.github.ci_history_provider import GitHubHistoryProvider
 from ci_coordinator.integrations.github.repository_membership import GitHubRepositoryAccess
-from ci_coordinator.kernel import Clock, SystemClock
+from ci_coordinator.kernel import Clock, FixedClock, SystemClock
 from ci_coordinator.observability import (
     MaintenanceOperationName,
     RuntimeDiagnosticObserver,
     RuntimeMetrics,
 )
+from ci_coordinator.operator_controls import OperatorOverrideService
 from ci_coordinator.operator_controls.auth import (
     ControlPlaneScopeAuthorizer,
     RepositoryAccessReader,
 )
+from ci_coordinator.persistence import (
+    DatabaseReadinessProbe,
+    PostgresShadowReconciliationUnitOfWork,
+    PostgresUnitOfWork,
+    TransactionalCiEconomicsStore,
+)
+from ci_coordinator.persistence.activity_capability import ADMINISTRATOR_ACTIVITY
 from ci_coordinator.persistence.activity_repository import PostgresActivityStore
 from ci_coordinator.persistence.ci_history_adapters import TransactionalHistoryStore
 from ci_coordinator.persistence.ci_observation_adapters import TransactionalObservationStore
+from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
 from ci_coordinator.persistence.errors import (
     CommitCancelledOutcomeUnknown,
     CommitOutcomeUnknown,
     CommittedButCleanupFailed,
     DatabaseCompatibilityError,
     PersistenceError,
+)
+from ci_coordinator.persistence.governance_baseline_unit_of_work import (
+    PostgresGovernanceBaselineUnitOfWork,
+)
+from ci_coordinator.persistence.operator_override_repository import (
+    operator_override_state_requirements,
+)
+from ci_coordinator.persistence.proposal_review_unit_of_work import (
+    PostgresProposalReviewUnitOfWork,
+)
+from ci_coordinator.persistence.schema_capabilities import (
+    control_plane_identity_state_requirements,
+    workbench_read_requirements,
 )
 from ci_coordinator.plan_issuance import PlanRequest, SignedPlanSigner
 from ci_coordinator.production_admission import ProductionAdmissionGrant, ProductionScopeSubject
@@ -87,10 +130,19 @@ from ci_coordinator.runtime.maintenance_round import (
     RuntimeMaintenanceRound,
 )
 from ci_coordinator.runtime.readiness import RuntimeReadiness
-from ci_coordinator.runtime.reconciliation_service import PeriodicReconciliationService
+from ci_coordinator.runtime.reconciliation_service import (
+    ROUND_TRANSACTION_TIMEOUT_SECONDS,
+    PeriodicReconciliationService,
+    ReconciliationRoundProgress,
+)
 from ci_coordinator.runtime.shutdown_budget import partition_shutdown_budget
 from ci_coordinator.runtime.webhook_admission import ProcessWebhookAdmission
-from ci_coordinator.runtime_settings import NonEnforcingRuntimeSettings, admit_runtime_settings
+from ci_coordinator.runtime_settings import (
+    BuildIdentity,
+    EnforcingRuntimeSettings,
+    NonEnforcingRuntimeSettings,
+    admit_runtime_settings,
+)
 from ci_coordinator.runtime_settings.contracts import (
     SecretValue,
 )
@@ -316,6 +368,146 @@ def test_reviewer_step_up_shares_the_control_plane_scope_admission(
     assert step_up._authorizer is discovery._authorizer
 
 
+def test_only_round_transactions_carry_the_round_bound_and_its_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    round_service = Mock(wraps=ReconciliationRoundService)
+    registrar = Mock(wraps=DurableReconciliationRegistrar)
+    bounded = Mock(wraps=BoundedMaintenanceOperation)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "ReconciliationRoundService", round_service)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "DurableReconciliationRegistrar", registrar)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "BoundedMaintenanceOperation", bounded)
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(_non_enforcing_settings())
+    asyncio.run(resources.aclose())
+
+    assert type(resources.background) is RuntimeBackgroundGroup
+    primary = resources.background._primary
+    assert type(primary) is PeriodicReconciliationService
+    progress = primary._progress
+    assert type(progress) is ReconciliationRoundProgress
+    assert progress._transaction_seconds == ROUND_TRANSACTION_TIMEOUT_SECONDS
+    server_bound = load_bundled_profile().participant_timeouts.transaction_timeout_ms / 1_000
+    assert progress._transaction_seconds > server_bound
+    policy = round_service.call_args.kwargs["convergence_policy"]
+    longest_step = policy.poll_timeout_seconds + progress._transaction_seconds
+    longest_maintenance = max(call.args[1] for call in bounded.call_args_list)
+    assert progress._stall_seconds > max(longest_step, longest_maintenance) + 60
+
+    monkeypatch.setattr(progress, "transaction", lambda unit: ("bounded", type(unit)))
+    parts = round_service.call_args.kwargs
+    for part in (parts["source"], parts["persistence"], parts["terminal_persistence"]):
+        assert part._unit_of_work() == ("bounded", PostgresShadowReconciliationUnitOfWork)
+    registration = registrar.call_args.args[0]._unit_of_work()
+    assert type(registration) is PostgresShadowReconciliationUnitOfWork
+
+
+def test_each_maintenance_name_schedules_its_own_operation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bounded = Mock(wraps=BoundedMaintenanceOperation)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "BoundedMaintenanceOperation", bounded)
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(_non_enforcing_settings())
+    asyncio.run(resources.aclose())
+
+    profile = load_bundled_ci_economics_profile()
+    scheduled = {call.args[0]: call.args[1:] for call in bounded.call_args_list}
+    retention = scheduled["ci_economics_expiry"][1].__self__
+    assert type(retention) is CiEconomicsRetentionService
+    assert type(retention._store) is TransactionalCiEconomicsStore
+    assert scheduled["ci_economics_expiry"] == (
+        profile.expiry_deadline_seconds,
+        retention.expire_evidence,
+    )
+    assert scheduled["ci_economics_tombstone_purge"] == (
+        profile.purge_deadline_seconds,
+        retention.purge_tombstones,
+    )
+    assert scheduled["ci_economics_observation_cleanup"] == (
+        profile.observation_cleanup_deadline_seconds,
+        retention.delete_expired_observations,
+    )
+    collection_deadline, collection = scheduled["ci_economics_collection"]
+    assert collection_deadline == profile.collection_deadline_seconds
+    assert type(collection) is CiEconomicsCollectionService
+    assert collection._store is retention._store
+    scanning = scheduled["ci_observation_discovery"][1]
+    assert type(scanning) is CiObservationScanningService
+    assert scheduled["ci_observation_gap_cleanup"][1] == scanning.purge_gaps
+    history_store = scheduled["ci_history_delivery"][1]._store
+    assert type(history_store) is TransactionalHistoryStore
+    assert scheduled["ci_history_detail_cleanup"][1]._expire == history_store.expire_details
+
+
+@pytest.mark.parametrize("control_plane_identity", [False, True])
+def test_readiness_requires_every_capability_of_the_wired_operations(
+    control_plane_identity: bool,
+) -> None:
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(
+        _non_enforcing_settings(control_plane_identity=control_plane_identity)
+    )
+    asyncio.run(resources.aclose())
+    probe = cast(RuntimeReadiness, resources._readiness)._database_probe
+    assert type(probe) is DatabaseReadinessProbe
+    required = {capability.capability_id for capability in probe._runtime_requirements}
+
+    operations: list[type[PostgresUnitOfWork]] = [PostgresUnitOfWork]
+    for operation in operations:
+        operations.extend(
+            child
+            for child in operation.__subclasses__()
+            if child.__module__.startswith("ci_coordinator.")
+        )
+    assert len(operations) > 10
+    identity_only = {PostgresProposalReviewUnitOfWork, PostgresGovernanceBaselineUnitOfWork}
+    if not control_plane_identity:
+        operations = [operation for operation in operations if operation not in identity_only]
+    assert required == {
+        ADMINISTRATOR_ACTIVITY.capability_id,
+        *(
+            capability.capability_id
+            for operation in operations
+            for capability in operation(resources.engine)._required_capabilities
+        ),
+        *(
+            capability.capability_id
+            for requirements in (
+                control_plane_identity_state_requirements,
+                operator_override_state_requirements,
+                workbench_read_requirements,
+            )
+            for capability in requirements(load_bundled_profile())
+        ),
+    }
+
+
+def test_planner_resolves_overrides_from_the_store_operators_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    override_resolver = Mock(wraps=DurablePlanningOverrideResolver)
+    factory = Mock(wraps=create_app)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "DurablePlanningOverrideResolver", override_resolver)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "create_app", factory)
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(_non_enforcing_settings())
+    asyncio.run(resources.aclose())
+
+    routes = factory.call_args.args[0]
+    assert type(routes) is HttpRouteDependencies
+    assert routes.plan is not None and routes.operator_controls is not None
+    planner = routes.plan.use_case
+    assert type(planner) is DynamicPlanService
+    assert type(planner._overrides) is DurablePlanningOverrideResolver
+    operator_service = routes.operator_controls.override_use_case
+    assert type(operator_service) is OperatorOverrideService
+    assert override_resolver.call_count == 1
+    assert override_resolver.call_args.args[0] is operator_service._store
+
+
 def test_connected_composition_uses_the_github_runner_snapshot_provider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -401,7 +593,14 @@ def test_oidc_claim_namespaces_flow_from_settings_through_composition_to_authent
     _, resources = runtime_composition.compose_non_enforcing_dependencies(_non_enforcing_settings())
     request = _oidc_plan_request()
 
-    async def exercise() -> tuple[object, object]:
+    foreign_caller_token = _oidc_token(
+        private_key,
+        request,
+        workflow_ref="workflow-foreign",
+        job_workflow_ref="job-workflow-a",
+    )
+
+    async def exercise() -> tuple[object, object, object]:
         try:
             admitted = await authenticators[0].authenticate(
                 f"Bearer {_oidc_token(private_key, request, job_workflow_ref='job-workflow-a')}",
@@ -411,15 +610,191 @@ def test_oidc_claim_namespaces_flow_from_settings_through_composition_to_authent
                 f"Bearer {_oidc_token(private_key, request, job_workflow_ref='workflow-a')}",
                 request,
             )
-            return admitted, cross_namespace
+            foreign_caller = await authenticators[0].authenticate(
+                f"Bearer {foreign_caller_token}",
+                request,
+            )
+            return admitted, cross_namespace, foreign_caller
         finally:
             await resources.aclose()
 
-    admitted, cross_namespace = asyncio.run(exercise())
+    admitted, cross_namespace, foreign_caller = asyncio.run(exercise())
 
     assert isinstance(admitted, TrustedActionsRun)
     assert admitted.job_workflow_ref == "job-workflow-a"
     assert isinstance(cross_namespace, ForbiddenIdentity)
+    assert isinstance(foreign_caller, ForbiddenIdentity)
+
+
+def test_plan_and_report_routes_keep_workflow_authority_and_distinct_audiences(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    caller_path = "example/ci/.github/workflows/caller.yml"
+    called_path = "example/ci/.github/workflows/called.yml"
+    foreign_path = "example/ci/.github/workflows/foreign.yml"
+
+    class Jwks:
+        async def get_key_set(self, _: str) -> ActionsOidcJwkSet:
+            return _oidc_key_set(private_key)
+
+        async def probe(self) -> None:
+            return None
+
+        async def aclose(self) -> None:
+            return None
+
+    factory = Mock(wraps=create_app)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: Jwks())
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "create_app", factory)
+    settings = replace(
+        _non_enforcing_settings(),
+        oidc_allowed_workflow_paths=frozenset({caller_path}),
+        oidc_allowed_job_workflow_paths=frozenset({called_path}),
+    )
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(settings)
+    routes = factory.call_args.args[0]
+    assert type(routes) is HttpRouteDependencies
+    assert routes.plan is not None and routes.ci_measurement_report_ingestion is not None
+    plan = routes.plan.authenticator
+    report = routes.ci_measurement_report_ingestion.authenticator
+    plan_audience = settings.oidc_audience
+    report_audience = measurement_report_audience(plan_audience)
+    assert report_audience != plan_audience
+    for authenticator, audience in ((plan, plan_audience), (report, report_audience)):
+        assert type(authenticator) is RequestBoundActionsOidcAuthenticator
+        assert authenticator._audience == audience
+        assert authenticator._allowed_workflow_refs == ("workflow-a", "workflow-b")
+        assert authenticator._allowed_job_workflow_refs == ("job-workflow-a",)
+        assert authenticator._allowed_workflow_paths == (caller_path,)
+        assert authenticator._allowed_job_workflow_paths == (called_path,)
+    request = _oidc_plan_request()
+
+    async def outcomes(audience: str, caller: str, called: str) -> tuple[type, ...]:
+        token = _oidc_token(
+            private_key,
+            request,
+            audience=audience,
+            workflow_ref=f"{caller}@refs/heads/master",
+            job_workflow_ref=f"{called}@refs/heads/master",
+        )
+        return tuple(
+            [
+                type(await authenticator.authenticate(f"Bearer {token}", request))
+                for authenticator in (plan, report)
+                if isinstance(authenticator, RequestBoundActionsOidcAuthenticator)
+            ]
+        )
+
+    async def exercise() -> None:
+        try:
+            assert await outcomes(plan_audience, caller_path, called_path) == (
+                TrustedActionsRun,
+                ForbiddenIdentity,
+            )
+            assert await outcomes(report_audience, caller_path, called_path) == (
+                ForbiddenIdentity,
+                TrustedActionsRun,
+            )
+            for audience in (plan_audience, report_audience):
+                for caller, called in ((foreign_path, called_path), (caller_path, foreign_path)):
+                    assert await outcomes(audience, caller, called) == (
+                        ForbiddenIdentity,
+                        ForbiddenIdentity,
+                    )
+        finally:
+            await resources.aclose()
+
+    asyncio.run(exercise())
+
+
+def test_configured_identity_limits_reach_browser_and_machine_policies() -> None:
+    settings = _non_enforcing_settings(control_plane_identity=True)
+    assert settings.control_plane_identity is not None
+    identity = replace(
+        settings.control_plane_identity,
+        maximum_session_seconds=600,
+        workload_client_ids=frozenset({"example-workload"}),
+    )
+
+    async def scenario() -> None:
+        dependencies = runtime_control_plane_composition.compose_control_plane_runtime_dependencies(
+            settings=replace(settings, control_plane_identity=identity),
+            engine=object(),  # type: ignore[arg-type]
+            clock=SystemClock(),
+        )
+        assert dependencies.browser_identity is not None and dependencies.keycloak is not None
+        try:
+            browser = dependencies.browser_identity._policy
+            assert browser.session_maximum_seconds == 600
+            assert browser.issuer == EXAMPLE_KEYCLOAK_ISSUER
+            assert browser.authority_profile_digest == identity.profile_digest
+            machine = dependencies.authenticator._machine
+            assert type(machine) is MachineIdentityService
+            assert machine._policy.allowed_workload_client_ids == {"example-workload"}
+            assert machine._policy.audience == identity.api_client_id
+            assert machine._policy.authority_profile_digest == identity.profile_digest
+        finally:
+            await dependencies.keycloak.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("remaining_seconds", "admitted"), [(80, False), (81, True)])
+def test_production_receipt_must_outlive_one_request_and_its_issued_plan(
+    remaining_seconds: int,
+    admitted: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    now = datetime(2026, 7, 17, 12, tzinfo=UTC)
+    admission = make_production_admission_fixture(
+        _production_subject(),
+        now=now,
+        expires_at=now + timedelta(seconds=remaining_seconds),
+    )
+    receipt_path = tmp_path / "production-admission.json"
+    receipt_path.write_bytes(admission.content)
+    base = _non_enforcing_settings()
+    assert base.request_timeout_seconds + base.plan_ttl_seconds == 80
+    settings = EnforcingRuntimeSettings(
+        **{
+            **{item.name: getattr(base, item.name) for item in fields(base) if item.init},
+            "shadow_rollout_profile_id": ROLLOUT_PROFILE_ID,
+        },
+        production_admission_receipt_path=receipt_path,
+        production_admission_key_id=PRODUCTION_KEY_ID,
+        production_admission_public_key_pem=admission.public_key_pem.decode("ascii"),
+        deployed_artifact_digest=ARTIFACT_DIGEST,
+        environment_id="production",
+        enforcement_scope_allowlist=frozenset({"100:200"}),
+    )
+
+    class ReceiptAdmitted(Exception):
+        pass
+
+    def stop_after_admission(*_: object, **__: object) -> None:
+        raise ReceiptAdmitted
+
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "SystemClock", lambda: FixedClock(now))
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(
+        runtime_composition,
+        "load_bundled_build_identity",
+        lambda: BuildIdentity(RELEASE_IDENTITY, SOURCE_COMMIT, True),
+    )
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(
+        runtime_composition, "_compose_connected_dependencies", stop_after_admission
+    )
+
+    with pytest.raises(
+        ReceiptAdmitted if admitted else runtime_composition.ProductionAdmissionConfigurationError
+    ):
+        runtime_composition.compose_enforcing_dependencies(settings)
 
 
 def test_non_enforcing_runtime_rejects_invalid_cryptographic_material_without_leaking_it() -> None:
@@ -1176,8 +1551,8 @@ def _non_enforcing_settings(
     return result
 
 
-def _production_grant() -> ProductionAdmissionGrant:
-    subject = ProductionScopeSubject(
+def _production_subject() -> ProductionScopeSubject:
+    return ProductionScopeSubject(
         scope=RepositoryScope(100, 200),
         config_epoch_id="1" * 64,
         compiled_policy_hash="2" * 64,
@@ -1187,8 +1562,11 @@ def _production_grant() -> ProductionAdmissionGrant:
         workflow_refs=("workflow-a",),
         job_workflow_refs=(),
     )
+
+
+def _production_grant() -> ProductionAdmissionGrant:
     return make_production_admission_fixture(
-        subject,
+        _production_subject(),
         now=datetime(2026, 7, 17, 12, tzinfo=UTC),
     ).grant
 
@@ -1235,12 +1613,14 @@ def _oidc_token(
     request: PlanRequest,
     *,
     job_workflow_ref: str,
+    workflow_ref: str = "workflow-a",
+    audience: str = "ci-coordinator",
 ) -> str:
     now = datetime.now(UTC)
     return jwt.encode(
         {
             "iss": "https://token.actions.githubusercontent.com",
-            "aud": "ci-coordinator",
+            "aud": audience,
             "exp": int((now + timedelta(minutes=5)).timestamp()),
             "nbf": int((now - timedelta(minutes=1)).timestamp()),
             "repository": f"{request.owner}/{request.repository}",
@@ -1250,8 +1630,10 @@ def _oidc_token(
             "run_attempt": str(request.run_attempt),
             "event_name": request.event_name,
             "sha": request.execution_sha,
-            "workflow_ref": "workflow-a",
+            "workflow_ref": workflow_ref,
+            "workflow_sha": "d" * 40,
             "job_workflow_ref": job_workflow_ref,
+            "job_workflow_sha": "e" * 40,
         },
         private_key,
         algorithm="RS256",

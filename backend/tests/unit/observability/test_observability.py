@@ -38,6 +38,7 @@ from ci_coordinator.observability import (
     scope_request_observation,
 )
 from ci_coordinator.observability import logging as event_logging
+from ci_coordinator.observability.readiness import DATABASE_READINESS_REASONS
 from ci_coordinator.observability.runtime_metrics import (
     CI_ECONOMICS_COLLECTION_METRIC_OUTCOMES,
     CiEconomicsCollectionItemMetricOutcome,
@@ -951,6 +952,19 @@ def test_background_metrics_are_label_free_and_count_one_terminal_transition() -
     assert samples[("ci_coordinator_reconciliation_background_terminal_failures_total", ())] == 1
 
 
+def test_failed_background_health_source_does_not_prevent_exposition() -> None:
+    def source() -> BackgroundHealth:
+        raise RuntimeError("background owner is unavailable")
+
+    metrics = RuntimeMetrics()
+    metrics.bind_background_health(source)
+
+    samples = prometheus_samples(metrics)
+
+    assert samples[("ci_coordinator_reconciliation_background_healthy", ())] == 0
+    assert metrics.instrumentation_failure_count == 1
+
+
 def test_ci_economics_metrics_bound_outcomes_and_reject_invalid_rounds() -> None:
     metrics = RuntimeMetrics()
     admitted_outcomes = cast(
@@ -1318,6 +1332,40 @@ def test_runtime_diagnostics_exclude_exception_messages_and_arguments() -> None:
     assert record["level"] == "ERROR"
     assert record["correlationId"] == "d" * 32
     assert "provider response contains a secret" not in output.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("reason", "level"),
+    [
+        ("audit_chain_invalid", "ERROR"),
+        ("audit_head_invalid", "ERROR"),
+        ("audit_verification_in_progress", "INFO"),
+        ("ready", "INFO"),
+        ("database_capability_unavailable", "WARNING"),
+        ("postgresql://operator:secret@example.invalid/database", "WARNING"),
+    ],
+)
+def test_database_readiness_reason_is_a_closed_private_signal(reason: str, level: str) -> None:
+    output = StringIO()
+    logger = logging.Logger("database-readiness-test")
+    logger.addHandler(logging.StreamHandler(output))
+    RuntimeDiagnosticObserver(StructuredEventLogger(logger)).database_readiness_changed(reason)
+    metrics = RuntimeMetrics()
+    before = prometheus_samples(metrics)
+    metrics.database_readiness_result(reason)
+    after = prometheus_samples(metrics)
+
+    known = reason in DATABASE_READINESS_REASONS
+    record = json.loads(output.getvalue())
+    assert record["event"] == "database_readiness_changed"
+    assert record["reason"] == (reason if known else "diagnostic_contract")
+    assert (record["level"], record["stage"]) == (level, "readiness_database")
+    sample = (
+        "ci_coordinator_database_readiness_results_total",
+        (("reason", reason if known else "other"),),
+    )
+    assert (before[sample], after[sample]) == (0, 1)
+    assert "secret" not in output.getvalue() and before.keys() == after.keys()
 
 
 @pytest.mark.parametrize("severity,level", [("INFO", 20), ("WARNING", 30), ("ERROR", 40)])

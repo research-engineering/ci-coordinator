@@ -146,7 +146,9 @@ must never receive it.
 Inject the variables listed in [`.env.example`](../../.env.example) from the
 deployment secret and configuration owners. The resolved
 `CI_COORDINATOR_DATABASE_DSN` must identify the restricted runtime principal,
-not the migration principal.
+not the migration principal. The runtime adds default limits that detect a
+vanished database peer. To change one, set the libpq parameter in the DSN query;
+[Persistence](../architecture/modules/persistence.md#4-failure-behavior) lists them.
 
 If the deployment requires a corporate egress proxy, set the one canonical
 credential-free `CI_COORDINATOR_OUTBOUND_PROXY_URL` shown in `.env.example`.
@@ -283,19 +285,29 @@ curl --disable --fail-with-body http://127.0.0.1:3000/workbench
 ```
 
 Liveness proves only process responsiveness. Readiness becomes successful only
-after database attestation, JWKS availability, and one complete reconciliation
-round. The public readiness body intentionally does not identify the failed
-dependency. Keep `/metrics` on a restricted observability network even though
-connected runtime also requires its distinct bearer. Authenticate configuration
-and control-plane commands separately; use
+after database attestation, verification of the retained audit ledger, JWKS
+availability, and one complete reconciliation round. A new process verifies the
+whole ledger again, so the first `503` period after a restart grows with the
+number of retained audit events; the first `/readyz` call starts this work, and
+it continues between calls. `/readyz` also stays at `503` while the database does
+not declare every schema capability that this build requires, for example after
+a skipped or failed migration, or when an older image runs after a migration
+that removed one of its capabilities. The public readiness body intentionally
+does not identify the failed dependency.
+
+Keep `/metrics` on a restricted observability network even though connected
+runtime also requires its distinct bearer. Authenticate configuration and
+control-plane commands separately; use
 [Manage Repository Policy](manage-repository-policy.md) for epoch registration
 and activation without process restart.
 
 The container health probe intentionally also accepts a pre-ASGI `503` as a
 responsive process, avoiding overload-driven restart amplification. Container
 `healthy` therefore proves neither readiness nor available request capacity.
-Retain separate readiness and edge admission/saturation observations; do not
-change this liveness contract to treat every overload as a restart condition.
+Request `/readyz` on each replica at least once every 30 seconds: the readiness
+metrics and their alert change only with these requests. Retain separate edge
+admission/saturation observations; do not change this liveness contract to treat
+every overload as a restart condition.
 
 ## 6. Promote To Receipt-Gated Enforcement
 

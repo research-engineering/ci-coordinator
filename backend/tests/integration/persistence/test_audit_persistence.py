@@ -422,7 +422,7 @@ def test_readiness_rejects_corrupt_chain_and_missing_head(
                     {"payload": b'{"value":1}', "digest": b"x" * 32},
                 )
             invalid_digest = await check_database_readiness(runtime_engine, ALEMBIC_CONFIG_PATH)
-            assert invalid_digest == type(invalid_digest)(False, "store_unavailable_or_invalid")
+            assert invalid_digest == type(invalid_digest)(False, "audit_chain_invalid")
             async with migration_engine.begin() as connection:
                 await connection.execute(
                     text("UPDATE ci_coordinator.audit_events SET idempotency_key_digest = :digest"),

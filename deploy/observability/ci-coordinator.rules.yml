@@ -20,6 +20,16 @@ groups:
         annotations:
           summary: CI shadow replay evidence diverged
           runbook: docs/how-to/operate-production-observability.md
+      - alert: CIAuditLedgerIntegrityFailure
+        expr: |
+          sum by (job, instance, reason) (increase(ci_coordinator_database_readiness_results_total{reason=~"audit_chain_invalid|audit_head_invalid"}[5m])) > 0
+        keep_firing_for: 15m
+        labels:
+          service: ci-coordinator
+          severity: critical
+        annotations:
+          summary: The retained audit ledger failed verification
+          runbook: docs/how-to/operate-production-observability.md
       - alert: CIReconciliationTerminalFailure
         expr: max(ci_coordinator_reconciliation_background_terminal_failure) == 1
         for: 1m
@@ -135,6 +145,18 @@ groups:
           severity: warning
         annotations:
           summary: A CI Coordinator replica is not ready
+          runbook: docs/how-to/operate-production-observability.md
+      - alert: CIReconciliationUnhealthy
+        expr: |
+          (ci_coordinator_reconciliation_background_healthy{job="ci-coordinator"} == 0)
+          and on(job, instance) (up{job="ci-coordinator"} == 1)
+        for: 5m
+        keep_firing_for: 5m
+        labels:
+          service: ci-coordinator
+          severity: warning
+        annotations:
+          summary: A CI Coordinator replica completes no healthy reconciliation round
           runbook: docs/how-to/operate-production-observability.md
 
   - name: ci-coordinator.telemetry

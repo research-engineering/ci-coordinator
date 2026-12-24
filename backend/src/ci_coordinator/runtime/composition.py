@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+from contextlib import AbstractAsyncContextManager
 from functools import partial
 
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -158,6 +159,9 @@ from ci_coordinator.persistence.ci_history_unit_of_work import (
 )
 from ci_coordinator.persistence.ci_observation_adapters import TransactionalObservationStore
 from ci_coordinator.persistence.ci_observation_unit_of_work import PostgresObservationUnitOfWork
+from ci_coordinator.persistence.compatibility_profile import (
+    load_bundled_profile as load_compatibility_profile,
+)
 from ci_coordinator.persistence.connection import create_postgres_engine, validate_postgres_url
 from ci_coordinator.persistence.errors import PersistenceError
 from ci_coordinator.persistence.governance_baseline_unit_of_work import (
@@ -180,7 +184,8 @@ from ci_coordinator.persistence.proposal_review_adapter import TransactionalProp
 from ci_coordinator.persistence.proposal_review_unit_of_work import (
     PostgresProposalReviewUnitOfWork,
 )
-from ci_coordinator.persistence.readiness import READINESS_AUDIT_BATCH_SIZE
+from ci_coordinator.persistence.readiness import ENFORCING_READINESS_AUDIT_BATCH_SIZE
+from ci_coordinator.persistence.schema_capabilities import connected_runtime_requirements
 from ci_coordinator.persistence.workbench_repository import PostgresWorkbenchRepository
 from ci_coordinator.plan_issuance import SignedPlanIssuer, SignedPlanSigner
 from ci_coordinator.production_admission import (
@@ -223,8 +228,12 @@ from ci_coordinator.runtime.maintenance_round import (
 from ci_coordinator.runtime.planning_preparation import PlanningPreparationQueue
 from ci_coordinator.runtime.policy_admission import ProcessPolicyAdmission
 from ci_coordinator.runtime.production_evidence_admission import ProcessProductionEvidenceAdmission
-from ci_coordinator.runtime.readiness import RuntimeReadiness
-from ci_coordinator.runtime.reconciliation_service import PeriodicReconciliationService
+from ci_coordinator.runtime.readiness import DatabaseReadinessTelemetry, RuntimeReadiness
+from ci_coordinator.runtime.reconciliation_service import (
+    ROUND_TRANSACTION_TIMEOUT_SECONDS,
+    PeriodicReconciliationService,
+    ReconciliationRoundProgress,
+)
 from ci_coordinator.runtime.resources import RuntimeResources
 from ci_coordinator.runtime.shutdown_budget import partition_shutdown_budget
 from ci_coordinator.runtime.webhook_admission import ProcessWebhookAdmission
@@ -427,18 +436,32 @@ def _compose_connected_dependencies(
                 max_jobs=ci_economics_profile.maximum_jobs_per_attempt
             ),
         )
+        round_progress = ReconciliationRoundProgress(
+            transaction_seconds=ROUND_TRANSACTION_TIMEOUT_SECONDS,
+            # The longest step is one provider poll and the transaction after it. The second
+            # transaction allowance covers cleanup and the maintenance that the round awaits.
+            stall_seconds=(
+                convergence_policy.poll_timeout_seconds + 2 * ROUND_TRANSACTION_TIMEOUT_SECONDS
+            ),
+            clock=SystemMonotonicClock(),
+        )
+
+        def round_uow() -> AbstractAsyncContextManager[PostgresShadowReconciliationUnitOfWork]:
+            return round_progress.transaction(shadow_uow())
+
+        round_store = TransactionalReconciliationStore(round_uow, clock, convergence_policy)
         reconciliation_round = ReconciliationRoundService(
             source=TransactionalReconciliationClaimSource(
-                shadow_uow,
+                round_uow,
                 worker_id=runtime_worker_id,
                 convergence_policy=convergence_policy,
             ),
-            persistence=reconciliation_store,
+            persistence=round_store,
             poller=provider_observer,
             clock=clock,
             convergence_policy=convergence_policy,
             max_claims=settings.reconciliation_scan_limit,
-            terminal_persistence=reconciliation_store,
+            terminal_persistence=round_store,
             shadow_projector=ShadowReconciliationProjector(clock, runtime_metrics),
         )
         ci_economics_store = TransactionalCiEconomicsStore(ci_economics_uow)
@@ -531,6 +554,7 @@ def _compose_connected_dependencies(
                 interval_seconds=settings.reconciliation_interval_seconds,
                 startup_timeout_seconds=settings.reconciliation_startup_timeout_seconds,
                 drain_timeout_seconds=shutdown.background_drain_seconds,
+                progress=round_progress,
                 metrics=runtime_metrics,
                 diagnostics=diagnostics,
             ),
@@ -608,9 +632,14 @@ def _compose_connected_dependencies(
             bundled_alembic_config_path(),
             timeout_ms=settings.request_timeout_seconds * 1_000,
             audit_batch_size=(
-                1 if settings.mode == "non_enforcing" else READINESS_AUDIT_BATCH_SIZE
+                1 if settings.mode == "non_enforcing" else ENFORCING_READINESS_AUDIT_BATCH_SIZE
             ),
             managed=True,
+            runtime_requirements=connected_runtime_requirements(
+                load_compatibility_profile(),
+                control_plane_identity=settings.control_plane_identity is not None,
+            ),
+            observe_reason=DatabaseReadinessTelemetry(runtime_metrics, diagnostics),
         )
         workbench_repository = PostgresWorkbenchRepository(engine)
         workflow_reader = GitHubWorkflowSnapshotReader(github)

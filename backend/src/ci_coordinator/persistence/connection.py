@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Final
+
 from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import SQLAlchemyError
@@ -7,6 +9,16 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 
 from ci_coordinator.persistence.compatibility_profile import CompatibilityProfile
 from ci_coordinator.persistence.errors import DatabaseCompatibilityError
+
+# A peer that vanished without closing the connection must fail an operation in bounded time.
+_PEER_LIVENESS_PARAMETERS: Final = {
+    "connect_timeout": 10,
+    "keepalives": 1,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+    "tcp_user_timeout": 30_000,
+}
 
 
 def create_postgres_engine(
@@ -28,6 +40,12 @@ def create_postgres_engine(
         max_overflow=0,
         pool_timeout=pool_timeout_seconds,
         hide_parameters=True,
+        # connect_args replace DSN parameters, so an explicit DSN value must be left out here.
+        connect_args={
+            name: value
+            for name, value in _PEER_LIVENESS_PARAMETERS.items()
+            if name not in url.query
+        },
     )
 
 

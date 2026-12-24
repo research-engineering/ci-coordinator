@@ -144,6 +144,15 @@ of a container ignores a signal without a handler, so a runtime that is PID 1
 exits with status 0 after `SIGTERM` too. A startup that fails on its own still
 exits with status 3.
 A later failed round makes readiness false until a successful recovery round.
+Each transaction of a round, from pool checkout to commit, has a client-side
+bound of 90 seconds. The bound is longer than the server-side transaction timeout,
+so a responsive server reports its own failure first; a connection that accepts
+bytes but never answers fails the round, and the next round uses another
+connection. The bound applies to each transaction and not to the round, because a
+full claim batch can legitimately run for hours. A running round that completes no
+transaction within the stall bound, which is the provider poll bound plus two
+transaction bounds, makes background health false until it makes progress. Waiting
+between rounds is not a stall.
 Readiness samples background health after its asynchronous dependency probes,
 which defines one final-observation linearization point. Periodic cadence begins
 after terminal completion, not after a round is merely started.
@@ -163,7 +172,9 @@ sixteen database waiters. Cancelling an individual waiter leaves shared work
 alive; shutdown cancels and joins it. A waiter rechecks lifetime after shielding.
 Completed dependency facts are distinct from unresolved slots; overload and
 caller cancellation do not create dependency observations. No sampler, response
-cache, zero-demand freshness or restart guarantee is introduced.
+cache, zero-demand freshness or restart guarantee is introduced. Background
+health is the exception: every metrics exposition reads its current in-memory
+state.
 
 The admitted shutdown timeout partitions the server's graceful drain, runtime
 cleanup and orchestration reserve. With an admitted total of 30 seconds, these
