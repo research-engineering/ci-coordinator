@@ -4,13 +4,13 @@
   "contractId": "ci-coordinator.requirement-binding-route-index.v2",
   "sourceColumns": ["sourceId","path","sha256"],
   "sources": [
-    ["ci-coordinator.routes.control-plane","proofkit/routes/control-plane.v2.json","7d01ff116f333bb9676e54b5561f917cb08b85699938a406b11d7063266c9022"],
+    ["ci-coordinator.routes.control-plane","proofkit/routes/control-plane.v2.json","dbe1fbc361b967ca89cfac51b595793ad19606389067a97c318c77151cf11f68"],
     ["ci-coordinator.routes.core","proofkit/routes/core.v2.json","38ea51551ea12e84c4bb65474c59c0f6c0aa5e9dffa255534df2957f89ca5695"],
     ["ci-coordinator.routes.developer-environment","proofkit/routes/developer-environment.v2.json","adb8e1bd06f9b448a03506f1bd8670a873c3437915545711a821f5da1cae360c"],
     ["ci-coordinator.routes.operator-ui","proofkit/routes/operator-ui.v2.json","a2dea666cf4e9151e3c4276290f79c776e41848bc56c17610f0ae31bac5a880c"],
     ["ci-coordinator.routes.proofkit-adoption","proofkit/routes/proofkit-adoption.v2.json","4c550cf35f9f87e271db73899e089a0b1f372263fe284880b276e8974223fc61"],
     ["ci-coordinator.routes.release","proofkit/routes/release.v2.json","94af5f681501b0c39a16a20c37f16cc9d6640196059a85c3e116db33015caace"],
-    ["ci-coordinator.routes.runtime","proofkit/routes/runtime.v2.json","c337ed6ee52501ad80b5d4c364d98c9435cd8447c05743d4bdfb0a6644f3f792"]
+    ["ci-coordinator.routes.runtime","proofkit/routes/runtime.v2.json","0c871a5ce4f8a366b846cea1682686550824de4fff100d811badfaf0680d143c"]
   ],
   "nonClaims": ["This index authenticates route-source bytes; final route admission remains owned by Agentic Proofkit."]
 }
