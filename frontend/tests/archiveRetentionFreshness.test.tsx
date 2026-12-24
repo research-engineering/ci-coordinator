@@ -765,6 +765,24 @@ async function reviewRetention(
   return screen.findByRole("region", { name: "Retention change review" });
 }
 
+test.each([
+  [["read", "audit"], false],
+  [["read", "audit", "configure"], true],
+] as const)("a retention panel for roles %j explains unavailable previews", (roles, allowed) => {
+  render(
+    <ArchiveRetention
+      page={jobs()}
+      defaultRevision={1}
+      session={controlPlaneSessionFixture({ roles })}
+      onChanged={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  for (const name of ["Preview current policy", "Preview detail deletion"])
+    expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(!allowed);
+  expect(screen.queryAllByText("Configuration access required.")).toHaveLength(allowed ? 0 : 1);
+});
+
 test("a deletion review reports retained content and its immediate removal", async () => {
   const review = await reviewRetention("Preview detail deletion");
   const panel = screen.getByRole("region", { name: "Optional detail retention" });

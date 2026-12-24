@@ -298,6 +298,37 @@ test("discovery reads consecutive provider pages and discloses only a truncated 
   ]);
 });
 
+test.each([
+  [["audit", "read"], false],
+  [["audit", "configure", "read"], true],
+] as const)("a discovery by roles %j explains registration access", async (roles, allowed) => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      if (request.method === "GET") return Response.json(economicsSourcePage([]));
+      const { createdFrom, createdThrough } = await request.json();
+      return Response.json({ ...economicsDiscovery(), createdFrom, createdThrough });
+    }),
+  );
+  render(
+    <EconomicsConsole
+      scope={scope}
+      authorityRevision={1}
+      session={controlPlaneSessionFixture({ roles })}
+    />,
+  );
+  await userEvent.click(screen.getByRole("tab", { name: "Discover runs" }));
+  for (const [label, value] of [
+    ["Created from (UTC)", "2026-09-08T00:00:00"],
+    ["Created through (UTC)", "2026-09-08T12:00:00"],
+  ] as const)
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  await userEvent.click(screen.getByRole("button", { name: "Search" }));
+  const register = await screen.findByRole("button", { name: "Register run 4201, attempt 2" });
+  expect(register.hasAttribute("disabled")).toBe(!allowed);
+  expect(screen.queryAllByText("Configuration access required.")).toHaveLength(allowed ? 0 : 1);
+});
+
 const discoveryWindow = {
   createdFrom: "2026-09-08T00:00:00Z",
   createdThrough: "2026-09-08T12:00:00Z",

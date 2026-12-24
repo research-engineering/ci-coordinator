@@ -236,7 +236,13 @@ function ArchiveSelection({
                 <ArchiveGaps
                   key={`${page.configurationRevision}:${page.dataRevision}:${page.gaps[0]?.gapId ?? "empty"}`}
                   page={page}
-                  disabled={gapRepair !== null || session?.roles.includes("configure") !== true}
+                  blocked={
+                    session?.roles.includes("configure") !== true
+                      ? "Configuration access required."
+                      : gapRepair !== null
+                        ? "Finish and close the open retry before selecting other gaps."
+                        : undefined
+                  }
                   onRetry={(ids) => {
                     if (gapRepair !== null) return;
                     const intervals = selectedRepairIntervals(page, ids);

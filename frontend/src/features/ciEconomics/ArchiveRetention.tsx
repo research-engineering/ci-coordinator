@@ -180,6 +180,7 @@ export function ArchiveRetention({
         Permanent run and job statistics are unaffected. Deleted details cannot be restored by
         changing retention.
       </p>
+      {!authorized ? <p role="status">Configuration access required.</p> : null}
       {stale && (state.kind === "idle" || state.kind === "review") ? (
         <p role="status">
           {stale === "evidence"

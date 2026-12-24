@@ -1,5 +1,5 @@
 import { RotateCw } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { selectedRepairIntervals } from "../../api/ciEconomics/archiveGapRepairSchema";
 import type { ArchiveRead } from "../../api/ciEconomics/archiveReadSchema";
 import { ScrollableRegion } from "../../components/ScrollableRegion";
@@ -15,13 +15,16 @@ const evidenceLabels = {
 
 export function ArchiveGaps({
   page,
-  disabled,
+  blocked,
   onRetry,
 }: {
   readonly page: ArchiveRead;
-  readonly disabled: boolean;
+  /** Why no retry can be selected now. */
+  readonly blocked: string | undefined;
   readonly onRetry: (ids: readonly string[]) => void;
 }) {
+  const id = useId();
+  const disabled = blocked !== undefined;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const selectable = page.gaps.filter((gap) => gap.retrySupported);
   const ids = [...selected].sort();
@@ -41,6 +44,7 @@ export function ArchiveGaps({
           Retry selected gaps
         </button>
       </div>
+      {blocked ? <p role="status">{blocked}</p> : null}
       {ids.length > 0 && intervals === null ? (
         <p role="alert">Select at most 50 attempts across the run intervals.</p>
       ) : null}
@@ -80,11 +84,8 @@ export function ArchiveGaps({
                     aria-label={`Select gap ${gap.gapId}`}
                     disabled={disabled || !gap.retrySupported}
                     checked={selected.has(gap.gapId)}
-                    title={
-                      gap.retrySupported
-                        ? "Select for bounded archive retry"
-                        : "Targeted retry metadata unavailable; use full rescan"
-                    }
+                    title={gap.retrySupported ? "Select for bounded archive retry" : undefined}
+                    aria-describedby={gap.retrySupported ? undefined : `${id}-${gap.gapId}`}
                     onChange={(event) => {
                       const next = new Set(selected);
                       if (event.currentTarget.checked) next.add(gap.gapId);
@@ -94,7 +95,14 @@ export function ArchiveGaps({
                   />
                 </td>
                 <td>{formatDateTime(gap.recordedAt)}</td>
-                <td>{gap.reason.replaceAll("_", " ")}</td>
+                <td>
+                  {gap.reason.replaceAll("_", " ")}
+                  {gap.retrySupported ? null : (
+                    <small id={`${id}-${gap.gapId}`}>
+                      No targeted retry: run metadata unavailable. Use a full rescan.
+                    </small>
+                  )}
+                </td>
                 <td>
                   {gap.workflowRunId === null
                     ? "Unknown"

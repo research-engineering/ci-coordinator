@@ -123,6 +123,7 @@ export function SourceDiscoveryPanel({
               {formatInteger(result.value.providerTotal)}
             </span>
           </div>
+          {!canConfigure ? <p role="status">Configuration access required.</p> : null}
           <ul className="economics-source-list">
             {result.value.sources.map((source) => (
               <li key={source.sourceId}>
