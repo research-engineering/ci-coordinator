@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -16,7 +17,7 @@ from typing import cast
 import pytest
 from scripts.bounded_process import CommandResult, current_process_scope, spawn
 from scripts.dev_environment import environment
-from scripts.dev_environment.diagnostics import Reason
+from scripts.dev_environment.diagnostics import Diagnostic, Reason, Remedy
 from scripts.dev_environment.environment import (
     DependencyScope,
     EnvironmentError,
@@ -324,6 +325,68 @@ def test_unmarked_compatible_legacy_environment_requires_explicit_preparation(
         admit_dependencies(identity, "backend")
     # noinspection PyUnresolvedReferences
     monkeypatch.setattr(environment, "spawn", FrozenInstaller(identity))
+    prepare_dependencies(identity, ("backend",))
+    admit_dependencies(identity, "backend")
+
+
+@pytest.mark.parametrize("cause", ["never_prepared", "failed_install", "changed_lock"])
+@pytest.mark.parametrize(
+    "scope,task_name,remedy",
+    [
+        ("backend", "install:backend", None),
+        ("frontend", "install:frontend", Remedy.PREPARE_FRONTEND),
+    ],
+)
+def test_unusable_dependencies_name_the_installer_of_their_own_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cause: str,
+    scope: DependencyScope,
+    task_name: str,
+    remedy: Remedy | None,
+) -> None:
+    identity = dependency_identity_fixture(tmp_path)
+    provider = FrozenInstaller(identity)
+    monkeypatch.setattr(environment, "spawn", provider)
+    if cause == "failed_install":
+        provider.fail_sync = True
+        with pytest.raises(EnvironmentError) as failed:
+            prepare_dependencies(identity, (scope,))
+        assert failed.value.remedy is remedy
+        provider.fail_sync = False
+    elif cause == "changed_lock":
+        prepare_dependencies(identity, (scope,))
+        lock = "backend/uv.lock" if scope == "backend" else "pnpm-lock.yaml"
+        (identity.repo_root / lock).write_text("changed\n")
+
+    with pytest.raises(EnvironmentError) as rejected:
+        admit_dependencies(identity, scope)
+
+    error = rejected.value
+    assert error.remedy is remedy
+    advice = Diagnostic(error.reason, "dev:demo", remedy=error.remedy).human()
+    assert f"mise run {task_name}" in advice
+    prepare_dependencies(identity, (scope,))
+    admit_dependencies(identity, scope)
+
+
+def test_an_unmarked_environment_of_another_python_is_replaced_explicitly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    identity = dependency_identity_fixture(tmp_path)
+    create_legacy_venv(identity)
+    venv = identity.repo_root / "backend/.venv"
+    (venv / "pyvenv.cfg").write_text("implementation = CPython\nversion_info = 3.1.4\n")
+    provider = FrozenInstaller(identity)
+    monkeypatch.setattr(environment, "spawn", provider)
+
+    with pytest.raises(EnvironmentError, match=Reason.ENVIRONMENT_STALE) as rejected:
+        prepare_dependencies(identity, ("backend",))
+
+    assert provider.calls == []
+    assert rejected.value.remedy is Remedy.REPLACE_BACKEND_ENVIRONMENT
+    shutil.rmtree(venv)
     prepare_dependencies(identity, ("backend",))
     admit_dependencies(identity, "backend")
 

@@ -10,9 +10,16 @@ import pytest
 from scripts.dev_environment import cli
 from scripts.dev_environment.cli import run
 from scripts.dev_environment.compose import ComposeProject
+from scripts.dev_environment.diagnostics import Diagnostic, Remedy
 from scripts.dev_environment.identity import derive_instance_identity
-from scripts.dev_environment.lifecycle import InstanceMutationLease
+from scripts.dev_environment.lifecycle import (
+    InstanceMutationLease,
+    instance_operation_lock,
+    operation_paths,
+)
+from scripts.dev_environment.private_files import PrivateLockBusy
 from scripts.dev_environment.secrets import admit_instance_state, ensure_instance_state
+from scripts.dev_environment.watch_session import owned_watch_session
 from scripts.tests.test_dev_environment_lifecycle import PRIVATE_OUTPUT, StandInDocker
 
 
@@ -186,6 +193,61 @@ def test_foreign_metadata_reports_ownership_without_echoing_its_contents(tmp_pat
     assert out.getvalue() == ""
     assert json.loads(error.getvalue())["diagnostic"]["reason"] == "foreign_state"
     assert "private-customer-root" not in error.getvalue()
+
+
+def _failure(root: Path, state_home: Path, operation: str) -> tuple[str, str, str]:
+    reports = []
+    for output_format in ("json", "human"):
+        out, error = io.StringIO(), io.StringIO()
+        arguments = [operation, "--format", output_format]
+        assert run(arguments, repo_root=root, state_home=state_home, stdout=out, stderr=error) == 2
+        reports.append(error.getvalue())
+    diagnostic = json.loads(reports[0])["diagnostic"]
+    return diagnostic["reason"], diagnostic["remedy"], reports[1]
+
+
+def test_a_busy_instance_offers_to_stop_a_watch_only_when_one_exists(tmp_path: Path) -> None:
+    root, state_home = tmp_path / "worktree", tmp_path / "state"
+    root.mkdir()
+    identity = derive_instance_identity(root, state_home=state_home)
+    ensure_instance_state(identity)
+
+    with instance_operation_lock(identity):
+        reason, remedy, human = _failure(root, state_home, "down")
+        assert (reason, remedy) == ("operation_busy", "wait_for_operation")
+        assert "--stop-watch" not in human
+    with owned_watch_session(identity):
+        reason, remedy, human = _failure(root, state_home, "down")
+        assert (reason, remedy) == ("operation_busy", "stop_watch")
+        assert "--stop-watch" in human
+
+
+@pytest.mark.parametrize(
+    "reported,kept",
+    [(remedy.value, remedy.value) for remedy in Remedy] + [("unknown", "stop_watch")],
+)
+def test_a_forwarded_failure_keeps_only_a_known_remedy(reported: str, kept: str) -> None:
+    value = {"reason": "operation_busy", "remedy": reported}
+
+    diagnostic = Diagnostic.from_projection(value, "dev:down", "operation")
+
+    assert diagnostic.projection()["remedy"] == kept
+
+
+def test_an_unsafe_lock_file_is_invalid_state_and_not_an_argument_error(tmp_path: Path) -> None:
+    root, state_home = tmp_path / "worktree", tmp_path / "state"
+    root.mkdir()
+    identity = derive_instance_identity(root, state_home=state_home)
+    ensure_instance_state(identity)
+    with instance_operation_lock(identity):
+        pass
+    operation_paths(identity).mutation.chmod(0o644)
+
+    reason, remedy, _human = _failure(root, state_home, "down")
+
+    assert (reason, remedy) == ("invalid_state", "inspect_state")
+    # A busy private lock is also a private-file error, but the instance is sound.
+    assert cli._reason(PrivateLockBusy("busy")) == "operation_busy"
 
 
 @pytest.mark.parametrize(

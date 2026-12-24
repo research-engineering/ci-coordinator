@@ -238,7 +238,10 @@ def run(
         reason = _reason(error)
         if cancellation is not None:
             _write_cancellation(stdout, cancellation, output_format, performed=False)
-        write_diagnostic(stderr, Diagnostic(reason, task_name, "preparation"), output_format)
+        remedy = error.remedy if isinstance(error, EnvironmentError) else None
+        write_diagnostic(
+            stderr, Diagnostic(reason, task_name, "preparation", remedy=remedy), output_format
+        )
         return 2
     except KeyboardInterrupt:
         return 130

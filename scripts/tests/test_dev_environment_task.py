@@ -579,6 +579,19 @@ def test_cancel_stage_works_without_venv_and_reports_no_operation(
     assert json.loads(stderr)["diagnostic"]["reason"] == "dependencies_missing"
 
 
+def test_a_frontend_command_names_the_frontend_installer(tmp_path: Path) -> None:
+    identity = dependency_identity_fixture(tmp_path)
+
+    status, stdout, stderr = invoke(identity, ["dev:demo"])
+
+    assert status == 2 and stdout == ""
+    diagnostic = json.loads(stderr)["diagnostic"]
+    assert (diagnostic["reason"], diagnostic["remedy"]) == (
+        "dependencies_missing",
+        "prepare_frontend",
+    )
+
+
 def test_cancel_stage_releases_all_its_locks_before_environment_admission(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

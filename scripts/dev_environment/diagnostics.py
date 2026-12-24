@@ -29,6 +29,26 @@ class Reason(StrEnum):
     SERVICE_UNAVAILABLE = "service_unavailable"
 
 
+class Remedy(StrEnum):
+    """The remedy of a known cause that the usual remedy of its reason cannot repair."""
+
+    PREPARE_FRONTEND = "prepare_frontend"
+    REPLACE_BACKEND_ENVIRONMENT = "replace_backend_environment"
+    WAIT_FOR_OPERATION = "wait_for_operation"
+
+
+_CAUSE_REMEDIES: dict[Remedy, str] = {
+    Remedy.PREPARE_FRONTEND: (
+        "Run mise run install:frontend to prepare locked frontend dependencies."
+    ),
+    Remedy.REPLACE_BACKEND_ENVIRONMENT: (
+        "backend/.venv was not prepared by this repository and its Python does not match. "
+        "Remove it, then run mise run install:backend."
+    ),
+    Remedy.WAIT_FOR_OPERATION: (
+        "Another command is changing this instance. Wait for it to finish, then retry."
+    ),
+}
 _REMEDIES: dict[Reason, tuple[str, str, bool]] = {
     Reason.INVALID_ARGUMENT: (
         "command_help",
@@ -134,6 +154,7 @@ class Diagnostic:
     phase: str = "admission"
     service: str | None = None
     failed_command: FailedCommand | None = None
+    remedy: Remedy | None = None
 
     @classmethod
     def from_projection(
@@ -141,6 +162,7 @@ class Diagnostic:
     ) -> Diagnostic:
         """Report another owner's projection as the failure of this operation."""
         failed = value.get("failedCommand")
+        remedy = value.get("remedy")
         return cls(
             Reason(str(value["reason"])),
             operation,
@@ -150,6 +172,7 @@ class Diagnostic:
                 if isinstance(failed, dict)
                 else None
             ),
+            remedy=next((known for known in Remedy if known == remedy), None),
         )
 
     def projection(self) -> dict[str, object]:
@@ -160,7 +183,7 @@ class Diagnostic:
             "operation": self.operation,
             "phase": self.phase,
             "retryable": retryable,
-            "remedy": remedy,
+            "remedy": remedy if self.remedy is None else self.remedy.value,
         }
         if self.service is not None:
             result["service"] = self.service
@@ -183,7 +206,8 @@ class Diagnostic:
             status = self.failed_command.exit_status
             failed = f" ({self.failed_command.name}"
             failed += ")" if status is None else f", exit status {status})"
-        return f"{self.operation}: {self.reason.value}{failed}\nNext: {_REMEDIES[self.reason][1]}\n"
+        remedy = _REMEDIES[self.reason][1] if self.remedy is None else _CAUSE_REMEDIES[self.remedy]
+        return f"{self.operation}: {self.reason.value}{failed}\nNext: {remedy}\n"
 
 
 def write_json(output: object, value: object) -> None:

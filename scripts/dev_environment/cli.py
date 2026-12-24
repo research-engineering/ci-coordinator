@@ -22,6 +22,7 @@ from scripts.dev_environment.diagnostics import (
     Diagnostic,
     OutputFormat,
     Reason,
+    Remedy,
     write_diagnostic,
     write_json,
 )
@@ -41,6 +42,7 @@ from scripts.dev_environment.observation import (
     unavailable_observation,
 )
 from scripts.dev_environment.opening import open_loopback_ui
+from scripts.dev_environment.private_files import PrivateFileError, PrivateLockBusy
 from scripts.dev_environment.secrets import (
     ForeignInstanceStateError,
     InstanceStateError,
@@ -51,6 +53,7 @@ from scripts.dev_environment.smoke import SmokeError, verify_local_stack
 from scripts.dev_environment.watch_session import (
     WatchClientContract,
     cancel_watch,
+    inspect_watch,
     owned_watch_session,
 )
 
@@ -84,6 +87,7 @@ def run(
 ) -> int:
     operation = "command"
     output_format: OutputFormat = "human" if "human" in argv else "json"
+    identity: InstanceIdentity | None = None
     try:
         options = _parser().parse_args(argv)
         operation = options.operation
@@ -137,9 +141,17 @@ def run(
         return 130
     except (ComposeError, InstanceStateError, OSError, SmokeError, ValueError) as error:
         failed_command = error.failed_command if isinstance(error, ComposeError) else None
+        reason = _reason(error)
+        remedy = None
+        if (
+            reason == Reason.OPERATION_BUSY
+            and identity is not None
+            and inspect_watch(identity).phase == "absent"
+        ):
+            remedy = Remedy.WAIT_FOR_OPERATION
         write_diagnostic(
             stderr,
-            Diagnostic(_reason(error), operation, failed_command=failed_command),
+            Diagnostic(reason, operation, failed_command=failed_command, remedy=remedy),
             output_format,
         )
         return 2
@@ -395,17 +407,15 @@ def _debug(
 def _reason(error: Exception) -> Reason:
     if isinstance(error, ComposeError):
         return error.reason
-    if isinstance(error, OperationBusy):
+    if isinstance(error, (OperationBusy, PrivateLockBusy)):
         return Reason.OPERATION_BUSY
     if isinstance(error, OperationBlocked):
         return Reason.WATCH_BLOCKED
     if isinstance(error, ForeignInstanceStateError):
         return Reason.FOREIGN_STATE
-    if isinstance(error, InstanceStateError):
-        return Reason.INVALID_STATE
     if isinstance(error, SmokeError):
         return Reason.SERVICE_UNAVAILABLE
-    if isinstance(error, OSError):
+    if isinstance(error, (InstanceStateError, PrivateFileError, OSError)):
         return Reason.INVALID_STATE
     return Reason.INVALID_ARGUMENT
 
