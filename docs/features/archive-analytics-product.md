@@ -103,7 +103,13 @@ mean absolute error, cutoff and sample support. Minimum empirical coverage is
 This is an empirical band, not a claimed probabilistic guarantee. Backtests
 reconstruct chronology from the current archive; refinement/import availability
 at the historical cutoff is not reconstructible and is explicitly not claimed.
-Observed within-workflow definition/event changes suppress a forecast.
+Observed within-workflow definition/event changes suppress a forecast. A change
+is more than one known workflow blob SHA, or a workflow with several events of
+which at least one occurs in only one half of the requested period. A steady mix,
+such as `push` and `pull_request` in both halves, is one workload. One isolated
+manual or scheduled run beside other events still counts as a change: telling it
+from a new trigger needs an event filter or a share threshold, which this slice
+does not have. `cohort.compatible` keeps its stricter one-event rule.
 Missing definition provenance does not itself suppress a descriptive conditional
 forecast; structural change outside stored facts remains unknown. The current
 provider decoder explicitly writes `workflowBlobSha=None`, so demanding a known

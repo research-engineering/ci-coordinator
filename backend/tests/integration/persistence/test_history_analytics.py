@@ -104,6 +104,8 @@ def _record(
     repository: int = 202,
     jobs: tuple[object, ...] | None = None,
     created_at: datetime = ARCHIVE_TIME,
+    event: str = "pull_request",
+    blob: str | None = None,
 ) -> ArchivedAttemptStatistics:
     source = archived_statistics()
     return ArchivedAttemptStatistics.model_validate(
@@ -118,6 +120,8 @@ def _record(
                 ),
                 "workflow_id": workflow,
                 "run_created_at": created_at,
+                "event": event,
+                "workflow_blob_sha": blob,
                 **(
                     {}
                     if jobs is None
@@ -429,6 +433,69 @@ def test_only_jobs_executed_in_their_attempt_are_selected(
             assert report.forecast.status == ("available" if reason is None else "unavailable")
             if reason is not None:
                 assert report.forecast.reason == reason
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+_PUSH, _PULL, _OTHER = ("push", "a" * 40), ("pull_request", "a" * 40), ("push", "b" * 40)
+
+
+@pytest.mark.parametrize(
+    "first_half,second_half,changed,stable",
+    (
+        pytest.param((("push", None),), (("push", None),), False, False, id="unknown-version"),
+        pytest.param(
+            (("push", None), ("pull_request", None)),
+            (("push", None), ("pull_request", None)),
+            False,
+            False,
+            id="steady-mix-unknown-version",
+        ),
+        pytest.param((_PUSH,), (_PUSH,), False, True, id="one-event"),
+        pytest.param((_PUSH, _PULL), (_PUSH, _PULL), False, False, id="steady-mix"),
+        pytest.param((_PUSH,), (_PUSH, _PULL), True, False, id="event-appears"),
+        pytest.param((_PUSH, _PULL), (_PUSH,), True, False, id="event-disappears"),
+        pytest.param((_PUSH,), (_PULL,), True, False, id="event-replaced"),
+        pytest.param((_PUSH, _OTHER), (_PUSH, _OTHER), True, False, id="two-versions"),
+    ),
+)
+def test_only_a_changed_definition_or_event_set_blocks_the_forecast(
+    runtime_postgres_database_url: str,
+    first_half: tuple[tuple[str, str | None], ...],
+    second_half: tuple[tuple[str, str | None], ...],
+    changed: bool,
+    stable: bool,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        runs = tuple(
+            _record(
+                100 * day + index + 1,
+                created_at=at,
+                event=event,
+                blob=blob,
+                jobs=tuple(_job(at, 600, job_id=job) for job in (1, 2, 3)),
+            )
+            for day in range(22)
+            for index, (event, blob) in enumerate(first_half if day < 11 else second_half)
+            for at in (ARCHIVE_TIME + timedelta(days=day, hours=index),)
+        )
+        elsewhere = _record(100000, workflow=405, created_at=ARCHIVE_TIME, event="schedule")
+        try:
+            report = await _analyze(engine, (*runs, elsewhere), 22, job_name="Lint")
+            assert report.cohort.observed_definition_changes is changed
+            assert report.cohort.definition_stable is report.cohort.compatible is stable
+            if changed:
+                assert report.forecast.reason == "incompatible_cohort"
+            else:
+                assert report.forecast.status == "available"
+            every = await _report(
+                engine, report.query.model_copy(update={"workflow_id": None, "job_name": None})
+            )
+            assert every.cohort.observed_definition_changes is changed
+            assert every.forecast.status == report.forecast.status
         finally:
             await engine.dispose()
 

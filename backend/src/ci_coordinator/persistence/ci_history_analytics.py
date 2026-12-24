@@ -115,8 +115,8 @@ async def _read_snapshot(
         return AnalyticsUnavailable(reason="query_budget_exceeded")
     if job_count != population["archived_jobs"]:
         raise ValueError("archive scalar job population contradicts attempt totals")
-    changes = metadata["definition_changes"]
-    if type(changes) is not int:
+    mixed, changes = metadata["mixed_definitions"], metadata["definition_changes"]
+    if type(mixed) is not int or type(changes) is not int:
         raise ValueError("analytics definition changes unavailable")
     collection_incomplete = metadata["collection_incomplete"]
     if type(collection_incomplete) is not bool:
@@ -129,7 +129,7 @@ async def _read_snapshot(
             for index in range((query.created_until - query.created_from).days)
         )
     )
-    stable = population["attempts"] > 0 and population["unknown_versions"] == 0 and changes == 0
+    stable = population["attempts"] > 0 and population["unknown_versions"] == 0 and mixed == 0
     snapshot = AnalyticsSnapshot(
         query=query,
         observed_at=observed_at,

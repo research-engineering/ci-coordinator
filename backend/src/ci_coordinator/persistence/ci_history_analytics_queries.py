@@ -86,20 +86,34 @@ def analytics_population(query: AnalyticsQuery) -> Select[tuple[int, int, int, i
     ).select_from(attempts)
 
 
-def analytics_definition_changes(query: AnalyticsQuery) -> Select[tuple[int]]:
+def analytics_definitions(query: AnalyticsQuery) -> Select[tuple[int, int]]:
+    """Count workflows with several definitions and those whose definition changed in the period.
+
+    Several triggers that occur in both halves of the period are one steady workload, not a change.
+    """
     attempts = analytics_attempts(query)
-    changed = (
-        select(attempts.c.workflow_id)
-        .group_by(attempts.c.workflow_id)
-        .having(
+    middle = query.created_from + (query.created_until - query.created_from) / 2
+    versions = func.count(func.distinct(attempts.c.workflow_blob_sha))
+    events = func.count(func.distinct(attempts.c.event))
+    workflows = (
+        select(
+            (versions > 1).label("reversioned"),
+            (events > 1).label("several_events"),
             or_(
-                func.count(func.distinct(attempts.c.workflow_blob_sha)) > 1,
-                func.count(func.distinct(attempts.c.event)) > 1,
-            )
+                events.filter(attempts.c.run_created_at < middle) < events,
+                events.filter(attempts.c.run_created_at >= middle) < events,
+            ).label("one_sided_event"),
         )
+        .group_by(attempts.c.workflow_id)
         .subquery()
     )
-    return select(func.count()).select_from(changed)
+    several, one_sided = workflows.c.several_events, workflows.c.one_sided_event
+    return select(
+        func.count().filter(or_(workflows.c.reversioned, several)).label("mixed_definitions"),
+        func.count()
+        .filter(or_(workflows.c.reversioned, and_(several, one_sided)))
+        .label("definition_changes"),
+    ).select_from(workflows)
 
 
 def analytics_collection_incomplete(query: AnalyticsQuery) -> ColumnElement[bool]:

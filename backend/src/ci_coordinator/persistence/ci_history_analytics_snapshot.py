@@ -12,7 +12,7 @@ from ci_coordinator.persistence._schema_ci_history_control import ci_history_dat
 from ci_coordinator.persistence.ci_history_analytics_queries import (
     analytics_collection_incomplete,
     analytics_daily,
-    analytics_definition_changes,
+    analytics_definitions,
     analytics_job_count,
     analytics_population,
 )
@@ -28,10 +28,10 @@ def analytics_snapshot_rows(
         analytics_population(query)
         .add_columns(
             analytics_job_count(query).scalar_subquery().label("scoped_job_count"),
-            analytics_definition_changes(query).scalar_subquery().label("definition_changes"),
         )
         .subquery("population")
     )
+    definitions = analytics_definitions(query).subquery("definitions")
     daily = (
         analytics_daily(query, mapping)
         .where(
@@ -47,7 +47,7 @@ def analytics_snapshot_rows(
             *(column.label(f"purpose_{column.name}") for column in settings.c),
             *(column.label(f"population_{column.name}") for column in population.c),
             population.c.scoped_job_count,
-            population.c.definition_changes,
+            *definitions.c,
             analytics_collection_incomplete(query).label("collection_incomplete"),
             func.statement_timestamp().label("observed_at"),
             *daily.c,
@@ -61,6 +61,7 @@ def analytics_snapshot_rows(
                 ),
             )
             .join(population, true())
+            .join(definitions, true())
             .outerjoin(daily, true())
         )
         .where(history_scope_predicate(dataset, query.scope))
