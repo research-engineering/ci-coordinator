@@ -142,9 +142,10 @@ failure masking and synchronous host cleanup outside that window. Correct only
 these temporal/lifecycle boundaries; keep N1-N10 and all content/resource inputs.
 
 Prefer a standalone CLI to squeezing both workloads into the old budget. Root
-wires an independent catalog command (600000ms) in the existing 25-minute job.
-Old container.smoke 600000ms and its actual image/startup/resource checks remain
-unchanged. The new helper owns D=start+570s, work ending at D-60s, Docker cleanup
+wires an independent catalog command (600000ms) in the same job. This correction
+leaves container.smoke and its actual image/startup/resource checks unchanged;
+[emulated command bounds](arm-ci-runner-migration.md#emulated-command-bounds)
+own its current budget. The new helper owns D=start+570s, work ending at D-60s, Docker cleanup
 at most 30s and no later than D-25s, then host cleanup at most 20s and no later than
 D-5s. Every child timeout leaves 3s for ordinary termination and is followed by
 an exact phase-time check; final late completion/publication rejects.

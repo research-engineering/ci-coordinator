@@ -98,8 +98,6 @@
       "id": "runtime-packaging",
       "paths": [
         "docker/runtime/ubuntu-snapshot.conf",
-        "docker/runtime/security/zlib-control",
-        "docker/runtime/security/*.c",
         "docker/runtime/security/*.patch"
       ],
       "commandIds": [

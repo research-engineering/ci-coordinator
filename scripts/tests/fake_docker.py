@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 
@@ -32,6 +33,10 @@ def main() -> int:
     scenario = os.environ.get("FAKE_DOCKER_SCENARIO", "success")
     command = args[0] if args else ""
 
+    if scenario == f"interrupted_{command}":
+        # Cleanup must outlast the signal; every other command waits to be stopped.
+        time.sleep(1 if command == "rm" else 60)
+
     if command == "build":
         if scenario == "build_failure":
             sys.stdout.write("  build failed on stdout  \n")
@@ -39,7 +44,7 @@ def main() -> int:
         return 0
 
     if command == "run":
-        if scenario == "startup_failure":
+        if scenario in {"startup_failure", "startup_cleanup_failure"}:
             sys.stderr.write("  startup failed  \n")
             return 18
         return 0
@@ -59,13 +64,13 @@ def main() -> int:
         return 0
 
     if args[:2] == ["rm", "--force"]:
-        if scenario == "unhealthy_cleanup_failure":
+        if scenario in {"startup_cleanup_failure", "unhealthy_cleanup_failure"}:
             sys.stderr.write("  container cleanup exploded  \n")
             return 21
         return 0
 
     if command == "exec" and args[2:] == ["python", "--version"]:
-        version = "Python 3.13.14" if scenario == "wrong_version" else "Python 3.13.15"
+        version = "Python 3.13.14" if scenario == "wrong_version" else "Python 3.13.18"
         sys.stdout.write(f"{version}\n")
         return 0
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import TypedDict
 
 
 class _UpstreamRepair(TypedDict):
@@ -30,12 +30,9 @@ class _RepairRecord(TypedDict):
     cve: str
     path: str
     patchSha256: str
-    installedSha256: NotRequired[str]
-    upstreamCommit: NotRequired[str]
-    upstreamCommits: NotRequired[list[str]]
-    packageSha256: NotRequired[str]
-    sourceArchiveSha256: NotRequired[str]
-    sourceModuleSha256: NotRequired[str]
+    installedSha256: str
+    upstreamCommits: list[str]
+    sourceModuleSha256: str
 
 
 def sha256(path: Path) -> str:
@@ -44,18 +41,7 @@ def sha256(path: Path) -> str:
 
 root = Path("/runtime")
 stdlib: _StdlibRepairs = json.loads(Path("/security/stdlib-backports.json").read_bytes())
-records: list[_RepairRecord] = [
-    {
-        "component": "zlib",
-        "version": "1:1.3.2-0+ci1",
-        "cve": "CVE-2026-85091",
-        "upstreamCommit": "df84af25dc1942490e1d1c899a07619152a46148",
-        "path": "/usr/lib/x86_64-linux-gnu/libz.so.1.3.2",
-        "patchSha256": sha256(Path("/security/zlib.patch")),
-        "packageSha256": sha256(Path("/repairs/zlib1g.deb")),
-        "sourceArchiveSha256": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16",
-    },
-]
+records: list[_RepairRecord] = []
 for module in stdlib["modules"]:
     for cve in sorted({repair["cve"] for repair in module["repairs"]}):
         path = "/usr/local/lib/python3.13/" + module["module"]
@@ -72,10 +58,9 @@ for module in stdlib["modules"]:
                 "path": path,
                 "patchSha256": module["patchSha256"],
                 "sourceModuleSha256": module["sourceSha256"],
+                "installedSha256": module["installedSha256"],
             }
         )
-for record in records:
-    record["installedSha256"] = sha256(root / record["path"].lstrip("/"))
 manifest = {
     "schemaVersion": 1,
     "origin": "ci-coordinator-upstream-backports",

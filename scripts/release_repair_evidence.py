@@ -18,7 +18,6 @@ from scripts.release_publisher_identity import IMAGE
 from scripts.release_repair_admission import (
     INSTALLED_PATHS,
     MAX_REPAIR_BYTES,
-    ZLIB,
     RepairEvidence,
     evidence_bytes,
     read_policy,
@@ -257,72 +256,54 @@ def collect(*, subject: str, source_commit: str, policy_path: Path) -> RepairEvi
                 ".",
                 timeout=300,
             )
-            for component in ("python", "stdlib", "zlib"):
-                for phase in ("before", "after"):
-                    _raw, value = _load_strict_json(
-                        directory / f"{component}-{phase}.json",
-                        label="repair-witness",
-                        maximum=MAX_REPAIR_BYTES,
-                    )
-                    witnesses[f"{component}-{phase}"] = value
-            directory.chmod(0o755)
-            (directory / "check_zlib").chmod(0o755)
-            proofs = (
-                ("python", "/usr/local/bin/python3.13", ("-I", "-B", "/proof/check_tarfile.py")),
-                (
-                    "stdlib",
-                    "/usr/local/bin/python3.13",
-                    ("-I", "-B", "/proof/check_stdlib.py", "after"),
-                ),
-                ("zlib", "/native/check_zlib", (ZLIB,)),
+            for phase in ("before", "after"):
+                _raw, value = _load_strict_json(
+                    directory / f"stdlib-{phase}.json",
+                    label="repair-witness",
+                    maximum=MAX_REPAIR_BYTES,
+                )
+                witnesses[f"stdlib-{phase}"] = value
+            script_root = ROOT / "docker/runtime/security"
+            output = command(
+                "run",
+                "--platform",
+                "linux/amd64",
+                "--name",
+                identifier + "-stdlib",
+                "--label",
+                label,
+                "--network",
+                "none",
+                "--read-only",
+                "--user",
+                "10001:10001",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "--memory",
+                "128m",
+                "--pids-limit",
+                "32",
+                "--cpus",
+                "1",
+                "--tmpfs",
+                CONTAINER_TMPFS,
+                "--mount",
+                f"type=bind,source={script_root},target=/proof,readonly",
+                "--entrypoint",
+                "/usr/local/bin/python3.13",
+                subject,
+                "-I",
+                "-B",
+                "/proof/check_stdlib.py",
+                "after",
+                timeout=45,
             )
-            for component, entrypoint, arguments in proofs:
-                name = identifier + "-" + component
-                script_root = ROOT / "docker/runtime/security"
-                try:
-                    output = command(
-                        "run",
-                        "--platform",
-                        "linux/amd64",
-                        "--name",
-                        name,
-                        "--label",
-                        label,
-                        "--network",
-                        "none",
-                        "--read-only",
-                        "--user",
-                        "10001:10001",
-                        "--cap-drop",
-                        "ALL",
-                        "--security-opt",
-                        "no-new-privileges",
-                        "--memory",
-                        "128m",
-                        "--pids-limit",
-                        "32",
-                        "--cpus",
-                        "1",
-                        "--tmpfs",
-                        CONTAINER_TMPFS,
-                        "--mount",
-                        f"type=bind,source={script_root},target=/proof,readonly",
-                        "--mount",
-                        f"type=bind,source={directory},target=/native,readonly",
-                        "--entrypoint",
-                        entrypoint,
-                        subject,
-                        *arguments,
-                        timeout=45,
-                    )
-                    path = directory / (component + "-final.json")
-                    path.write_bytes(output)
-                    _raw, value = _load_strict_json(
-                        path, label="repair-final", maximum=MAX_REPAIR_BYTES
-                    )
-                    witnesses[component + "-final"] = value
-                finally:
-                    cleanup(label)
+            path = directory / "stdlib-final.json"
+            path.write_bytes(output)
+            _raw, value = _load_strict_json(path, label="repair-final", maximum=MAX_REPAIR_BYTES)
+            witnesses["stdlib-final"] = value
         return RepairEvidence.model_validate(
             {
                 "schemaVersion": "ci-coordinator.runtime-repair-evidence/v1",
@@ -350,17 +331,22 @@ def main() -> int:
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--policy", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    # Written before admission, so a rejected observation can support a policy renewal.
+    parser.add_argument("--observation-output", type=Path)
     args = parser.parse_args()
     evidence = collect(
         subject=args.subject, source_commit=args.source_commit, policy_path=args.policy
     )
+    raw = evidence_bytes(evidence)
+    if len(raw) > MAX_REPAIR_BYTES:
+        raise ValueError("repair evidence exceeds bound")
+    if args.observation_output is not None:
+        with args.observation_output.open("xb") as observation:
+            observation.write(raw)
     policy_hash, policy = read_policy(args.policy, ROOT)
     validate_observations(
         policy=policy, policy_sha256=policy_hash, evidence=evidence, observed=datetime.now(UTC)
     )
-    raw = evidence_bytes(evidence)
-    if len(raw) > MAX_REPAIR_BYTES:
-        raise ValueError("repair evidence exceeds bound")
     with args.output.open("xb") as output:
         output.write(raw)
     return 0

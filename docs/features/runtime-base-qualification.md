@@ -15,10 +15,10 @@ Date: 2026-09-21.
 Build the smallest justified runtime closure without sacrificing supported
 behavior, security evidence or measured performance. Size is a result, not a
 60 MB acceptance threshold. This change does not alter planning, authorization,
-persistence, CI omission or the supported Python 3.13.15 application contract.
+persistence, CI omission or the supported Python 3.13.18 application contract.
 
 The selected construction is a scratch filesystem with Ubuntu 26.04 system
-libraries and the optimized official CPython 3.13.15 interpreter. It is not a
+libraries and the optimized official CPython 3.13.18 interpreter. It is not a
 full Ubuntu installation and not an unchanged vendor image. The Dockerfile
 owns immutable base digests; the signed Ubuntu snapshot owns package resolution.
 
@@ -42,50 +42,77 @@ the same support, runtime, performance and admission predicates at lower cost.
 
 1. Bootstrap HTTPS using the certificate bundle from the pinned Python image.
    Resolve runtime and builder packages from snapshot
-   `20260921T000000Z`; require signed APT metadata, explicit CAInfo, finite
+   `20261224T000000Z`; require signed APT metadata, explicit CAInfo, finite
    retries/timeouts and fatal index-update errors. Never disable TLS or signatures.
-2. Copy the official optimized interpreter, not Debian system libraries.
-   Compile the narrowly patched zlib for the Ubuntu ABI. Use truthful local
-   Debian package metadata; do not impersonate a Canonical package or signature.
+   Upgrade the base image's own packages to the same snapshot first: its libc,
+   libstdc++ and libzstd also enter the runtime closure.
+2. Copy the official optimized interpreter, not Debian system libraries. System
+   libraries, including zlib, are unchanged Ubuntu packages.
 3. Use the snapshot's existing `lddtree` to copy ELF dependencies, including
    libgcc, then verify every ELF through the actual glibc loader in a chroot.
    Retain CA certificates, timezone data, C.UTF-8 locale and fixed NSS policy.
 4. Verify copied system-library bytes against their package-owned originals.
-   Retain package/version and license inventory. Remove package managers,
-   shells, compiler, Node, pip, development dependencies and build caches.
+   Retain package/version and license inventory. The UI build lists the packages
+   in its bundle with their license texts; the image keeps that list and the font
+   license next to `NOTICE`. Remove package managers, shells, compiler, Node,
+   pip, development dependencies and build caches.
 5. Keep three content layers: runtime, frozen third-party Python dependencies,
    application/UI/build identity. Application-only changes must preserve both
    lower-layer digests; measure the rebuild rather than assuming cache benefit.
-6. Keep UID/GID 10001, read-only root compatibility, runtime assets and Alembic
+6. Compile the standard library and the application to checked-hash bytecode in
+   the build. The official interpreter image has no standard-library bytecode and
+   a read-only container cannot cache it, so every start and every health check
+   compiled its imports again. The files add about 18 MB unpacked and 7 MB
+   compressed. Qualification rejects an imported module without bytecode.
+7. Keep UID/GID 10001, read-only root compatibility, runtime assets and Alembic
    migrations. Existing smoke remains required; a successful image build is
    not runtime qualification.
 
-The package archive timestamp is the upstream repair commit's epoch, not build
-wall time. This removes a known nondeterministic input; it does not prove
-cross-builder byte-identical OCI images.
+## Trust Store
+
+The root certificates in the image are those of the Ubuntu `ca-certificates`
+package in the snapshot; the outbound clients use no other store. An old
+snapshot therefore keeps trusting an authority after Ubuntu has removed it.
+`emSign ECC Root CA - G3` was removed on 2026-10-20 (USN-8944-1), because the
+private keys of intermediates below it are public.
+
+- The snapshot must not predate the removal; a contract test holds the floor.
+- Assembly fails when the package still contains that root.
+- Qualification compares the public keys of all installed roots, in the bundle
+  and in both certificate directories, with the four roots that anchor these
+  intermediates.
+- CPython 3.13.18 independently rejects the eight intermediate keys in `ssl`.
+
+This protects new images only. Replace a deployed image that still contains the
+removed root. Until then mount a current bundle at
+`/etc/ssl/certs/ca-certificates.crt`.
 
 ## Security Repairs And Admission
 
-Seven Python advisory repairs and one zlib repair are disclosed in
+One Python repair (CVE-2025-15367 in `poplib`) is disclosed in
 [the upstream input manifest](../../docker/runtime/security/stdlib-backports.json)
 and [the installed repair manifest builder](../../docker/runtime/security/manifest.py).
-Original component versions remain visible to scanners. Pure-Python repairs
-require original-module and patch hashes, zero-fuzz application, exact resulting
-module hashes and checked-hash bytecode. The zlib package requires the source
-archive hash, upstream diff, equal baseline/repaired compilation settings and
-the actual installed library hash.
+The 3.13 line has no release with this repair. Original component versions
+remain visible to scanners. The repair requires original-module and patch
+hashes, zero-fuzz application, exact resulting module hashes and checked-hash
+bytecode.
+
+The other seven repairs were removed, because maintained releases contain them.
+CPython 3.13.18 has the former `tarfile`, `stringprep`, `urllib.request` and
+`zipfile` repairs. Ubuntu `zlib1g` 1:1.3.dfsg+really1.3.1-1ubuntu3.2 has the
+zlib repair: built from source, it passes a stale-input witness equivalent to
+the former one, and the same source without the Ubuntu patch fails it.
 
 Causal witnesses must establish the expected defect before the repair, the
 intended behavior after it, and the same behavior through the final image.
+The former Python witnesses stay as vendor checks that must hold in every phase.
 Positive controls protect valid tar paths, Unicode preparation, file URI
 handling, POP3 bounds and whole ZIP content. ZIP legacy decompressor witnesses
-also distinguish input-drain and terminal behavior. The zlib witness injects
-EAGAIN only on its own descriptor and checks stale input reset; this is bounded
-branch evidence, not a proof about every hypothetical zlib defect.
+also distinguish input-drain and terminal behavior.
 
 The user explicitly authorized exact, expiring repaired-match admission.
 The [repair policy](../../docker/runtime/security/repaired-matches.v1.json)
-pins construction inputs, installed interpreter/module/bytecode/library/manifest
+pins construction inputs, installed interpreter/module/bytecode/manifest
 bytes and exact scanner occurrences. The existing
 [release policy](../specs/ci-coordinator-release/vulnerability-gate-policy.v1.json)
 now uses schema v2 at its stable owner path.
@@ -110,6 +137,40 @@ The fixed policy window is at most 14 days. Expiry is exclusive and does not
 renew when scanned. Source or installed-byte drift requires a reviewed policy
 change and fresh qualification. Remove backports when maintained vendor
 releases pass equivalent witnesses; never renew solely to unblock CI.
+
+A current policy stays mandatory even when no finding relies on it, but its
+expiry must not surprise a release or hide unrelated evidence:
+
+- `python -m scripts.release_repair_admission --policy <file>` reports the
+  remaining window. With `--require-renewal-lead-time` it fails when fewer than
+  four days remain. Runtime qualification on `master` and the scheduled advisory
+  check run it that way; a pull request does not fail on the calendar.
+- The release workflow requires a current policy before it builds or publishes
+  an image, and warns inside the last four days.
+- The TLS, migration, shutdown and comparison steps of the qualification run
+  for every built image, whether or not the repair evidence was admitted.
+
+### Renew The Policy
+
+1. Move the interpreter digest, base digest and snapshot to the current vendor
+   releases. Remove a repair whose vendor release passes the witness.
+2. Set `sourceInputs` to the SHA-256 of each listed file.
+3. Run the qualification for the change. A rejected run still keeps
+   `repair-observation.json` (installed hashes and witnesses) and
+   `vulnerabilities.json` (all scanner matches) in its artifact.
+4. Compare the observed `installedFiles` with the values expected from the
+   vendor release, then record them. List an occurrence only when the scanner
+   reported it and a repair with a passing witness covers it.
+5. Set `validFrom` to the time of this review and `validUntil` to at most 14
+   days later. Set `repairPolicySha256` in the release policy to the SHA-256 of
+   the new file. The next run must pass with these exact bytes.
+
+The policy of 24 December 2026 was prepared before a native build. Its
+interpreter and module hashes come from the official amd64
+`python:3.13.18-slim-trixie` layers; the bytecode hash was reproduced with
+CPython 3.13.18 by the same command that reproduces the previously qualified
+3.13.15 value. Its only occurrence was reported by Grype 0.119.0 for the
+interpreter files. The native qualification must confirm all of these values.
 
 ## Trust And Effect Boundaries
 
@@ -155,7 +216,7 @@ nonzero-exit waiver.
 | Owner | Intended delta | Protected observations | Independent falsifier |
 | --- | --- | --- | --- |
 | Runtime assembly | Minimal glibc closure and stable layers | Interpreter, dependency lock, ABI, UI, migrations, UID | Native read-only/TLS/rollback/shutdown and loader checks |
-| Repair inputs | Eight disclosed upstream repairs | Valid behavior and truthful original versions | Before/after/final causal witnesses and byte hashes |
+| Repair inputs | One disclosed upstream repair | Valid behavior and truthful original versions | Before/after/final causal witnesses and byte hashes |
 | Release admission | Exact expiring repaired occurrences | Raw matches, severity, database, registry identity | Independently mutated subject, source, bytes, CVE, location, layer, time and witness |
 | Signing and schedule | Signed immutable proof reuse | No image execution in signer or schedule | Wrong run/attempt/source/predicate and disagreeing store payloads |
 | Tooling projections | Current source discovery and proof routes | Existing mandatory checks | Static generation/readback plus native focused and full checks |
@@ -196,6 +257,8 @@ counterexample does not imply global perfection.
 
 - [Canonical APT snapshot support](https://snapshot.ubuntu.com/)
 - [Official Python image construction](https://github.com/docker-library/python)
+- [Ubuntu trust store update USN-8944-1](https://ubuntu.com/security/notices/USN-8944-1)
+- [CPython 3.13 changelog](https://docs.python.org/release/3.13.18/whatsnew/changelog.html)
 - [zlib upstream repair](https://github.com/madler/zlib/commit/df84af25dc1942490e1d1c899a07619152a46148)
 - [GitHub custom attestations](https://github.com/actions/attest)
 - [Grype scanner](https://github.com/anchore/grype)

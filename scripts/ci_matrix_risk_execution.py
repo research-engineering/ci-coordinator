@@ -51,7 +51,7 @@ GNU_WATCHDOG_ADMISSION = (
 )
 _PYTHON_IDENTITY = (
     "backend/.venv/bin/python -c 'import platform; actual = platform.python_version(); "
-    'raise SystemExit(0 if actual == "3.13.15" else f"expected Python 3.13.15, got {actual}")\''
+    'raise SystemExit(0 if actual == "3.13.18" else f"expected Python 3.13.18, got {actual}")\''
 )
 _NATIVE_STEPS = {
     "container-runtime-smoke": (
