@@ -91,6 +91,7 @@ changes through one compare-and-swap transaction or does not change.
 | Sign-in required           | Keycloak session is absent or expired.                           | Sign in again.                                                             |
 | Role required              | The current principal lacks `configure` or `activate`.           | Correct Keycloak role assignment; do not widen another credential.         |
 | Forbidden reviewer         | GitHub does not prove `maintain` or `admin`.                     | Verify the selected identity, App installation, and repository permission. |
+| Verification not completed | GitHub authorization was cancelled or took over five minutes.    | Return to the console and start verification again.                        |
 | Stale proposal             | Default head or proposal identity changed.                       | Refresh discovery and inspect the new proposal.                            |
 | Baseline conflict          | Active configuration changed during review or before activation. | Refresh the workbench and decide against the new baseline.                 |
 | Attestation invalid        | Receipt is absent, expired, mismatched, or permission changed.   | Repeat repository verification.                                            |

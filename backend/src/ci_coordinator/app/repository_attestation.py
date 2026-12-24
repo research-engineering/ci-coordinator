@@ -23,6 +23,7 @@ from ci_coordinator.control_plane_identity import (
 )
 from ci_coordinator.kernel import Clock
 from ci_coordinator.proposal_review import (
+    GitHubReviewerForbidden,
     GitHubReviewerProvider,
     GitHubReviewerRejected,
     GitHubReviewerUnavailable,
@@ -59,6 +60,7 @@ type RepositoryAttestationCallbackState = Literal[
     "completed",
     "invalid",
     "replayed",
+    "reviewer_forbidden",
     "unavailable",
 ]
 
@@ -76,7 +78,9 @@ _START_STATES = frozenset(
         "unavailable",
     }
 )
-_CALLBACK_STATES = frozenset({"completed", "invalid", "replayed", "unavailable"})
+_CALLBACK_STATES = frozenset(
+    {"completed", "invalid", "replayed", "reviewer_forbidden", "unavailable"}
+)
 _ATTESTATION_LIFETIME = timedelta(seconds=300)
 
 
@@ -334,6 +338,8 @@ class RepositoryAttestationService:
                 scope=oauth.binding.scope,
             )
             observed_at = await self._store.current_time()
+        except GitHubReviewerForbidden:
+            return RepositoryAttestationCallbackOutcome("reviewer_forbidden")
         except GitHubReviewerRejected:
             return RepositoryAttestationCallbackOutcome("invalid")
         except (GitHubReviewerUnavailable, ProposalReviewStoreUnavailable):

@@ -36,6 +36,11 @@ _COMMON_HEADERS: Final = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
 }
+OPERATOR_PAGE_HEADERS: Final = {
+    **_COMMON_HEADERS,
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": _CONTENT_SECURITY_POLICY,
+}
 
 
 def bundled_operator_ui_directory() -> Path:
@@ -66,12 +71,7 @@ def mount_operator_ui(
             if rejection is not None:
                 rejection.headers.update({**_COMMON_HEADERS, "Cache-Control": "no-store"})
                 return rejection
-        headers = {
-            **_COMMON_HEADERS,
-            "Cache-Control": "no-store",
-            "Content-Security-Policy": _CONTENT_SECURITY_POLICY,
-            "Content-Length": str(len(snapshot.index)),
-        }
+        headers = {**OPERATOR_PAGE_HEADERS, "Content-Length": str(len(snapshot.index))}
         return Response(
             content=b"" if request.method == "HEAD" else snapshot.index,
             media_type="text/html",

@@ -106,11 +106,24 @@ current human session and the `read` role before returning HTML. Missing or
 expired sessions redirect to the fixed local login-start route. Ambiguous
 credentials or insufficient roles reject without redirect; unavailable or
 overloaded session admission returns 503. Static assets remain public and API
-routes preserve their JSON failure contracts. Callback query fields use one
-strict Pydantic model and matching OpenAPI projection: code, state and issuer
-are required exactly once; session_state is optional and bounded. Duplicate,
-unknown or invalid fields reject before exchange, including missing or unequal
-issuer metadata. Token and transaction validation remain independently required.
+clients keep their JSON failure contracts.
+
+Login start, both callbacks and the workbench page are reached by top-level
+navigation, where a JSON payload or an empty body strands the person. A GET to
+one of them whose `Accept` names `text/html` therefore receives the same failure
+status as a static page: the workbench security headers, one reason from a
+closed list and one same-origin link to the console or to sign-in. The page
+covers rate limiting, deadlines and unexpected failures as well, keeps
+`Retry-After`, `WWW-Authenticate` and transaction-cookie deletion, and reflects
+no request or provider text. It never redirects: a persistent rejection with a
+live Keycloak session would otherwise become a login loop. Requests without that
+preference, including the console's own API calls, keep JSON.
+
+Keycloak callback query fields use one strict Pydantic model and matching
+OpenAPI projection: code, state and issuer are required exactly once;
+session_state is optional and bounded. Duplicate, unknown or invalid fields
+reject before exchange, including missing or unequal issuer metadata. Token and
+transaction validation remain independently required.
 
 Browser recovery is specified by `REQ-CI-UI-009` and the
 [bounded recovery design](../../features/browser-session-recovery.md). It
@@ -338,11 +351,17 @@ InvalidCredential       -> 401 without internal reason disclosure
 InsufficientRole        -> 403
 InvalidRequestIntegrity -> 403
 InvalidCallback         -> 400 and transaction-cookie deletion
+ReviewerNotManager      -> 400 reviewer_forbidden, distinct from invalid_callback
 ExpiredOrReplayed       -> 409 or 401 according to route semantics
 AdmissionOverloaded     -> 503 without queueing
 IdentityUnavailable     -> 503
 UnexpectedFailure       -> correlated 500 with redacted diagnostics
 ```
+
+`reviewer_forbidden` means that GitHub hid the repository from the selected
+account or reported neither `maintain` nor `admin`. A cancelled, expired or
+rejected authorization stays `invalid_callback`, and `forbidden` stays the
+console role or repository-scope decision.
 
 Authentication dependency failure is never converted to invalid credentials,
 and invalid credentials never expose whether issuer, key, claim, role, replay,

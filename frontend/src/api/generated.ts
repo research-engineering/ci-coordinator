@@ -3825,7 +3825,7 @@ export interface components {
             readonly runnerClassDigest: components["schemas"]["_Digest"];
         };
         /** @enum {string} */
-        readonly RepositoryAttestationErrorCode: "already_reviewed" | "legacy_new_operation_unsupported" | "baseline_conflict" | "blocked" | "diff_limit" | "epoch_conflict" | "forbidden" | "invalid_callback" | "operation_conflict" | "overloaded" | "rate_limited" | "replayed" | "stale" | "unauthenticated" | "unavailable";
+        readonly RepositoryAttestationErrorCode: "already_reviewed" | "legacy_new_operation_unsupported" | "baseline_conflict" | "blocked" | "diff_limit" | "epoch_conflict" | "forbidden" | "invalid_callback" | "operation_conflict" | "overloaded" | "rate_limited" | "replayed" | "reviewer_forbidden" | "stale" | "unauthenticated" | "unavailable";
         /** RepositoryAttestationErrorResponse */
         readonly RepositoryAttestationErrorResponse: {
             readonly error: components["schemas"]["RepositoryAttestationErrorCode"];
@@ -4686,6 +4686,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Too Many Requests */
@@ -4697,6 +4698,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Internal Server Error */
@@ -4706,6 +4708,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ErrorBody"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Service Unavailable */
@@ -4715,6 +4718,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
         };
@@ -4822,6 +4826,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Too Many Requests */
@@ -4833,6 +4838,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Internal Server Error */
@@ -4842,6 +4848,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ErrorBody"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Service Unavailable */
@@ -4851,6 +4858,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
         };
@@ -5663,6 +5671,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Unauthorized */
@@ -5674,6 +5683,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Forbidden */
@@ -5683,6 +5693,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Conflict */
@@ -5692,6 +5703,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Unprocessable Content */
@@ -5701,6 +5713,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Too Many Requests */
@@ -5710,6 +5723,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Internal Server Error */
@@ -5719,6 +5733,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ErrorBody"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Service Unavailable */
@@ -5728,6 +5743,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
         };

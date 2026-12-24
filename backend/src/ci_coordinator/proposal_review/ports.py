@@ -33,6 +33,10 @@ class GitHubReviewerRejected(RuntimeError):
     """The provider rejected or could not prove the requested reviewer evidence."""
 
 
+class GitHubReviewerForbidden(GitHubReviewerRejected):
+    """The provider does not confirm the reviewer's required repository permission."""
+
+
 class GitHubReviewerUnavailable(RuntimeError):
     """The provider could not complete a reviewer-evidence operation."""
 

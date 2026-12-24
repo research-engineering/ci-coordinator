@@ -16,6 +16,7 @@ from ci_coordinator.api.http.body_limits import (
     BodyLimitPolicy,
     RequestBodyLimitMiddleware,
 )
+from ci_coordinator.api.http.browser_failure_page import BrowserFailurePageMiddleware
 from ci_coordinator.api.http.contracts import ErrorBody
 from ci_coordinator.api.http.correlation import CorrelationIdMiddleware
 from ci_coordinator.api.http.dependencies import HttpRouteDependencies, PlanRouteDependencies
@@ -29,6 +30,8 @@ from ci_coordinator.api.http.errors import (
     transport_error_response,
 )
 from ci_coordinator.api.http.operator_ui import (
+    OPERATOR_PAGE_HEADERS,
+    OPERATOR_UI_PATH,
     bundled_operator_ui_directory,
     mount_operator_ui,
 )
@@ -118,6 +121,7 @@ from ci_coordinator.api.http.routers.config_management import (
 from ci_coordinator.api.http.routers.control_plane_identity import (
     KEYCLOAK_IDENTITY_BODY_LIMITS,
     KEYCLOAK_LOGIN_CALLBACK_PATH,
+    KEYCLOAK_LOGIN_START_PATH,
     KEYCLOAK_PUBLIC_REQUEST_LIMITS,
     build_control_plane_identity_router,
 )
@@ -280,12 +284,15 @@ def create_app(
             build_measurement_report_ingestion_router(routes.ci_measurement_report_ingestion),
             admitted_routes,
         )
+    browser_paths: set[str] = set()
     if routes.control_plane_identity is not None:
         router = build_control_plane_identity_router(routes.control_plane_identity)
         _include_router(app, router, admitted_routes)
+        browser_paths.update((KEYCLOAK_LOGIN_START_PATH, KEYCLOAK_LOGIN_CALLBACK_PATH))
     if routes.repository_attestation is not None:
         router = build_repository_attestation_router(routes.repository_attestation)
         _include_router(app, router, admitted_routes)
+        browser_paths.add(REPOSITORY_ATTESTATION_CALLBACK_PATH)
     if routes.governance_baseline is not None:
         router = build_governance_baseline_router(routes.governance_baseline)
         _include_router(app, router, admitted_routes)
@@ -298,6 +305,8 @@ def create_app(
             admitted_routes.extend(
                 mount_operator_ui(app, ui_directory, identity=routes.control_plane_identity)
             )
+            if browser_paths:
+                browser_paths.update((OPERATOR_UI_PATH, OPERATOR_UI_PATH + "/"))
     app.add_middleware(
         RequestBodyLimitMiddleware,
         policies=_body_limit_policies(routes),
@@ -329,6 +338,14 @@ def create_app(
         diagnostics=(None if routes.observability is None else routes.observability.diagnostics),
         cookie_cleanups=_callback_cookie_cleanup_policies(routes),
     )
+    if browser_paths:
+        app.add_middleware(
+            BrowserFailurePageMiddleware,
+            paths=frozenset(browser_paths),
+            headers=OPERATOR_PAGE_HEADERS,
+            console_path=OPERATOR_UI_PATH,
+            sign_in_path=KEYCLOAK_LOGIN_START_PATH,
+        )
     plan_metrics = None if routes.plan is None else routes.plan.runtime_metrics
     if routes.observability is not None or plan_metrics is not None:
         app.add_middleware(

@@ -16,7 +16,11 @@ from ci_coordinator.integrations.github.app_transport_profile import GITHUB_API_
 from ci_coordinator.integrations.github.reviewer_attestation import (
     GitHubReviewerProviderAdapter,
 )
-from ci_coordinator.proposal_review import GitHubReviewerRejected, GitHubReviewerUnavailable
+from ci_coordinator.proposal_review import (
+    GitHubReviewerForbidden,
+    GitHubReviewerRejected,
+    GitHubReviewerUnavailable,
+)
 
 from ._github_app_transport_support import _factory, _private_key
 
@@ -189,7 +193,7 @@ def test_exchange_preserves_oauth_rejection_and_unavailability(
     body: bytes,
     expected_error: type[Exception],
 ) -> None:
-    with pytest.raises(expected_error):
+    with pytest.raises(expected_error) as failure:
         _exchange(
             user_payload={"id": 17, "login": "maintainer"},
             repository_payload={
@@ -200,6 +204,7 @@ def test_exchange_preserves_oauth_rejection_and_unavailability(
             oauth_content_type=content_type,
             oauth_body=body,
         )
+    assert type(failure.value) is expected_error
 
 
 @pytest.mark.parametrize(
@@ -228,7 +233,7 @@ def test_exchange_preserves_oauth_rejection_and_unavailability(
         (
             {"id": 17, "login": "maintainer"},
             {"id": 2, "permissions": {"admin": False, "maintain": False}},
-            GitHubReviewerRejected,
+            GitHubReviewerForbidden,
         ),
     ],
     ids=(
@@ -251,10 +256,37 @@ def test_exchange_rejects_malformed_or_insufficient_reviewer_evidence(
         )
 
 
+@pytest.mark.parametrize(
+    ("user_status", "repository_status", "expected_error"),
+    [
+        (200, 403, GitHubReviewerForbidden),
+        (200, 404, GitHubReviewerForbidden),
+        (200, 500, GitHubReviewerUnavailable),
+        (404, 200, GitHubReviewerRejected),
+    ],
+    ids=("hidden", "missing", "provider-failure", "no-identity"),
+)
+def test_exchange_names_only_a_repository_denial_as_a_missing_permission(
+    user_status: int,
+    repository_status: int,
+    expected_error: type[Exception],
+) -> None:
+    with pytest.raises(expected_error) as failure:
+        _exchange(
+            user_payload={"id": 17, "login": "maintainer"},
+            repository_payload={"id": 2, "permissions": {"admin": True, "maintain": True}},
+            user_status=user_status,
+            repository_status=repository_status,
+        )
+    assert type(failure.value) is expected_error
+
+
 def _exchange(
     *,
     user_payload: object,
     repository_payload: object,
+    user_status: int = 200,
+    repository_status: int = 200,
     oauth_status: int = 200,
     oauth_content_type: str = "application/json; charset=utf-8",
     oauth_body: bytes | None = None,
@@ -267,13 +299,13 @@ def _exchange(
         paths.append(request.url.path)
         authorizations.append(request.headers["authorization"])
         if request.url.path == "/user":
-            payload = user_payload
+            status, payload = user_status, user_payload
         elif request.url.path == "/repositories/2":
-            payload = repository_payload
+            status, payload = repository_status, repository_payload
         else:
             raise AssertionError(f"unexpected reviewer request: {request.url.path}")
         return httpx.Response(
-            200,
+            status,
             headers={"x-github-api-version-selected": GITHUB_API_VERSION},
             content=json.dumps(payload).encode(),
         )

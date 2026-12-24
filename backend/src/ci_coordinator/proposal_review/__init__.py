@@ -35,6 +35,7 @@ from ci_coordinator.proposal_review.model import (
     ProposalReviewWriteResult,
 )
 from ci_coordinator.proposal_review.ports import (
+    GitHubReviewerForbidden,
     GitHubReviewerPermissionReader,
     GitHubReviewerProvider,
     GitHubReviewerRejected,
@@ -59,6 +60,7 @@ __all__ = [
     "PROPOSAL_REVIEW_ACCEPTED_EVENT_TYPE",
     "SEMANTIC_DIFF_VERSION",
     "AttestedConfigActivationResult",
+    "GitHubReviewerForbidden",
     "GitHubReviewerPermissionReader",
     "GitHubReviewerProvider",
     "GitHubReviewerRejected",

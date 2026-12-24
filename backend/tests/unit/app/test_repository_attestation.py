@@ -23,6 +23,7 @@ from ci_coordinator.control_plane_identity import (
 from ci_coordinator.kernel import FixedClock
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 from ci_coordinator.proposal_review import (
+    GitHubReviewerForbidden,
     GitHubReviewerRejected,
     GitHubReviewerUnavailable,
     PreparedProposalReview,
@@ -417,9 +418,10 @@ def test_callback_rejects_changed_authority_before_provider(
     ("failure", "expected_state"),
     [
         (GitHubReviewerRejected("provider rejected"), "invalid"),
+        (GitHubReviewerForbidden("not a manager"), "reviewer_forbidden"),
         (GitHubReviewerUnavailable("provider unavailable"), "unavailable"),
     ],
-    ids=("rejected", "unavailable"),
+    ids=("rejected", "not-a-manager", "unavailable"),
 )
 def test_terminal_provider_failure_retires_the_exact_pending_transaction(
     failure: Exception,

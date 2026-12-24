@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import Field, ValidationError
 
 from ci_coordinator.api.http.body_limits import BodyLimitPolicy
-from ci_coordinator.api.http.contracts import InvalidRequestBody
+from ci_coordinator.api.http.contracts import ErrorBody, InvalidRequestBody, browser_failure
 from ci_coordinator.api.http.control_plane_authentication import cookie_values
 from ci_coordinator.api.http.dependencies import ControlPlaneIdentityRouteDependencies
 from ci_coordinator.api.http.model_contracts import RequestModel, ResponseModel
@@ -171,9 +171,13 @@ def build_control_plane_identity_router(
         status_code=status.HTTP_302_FOUND,
         responses={
             status.HTTP_302_FOUND: {"description": "Redirect to the admitted Keycloak realm."},
-            status.HTTP_400_BAD_REQUEST: {"model": ControlPlaneIdentityErrorResponse},
-            status.HTTP_429_TOO_MANY_REQUESTS: _rate_limit_response(),
-            status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ControlPlaneIdentityErrorResponse},
+            status.HTTP_400_BAD_REQUEST: browser_failure(ControlPlaneIdentityErrorResponse),
+            status.HTTP_429_TOO_MANY_REQUESTS: {
+                **_rate_limit_response(),
+                **browser_failure(ControlPlaneIdentityErrorResponse),
+            },
+            status.HTTP_500_INTERNAL_SERVER_ERROR: browser_failure(ErrorBody),
+            status.HTTP_503_SERVICE_UNAVAILABLE: browser_failure(ControlPlaneIdentityErrorResponse),
         },
     )
     async def start_keycloak_browser_login(request: Request) -> Response:
@@ -207,9 +211,13 @@ def build_control_plane_identity_router(
         status_code=status.HTTP_302_FOUND,
         responses={
             status.HTTP_302_FOUND: {"description": "Redirect to the authenticated workbench."},
-            status.HTTP_400_BAD_REQUEST: {"model": ControlPlaneIdentityErrorResponse},
-            status.HTTP_429_TOO_MANY_REQUESTS: _rate_limit_response(),
-            status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ControlPlaneIdentityErrorResponse},
+            status.HTTP_400_BAD_REQUEST: browser_failure(ControlPlaneIdentityErrorResponse),
+            status.HTTP_429_TOO_MANY_REQUESTS: {
+                **_rate_limit_response(),
+                **browser_failure(ControlPlaneIdentityErrorResponse),
+            },
+            status.HTTP_500_INTERNAL_SERVER_ERROR: browser_failure(ErrorBody),
+            status.HTTP_503_SERVICE_UNAVAILABLE: browser_failure(ControlPlaneIdentityErrorResponse),
         },
         openapi_extra=_CALLBACK_QUERY_CONTRACT,
     )

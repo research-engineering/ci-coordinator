@@ -844,3 +844,134 @@ def test_workbench_rejects_unknown_identity_outcomes_without_a_login_loop(
     assert response.headers["cache-control"] == "no-store"
     assert "location" not in response.headers
     assert "private workbench" not in response.text
+
+
+_NAVIGATION = {"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
+_CONSOLE_LINK = '<a href="/workbench">Open the console</a>'
+_SIGN_IN_LINK = '<a href="/api/v1/auth/keycloak/start">Sign in again</a>'
+
+
+@pytest.mark.parametrize(
+    ("result", "status_code", "title", "link"),
+    [
+        (IdentityRejected("invalid_login"), 400, "Sign-in was not completed", _SIGN_IN_LINK),
+        (
+            IdentityUnavailable("identity_provider_unavailable"),
+            503,
+            "The service is temporarily unavailable",
+            _CONSOLE_LINK,
+        ),
+    ],
+    ids=("rejected", "unavailable"),
+)
+def test_login_callback_navigation_failure_is_a_page_and_never_a_redirect(
+    result: BrowserLoginResult, status_code: int, title: str, link: str
+) -> None:
+    identity = _Identity()
+    identity.login_result = result
+    client = _client(identity)
+    client.cookies.set(_LOGIN_COOKIE, "sealed-login")
+    params = {"code": "code", "state": "s" * 43, "iss": _ISSUER}
+
+    page = client.get(
+        KEYCLOAK_LOGIN_CALLBACK_PATH, params=params, headers=_NAVIGATION, follow_redirects=False
+    )
+    client.cookies.set(_LOGIN_COOKIE, "sealed-login")
+    data = client.get(KEYCLOAK_LOGIN_CALLBACK_PATH, params=params, follow_redirects=False)
+
+    assert page.status_code == data.status_code == status_code
+    assert f"<h1>{title}</h1>" in page.text
+    assert link in page.text
+    assert "location" not in page.headers
+    assert "Max-Age=0" in page.headers["set-cookie"]
+    assert data.json()["ok"] is False
+
+
+def test_login_callback_navigation_without_a_live_transaction_offers_sign_in() -> None:
+    identity = _Identity()
+    response = _client(identity).get(
+        KEYCLOAK_LOGIN_CALLBACK_PATH,
+        params={"error": "access_denied", "state": "s" * 43, "iss": _ISSUER},
+        headers=_NAVIGATION,
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 400
+    assert "<h1>Sign-in was not completed</h1>" in response.text
+    assert _SIGN_IN_LINK in response.text
+    assert "Max-Age=0" in response.headers["set-cookie"]
+    assert identity.calls == []
+
+
+def test_login_start_navigation_during_a_provider_outage_is_a_page() -> None:
+    identity = _Identity()
+    identity.start_result = IdentityUnavailable("identity_provider_unavailable")
+    client = _client(identity)
+
+    page = client.get(KEYCLOAK_LOGIN_START_PATH, headers=_NAVIGATION, follow_redirects=False)
+    data = client.get(KEYCLOAK_LOGIN_START_PATH, follow_redirects=False)
+
+    assert page.status_code == data.status_code == 503
+    assert "<h1>The service is temporarily unavailable</h1>" in page.text
+    assert _CONSOLE_LINK in page.text
+    assert data.json() == {"ok": False, "error": "unavailable"}
+
+
+@pytest.mark.parametrize("path", [KEYCLOAK_LOGIN_START_PATH, KEYCLOAK_LOGIN_CALLBACK_PATH])
+def test_rate_limited_navigation_is_a_page_that_keeps_the_retry_delay(path: str) -> None:
+    client = _client(_Identity())
+    for _ in range(40):
+        response = client.get(path, headers=_NAVIGATION, follow_redirects=False)
+        if response.status_code == 429:
+            break
+
+    assert response.status_code == 429
+    assert "<h1>Too many requests</h1>" in response.text
+    assert _CONSOLE_LINK in response.text
+    assert int(response.headers["retry-after"]) >= 1
+
+
+@pytest.mark.parametrize("path", ("/workbench", "/workbench/"))
+@pytest.mark.parametrize(
+    ("result", "status_code", "title", "link"),
+    [
+        (_PRINCIPAL, 200, None, None),
+        (IdentityRejected("unauthenticated"), 307, None, None),
+        (human_principal(roles=frozenset()), 403, "Access is not permitted", _SIGN_IN_LINK),
+        (
+            IdentityUnavailable("session_store_unavailable"),
+            503,
+            "The service is temporarily unavailable",
+            _CONSOLE_LINK,
+        ),
+    ],
+    ids=("admitted", "signed-out", "no-read-role", "session-store"),
+)
+def test_workbench_navigation_rejection_is_a_page_with_the_shell_headers(
+    browser_ui_bundle: Path,
+    path: str,
+    result: BrowserAuthenticationResult,
+    status_code: int,
+    title: str | None,
+    link: str | None,
+) -> None:
+    identity = _Identity()
+    client = _client(identity, ui_directory=browser_ui_bundle)
+    client.cookies.set(_SESSION_COOKIE, _PRINCIPAL.session_handle)
+    shell = client.get(path, headers=_NAVIGATION, follow_redirects=False)
+    identity.authentication_result = result
+
+    response = client.get(path, headers=_NAVIGATION, follow_redirects=False)
+
+    assert response.status_code == status_code
+    if title is None or link is None:
+        assert "<h1>" not in response.text
+        return
+    assert f"<h1>{title}</h1>" in response.text
+    assert link in response.text
+    assert "private workbench" not in response.text
+    own = {"content-length", "x-correlation-id"}
+    assert {k: v for k, v in response.headers.items() if k not in own} == {
+        k: v for k, v in shell.headers.items() if k not in own
+    }
+    assert int(response.headers["content-length"]) == len(response.content)

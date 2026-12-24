@@ -134,6 +134,7 @@ describe("control-plane identity, repository attestation, and activation clients
     [409, "operation_conflict", "operation_conflict"],
     [429, "rate_limited", "rate_limited"],
     [409, "replayed", "replayed"],
+    [400, "reviewer_forbidden", "reviewer_forbidden"],
     [401, "unauthenticated", "unauthenticated"],
     [403, "forbidden", "forbidden"],
     [409, "stale", "stale"],

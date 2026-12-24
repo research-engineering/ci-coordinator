@@ -431,6 +431,8 @@ function attestationFailureLabel(kind: RepositoryAttestationFailure): string {
       return "Administrator session expired";
     case "forbidden":
       return "Configure role and repository maintain permission are required";
+    case "reviewer_forbidden":
+      return "GitHub did not confirm maintain or admin permission";
     case "blocked":
       return "Proposal is no longer reviewable";
     case "stale":

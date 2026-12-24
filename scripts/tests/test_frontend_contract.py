@@ -399,6 +399,19 @@ def test_rendered_contract_has_exact_control_plane_workbench_surface() -> None:
         "type": "string",
     }
 
+    for path in (
+        "/api/v1/auth/keycloak/start",
+        "/api/v1/auth/keycloak/callback",
+        "/api/v1/repository-attestations/github/callback",
+    ):
+        failures = {
+            status: response["content"].keys()
+            for status, response in contract["paths"][path]["get"]["responses"].items()
+            if status >= "400"
+        }
+        assert {"400", "429", "500", "503"} <= failures.keys()
+        assert all(media == {"application/json", "text/html"} for media in failures.values())
+
     rate_limited_operations = {
         (method, path, response["content"]["application/json"]["schema"]["$ref"])
         for path, path_item in contract["paths"].items()

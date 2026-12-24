@@ -33,6 +33,7 @@ export const repositoryAttestationErrorSchema: z.ZodType<RepositoryAttestationEr
       "overloaded",
       "rate_limited",
       "replayed",
+      "reviewer_forbidden",
       "stale",
       "unauthenticated",
       "unavailable",
