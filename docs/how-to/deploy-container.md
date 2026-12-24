@@ -535,7 +535,17 @@ Finish the restore with the same image digest that served the source database:
 2. run `check` from Step 3;
 3. verify the retained ledger with a
    [complete audit replay](replay-audit-evidence.md);
-4. start the service and wait for readiness as in Step 5.
+4. start the service with `CI_COORDINATOR_RUNTIME_MODE=non_enforcing` and wait
+   for readiness as in Step 5;
+5. before you return to `enforcing`, send again every repository
+   `disable_omission` latch that must still hold, as in
+   [emergency controls](emergency-controls.md), and repeat a production cutover
+   that began after the backup.
+
+The last step is needed because a restore returns the database to the time of
+the backup. Everything committed later is lost, including latches, cutovers and
+configuration activations. Everything removed later is back: deleted history,
+and ended sessions until they expire.
 
 Do not serve a database after an interrupted `pg_restore --disable-triggers` or
 with `session_replication_role = replica` left on the database or a role:
@@ -549,7 +559,10 @@ time zone can hold observations whose retention end is one hour off; a logical
 restore in UTC rejects them. They expire within 90 days, so keep a physical
 backup until then.
 
-This procedure does not prove a recovery time, a backup schedule, or the
+This procedure restores availability. It does not reconcile the deletion fences
+of a [dataset erasure](../features/history-review-convergence.md#wp3-dataset-erasure-and-restart),
+so it qualifies neither a safe restore of erased history nor the erasure of all
+copies. It also does not prove a recovery time, a backup schedule, or the
 integrity of the storage that holds the backup.
 
 ## Evidence To Retain
