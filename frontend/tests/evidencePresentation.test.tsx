@@ -127,6 +127,56 @@ test("forced colors keep an edge only on the current page and tab", () => {
   );
 });
 
+test("the scrolling sidebar regions cannot clip a focus outline", () => {
+  applyStylesheets("base", "workbench");
+  render(
+    <aside className="sidebar">
+      <nav>
+        <a href="/workbench">Repositories</a>
+      </nav>
+      <section className="sidebar-account" aria-label="Administrator account">
+        <a href="/login" className="button">
+          Sign in
+        </a>
+      </section>
+    </aside>,
+  );
+  // An outline is three pixels wide and starts at its offset from the border.
+  const reach = (name: string) =>
+    3 + Number.parseFloat(getComputedStyle(screen.getByRole("link", { name })).outlineOffset);
+  expect(getComputedStyle(screen.getByRole("navigation")).overflowY).toBe("auto");
+  expect(reach("Repositories")).toBeLessThanOrEqual(0);
+  const account = getComputedStyle(screen.getByRole("region"));
+  expect(account.overflowY).toBe("auto");
+  for (const inset of [account.paddingLeft, account.paddingRight, account.paddingBottom])
+    expect(Number.parseFloat(inset)).toBeGreaterThanOrEqual(reach("Sign in"));
+});
+
+test("a disclosure without the native marker draws an arrow that follows its state", () => {
+  applyStylesheets("workbench", "governanceObservation", "workflowDiscovery");
+  const declared = new Map<string, string>();
+  for (const sheet of document.styleSheets)
+    for (const rule of sheet.cssRules)
+      if (rule instanceof CSSStyleRule)
+        for (const selector of rule.selectorText.split(/,\s*/))
+          declared.set(selector, (declared.get(selector) ?? "") + rule.style.cssText);
+  const unmarked = [...declared].flatMap(([selector, style]) =>
+    / > summary$/.test(selector) && /display: (?!list-item)|list-style: none/.test(style)
+      ? [selector]
+      : [],
+  );
+  expect(unmarked).toContain(".governance-rule > summary");
+  expect(unmarked).toContain(".policy-source > summary");
+  for (const selector of unmarked) {
+    expect(declared.get(`${selector}::before`), selector).toMatch(/transform: rotate\(-45deg\)/);
+    const open = selector.replace(" > summary", "[open] > summary::before");
+    expect(
+      declared.get(open) ?? declared.get(".workflow-discovery details[open] > summary::before"),
+      selector,
+    ).toMatch(/transform: rotate\(45deg\)/);
+  }
+});
+
 test("ledger revisions are identifiers, not grouped quantities", () => {
   render(<WorkbenchSummary snapshot={workbenchFixture({ ledgerRevision: 1284 })} />);
   expect(screen.getByText("1284")).toBeVisible();
