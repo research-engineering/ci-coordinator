@@ -217,7 +217,7 @@ The bounded rationale and alternatives are in
 | Required dependency unavailable      | Readiness false and dependency gauge zero.                                                                                        |
 | Required dependency unresolved       | Readiness false; remove only its named dependency sample.                                                                         |
 | Structured logging fails             | Preserve the product outcome; count the lost record; no raw fallback print.                                                       |
-| Secret-like field reaches logger     | Recursively replace the value with `[REDACTED]`.                                                                                  |
+| Secret-like field reaches logger     | Recursively replace the value with `[REDACTED]`; whole words, their plurals and common aliases match, substrings do not.          |
 | Final record exceeds its byte budget | Replace deterministic largest caller fields with `[RECORD_LIMIT]`, consider `event` last, and record `record_limit` sanitization. |
 | Unknown route or method              | Project to `unmatched` or `OTHER`; never use caller text as a label.                                                              |
 | Process restarts                     | Counters restart; deployment-owned Prometheus handles resets through `rate`/`increase`.                                           |

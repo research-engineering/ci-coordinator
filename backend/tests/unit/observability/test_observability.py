@@ -1080,7 +1080,70 @@ def test_structured_log_redaction_admits_closed_compound_credential_aliases(
     assert redacted_log_event({key: "raw-credential"}) == {key: "[REDACTED]"}
 
 
-@pytest.mark.parametrize("key", ["clientid", "hockey", "monkey", "publickey"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "authorizations",
+        "bearer",
+        "bearerToken",
+        "bearertoken",
+        "browserCookies",
+        "clientSecrets",
+        "clientsecrets",
+        "connectionString",
+        "cookies",
+        "credentials",
+        "database_url",
+        "DATABASE_URL",
+        "dsns",
+        "idToken",
+        "idtoken",
+        "jwt",
+        "JWTs",
+        "keys",
+        "oauthCodes",
+        "passphrases",
+        "passwd",
+        "passwords",
+        "pem",
+        "providerCredentials",
+        "pwd",
+        "secrets",
+        "sessionid",
+        "sessionids",
+        "sessions",
+        "signatures",
+        "tokens",
+        "verifiers",
+    ],
+)
+def test_structured_log_redaction_covers_plurals_and_common_aliases(key: str) -> None:
+    assert redacted_log_event({"provider": {key: ["raw-credential"]}}) == {
+        "provider": {key: "[REDACTED]"}
+    }
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "address",
+        "clientid",
+        "databaseName",
+        "exceptionType",
+        "hockey",
+        "hockeys",
+        "issuedPlanRecordId",
+        "monkey",
+        "monkeys",
+        "publickey",
+        "requestUrl",
+        "responseCompleted",
+        "s",
+        "status",
+        "statusCode",
+        "statusCodes",
+    ],
+)
 def test_structured_log_redaction_preserves_noncredential_compound_names(key: str) -> None:
     assert redacted_log_event({key: "benign"}) == {key: "benign"}
 

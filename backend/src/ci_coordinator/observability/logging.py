@@ -51,12 +51,17 @@ _RESERVED_FIELDS: Final = frozenset(
 _SECRET_TOKENS: Final = frozenset(
     {
         "authorization",
+        "bearer",
         "cookie",
         "credential",
         "dsn",
+        "jwt",
         "key",
         "passphrase",
+        "passwd",
         "password",
+        "pem",
+        "pwd",
         "secret",
         "session",
         "signature",
@@ -71,16 +76,22 @@ _SECRET_NAMES: Final = frozenset(
         "apikey",
         "authcode",
         "authorizationcode",
+        "authtoken",
+        "bearertoken",
         "clientsecret",
         "code",
         "codeverifier",
+        "connectionstring",
+        "databaseurl",
         "encryptionkey",
         "githubcode",
+        "idtoken",
         "oauthcode",
         "privatekey",
         "refreshtoken",
         "secretkey",
         "sessioncookie",
+        "sessionid",
         "sessiontoken",
         "signingkey",
         "webhooksecret",
@@ -361,8 +372,10 @@ def _bounded_text(value: str, state: _SanitizationState) -> str:
 
 
 def _is_secret_key(key: str) -> bool:
-    tokens = tuple(token.casefold() for token in _KEY_TOKEN.findall(key))
-    normalized = "".join(tokens)
+    words = tuple(token.casefold() for token in _KEY_TOKEN.findall(key))
+    # Whole names and words only: a plural carries the class of its singular.
+    normalized = "".join(words).removesuffix("s")
+    tokens = {word.removesuffix("s") for word in words}
     return (
         bool(_SECRET_TOKENS.intersection(tokens))
         or normalized in _SECRET_TOKENS
