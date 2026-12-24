@@ -125,6 +125,7 @@ export function RepositoryCatalog({ itemLimit, onSelect }: RepositoryCatalogProp
           type="button"
           className="button button--compact"
           disabled={!repository.workbenchAuthorized}
+          aria-label={`Open ${repository.fullName}`}
           title={
             repository.workbenchAuthorized
               ? `Open ${repository.fullName}`

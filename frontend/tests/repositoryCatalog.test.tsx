@@ -147,7 +147,7 @@ test("repository selection carries admitted creation metadata without changing s
     ),
   );
   render(<RepositoryCatalog itemLimit={10} onSelect={onSelect} />);
-  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
   expect(onSelect).toHaveBeenCalledWith(
     { installationId: 1, repositoryId: 1, limit: 10 },
     "example-org/ci-coordinator",
@@ -256,7 +256,7 @@ test.each([
     }
     expect(previous()).toBeEnabled();
     expect(next()).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "Open" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Open / })).not.toBeInTheDocument();
     if (kind === "organization" && emptyLast) {
       expect(screen.getByRole("combobox", { name: "Organization" })).toBeDisabled();
     } else if (kind === "repository") {
@@ -333,12 +333,36 @@ test("the repository name stays in view while its table scrolls to the action", 
         : repositoryPageFixture(),
     ),
   );
-  const cells = (await screen.findByRole("button", { name: "Open" })).closest("tr")?.cells ?? [];
+  const cells = (await screen.findByRole("button", { name: /^Open / })).closest("tr")?.cells ?? [];
   expect(cells[0]).toHaveTextContent("ci-coordinator");
   expect([...cells].map((cell) => getComputedStyle(cell).position)).toEqual([
     "sticky",
     ...Array(5).fill("static"),
   ]);
+});
+
+test("every catalog action names its repository, also where it is unavailable", async () => {
+  renderCatalog(async (request) =>
+    Response.json(
+      new URL(request.url).pathname.endsWith("/installations")
+        ? installationCatalogFixture()
+        : repositoryPageFixture({
+            totalCount: 2,
+            repositories: [{}, { workbenchAuthorized: false }].map((access, index) =>
+              repositoryFixture({
+                fullName: `example-org/service-${index + 1}`,
+                name: `service-${index + 1}`,
+                scope: { installationId: 1, repositoryId: index + 1 },
+                ...access,
+              }),
+            ),
+          }),
+    ),
+  );
+  expect(await screen.findByRole("button", { name: "Open example-org/service-1" })).toBeEnabled();
+  const restricted = screen.getByRole("button", { name: "Open example-org/service-2" });
+  expect(restricted).toBeDisabled();
+  expect(restricted).toHaveAccessibleDescription("Repository restricted by deployment policy");
 });
 
 test("the loaded count does not depend on the search", async () => {
@@ -472,7 +496,7 @@ test.each(["organization", "repository"] as const)(
       }),
     ).toBeVisible();
     expect(screen.queryByRole("navigation", { name })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Open" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Open / })).not.toBeInTheDocument();
     await act(async () =>
       pending.resolve(
         Response.json(
