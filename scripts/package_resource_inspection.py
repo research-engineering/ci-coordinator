@@ -245,7 +245,7 @@ def _admit_installed_semantics() -> None:
     from ci_coordinator.runtime_settings import load_bundled_caller_inventory
 
     if (
-        CAPACITY_QUALIFICATION_PROFILE.profile_id != "ci-coordinator-capacity-qualification/v1"
+        CAPACITY_QUALIFICATION_PROFILE.profile_id != "ci-coordinator-capacity-qualification/v2"
         or CAPACITY_QUALIFICATION_PROFILE.algorithm != "Ed25519"
     ):
         raise RuntimeError("installed capacity-qualification profile did not admit its contract")
