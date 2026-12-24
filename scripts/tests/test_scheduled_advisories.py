@@ -740,6 +740,14 @@ def _advisory_repository(root: Path) -> str:
             id="npm-package-shape",
         ),
         pytest.param("npm", "pnpm-workspace.yaml", "packages: [\n", id="npm-workspace-syntax"),
+        *(
+            pytest.param("npm", path, f"{key}: !!{value}\n", id=f"{name}-{value.split()[0]}-tag")
+            for name, path, key in (
+                ("npm-workspace", "pnpm-workspace.yaml", "packages"),
+                ("npm-lock", "pnpm-lock.yaml", "lockfileVersion"),
+            )
+            for value in ("bool x", "int ''")
+        ),
         pytest.param("npm", ".git/index", "not an index", id="git-inventory"),
     ],
 )
