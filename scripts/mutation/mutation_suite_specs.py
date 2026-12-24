@@ -346,7 +346,7 @@ def validate_inventory(policy: InventoryPolicy, value: JsonObject) -> InventoryE
         return _validate_numbered_inventory(
             value,
             prefix="CE",
-            count=27,
+            count=48,
             schema_version="ci-python-capacity-evidence-mutation-suite/v1",
             suite_id="ci-python-capacity-evidence/v1",
             error_message="capacity-evidence mutation inventory is not canonical and complete",
