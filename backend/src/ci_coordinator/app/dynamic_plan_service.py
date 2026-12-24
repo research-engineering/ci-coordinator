@@ -65,6 +65,8 @@ class ExecutionPlanProvider(Protocol):
         verified_plan: VerifiedPlan,
         request: PlanRequest,
         execution_authority_sha: str | None,
+        *,
+        execution_admitted: bool,
     ) -> ExecutionPlanningResult | None: ...
 
 
@@ -126,6 +128,7 @@ class DynamicPlanService:
             verified_plan,
             request,
             execution_authority_sha=command.identity.workflow_sha,
+            execution_admitted=candidate_admitted,
         )
         if (
             execution_planning is not None
@@ -265,20 +268,26 @@ class DynamicPlanService:
         request: PlanRequest,
         *,
         execution_authority_sha: str | None,
+        execution_admitted: bool,
     ) -> ExecutionPlanningResult | None:
         if (
             verified_plan is None
             or verified_plan.fallback.triggered
             or not verified_plan.selected_witnesses
             or self._capacity is None
-            or (self._enforcement_authority is None and self._reconciliation is None)
         ):
+            return None
+        observes_omissions = self._reconciliation is not None and bool(
+            verified_plan.omitted_obligations
+        )
+        if not execution_admitted and not observes_omissions:
             return None
         try:
             projected = await self._capacity.project(
                 verified_plan,
                 request,
                 execution_authority_sha,
+                execution_admitted=execution_admitted,
             )
         except asyncio.CancelledError:
             raise
@@ -297,7 +306,11 @@ class DynamicPlanService:
         verified_plan: VerifiedPlan | None,
         identity: TrustedActionsRun,
     ) -> PreparedProductionAuthority | None:
-        if self._enforcement_authority is None or verified_plan is None:
+        if (
+            self._enforcement_authority is None
+            or verified_plan is None
+            or verified_plan.fallback.triggered
+        ):
             return None
         candidate = project_candidate_subject(scope, verified_plan, identity)
         try:

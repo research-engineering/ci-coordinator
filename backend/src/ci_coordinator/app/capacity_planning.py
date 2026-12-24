@@ -96,7 +96,10 @@ class CapacityPlanningService:
         verified_plan: VerifiedPlan,
         request: PlanRequest,
         execution_authority_sha: str | None,
+        *,
+        execution_admitted: bool = True,
     ) -> ExecutionPlanningResult | None:
+        """Prove the target; shape its shards only when selected execution is still admitted."""
         if type(verified_plan) is not VerifiedPlan or type(request) is not PlanRequest:
             raise TypeError("capacity planning requires exact verified plan and request values")
         if (
@@ -155,6 +158,8 @@ class CapacityPlanningService:
                 target=target,
                 execution=execution,
             )
+        if not execution_admitted:
+            return ExecutionPlanningResult(target=target, execution=None)
         capacity_manifest = inputs.capacity_manifest
         if capacity_manifest is None:
             self._observe_unavailable("capacity_manifest_unavailable")

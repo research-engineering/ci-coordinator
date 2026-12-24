@@ -140,7 +140,8 @@ models.
 - invalid OIDC by bounded reason;
 - configuration activation and compare-and-set conflict outcomes;
 - unsafe omission and replay mismatch counters;
-- runner-snapshot freshness and capacity decision mode;
+- runner-snapshot freshness and capacity decision mode, only for plans whose
+  production authority was prepared;
 - planning unavailability by a closed stage and reason algebra;
 - GitHub API unavailability by bounded surface;
 - HTTP count and duration by method, route template, and status class;
