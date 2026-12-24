@@ -68,7 +68,10 @@ A successful transition writes the immutable override and its pair-owned audit
 event in one PostgreSQL transaction. The generic audit repository cannot append
 `operator_override_applied` independently. An unauthorized or expired command
 is reported only after its rejection event is durably recorded; unavailable
-audit persistence yields `unavailable`, not an unaudited decision.
+audit persistence yields `unavailable`, not an unaudited decision. A rejection
+does not reserve the operation identity: the audit key covers the outcome and the
+exact command, so a corrected command that is rejected again gets its own event
+and reason, while a repeated identical rejection adds no event.
 
 ```text
 ExactOperationReplay => duplicate with original override and applied_at

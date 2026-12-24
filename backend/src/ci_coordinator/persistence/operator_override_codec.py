@@ -16,6 +16,7 @@ from ci_coordinator.audit_replay import (
 )
 from ci_coordinator.audit_replay.event import JsonValue
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.kernel import hash_object
 from ci_coordinator.kernel.canonical_json import MAX_SAFE_JSON_INTEGER
 from ci_coordinator.operator_controls.override import (
     OPERATOR_OVERRIDE_APPLIED_AUDIT_EVENT_TYPE,
@@ -89,9 +90,18 @@ def _prepare_rejection_event(event: OverrideAuditEvent) -> PreparedAuditEvent:
     if event != expected:
         raise ValueError("operator override rejection audit identity is invalid")
     command = event.command
+    decision: dict[str, JsonValue] = {
+        "outcome": event.outcome,
+        "command": _audit_command_projection(command),
+    }
     return prepare_audit_event(
         AuditEventInput(
-            idempotency_key=_scope_operation_key("operator-override-rejection", command),
+            # A rejection reserves no operation, so each distinct decision has its own key.
+            idempotency_key=(
+                _scope_operation_key("operator-override-rejection", command)
+                + ":"
+                + hash_object(decision)
+            ),
             installation_id=command.scope.installation_id,
             repository_id=command.scope.repository_id,
             subject_type="policy-decision",
@@ -99,11 +109,7 @@ def _prepare_rejection_event(event: OverrideAuditEvent) -> PreparedAuditEvent:
             event_type="operator_override_rejected",
             created_at=_audit_timestamp(event.occurred_at),
             actor=command.actor,
-            payload={
-                "schemaVersion": "operator-override-audit/v1",
-                "outcome": event.outcome,
-                "command": _audit_command_projection(command),
-            },
+            payload={"schemaVersion": "operator-override-audit/v1", **decision},
         )
     )
 

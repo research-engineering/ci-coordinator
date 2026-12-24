@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
+from typing import Any, Literal, cast
 
 import pytest
 from sqlalchemy import event, select, text, update
@@ -27,6 +30,7 @@ from ci_coordinator.operator_controls.use_cases import (
     OverrideApplied,
     OverrideConflict,
     OverrideDuplicate,
+    OverrideRejected,
     OverrideUnavailable,
     apply_override,
 )
@@ -70,6 +74,12 @@ class _AllowOperator:
     async def allows(self, *, actor: str, action: object, scope: RepositoryScope) -> bool:
         del actor, action, scope
         return True
+
+
+class _DenyOperator:
+    async def allows(self, *, actor: str, action: object, scope: RepositoryScope) -> bool:
+        del actor, action, scope
+        return False
 
 
 def test_state_and_audit_share_one_idempotent_operation_boundary(
@@ -800,8 +810,9 @@ def test_rejection_audit_retains_the_complete_immutable_command_projection(
                 records = await load_test_audit_records(transaction.audit_events)
             assert len(records) == 1
             record = records[0]
-            assert (
-                record.idempotency_key == "operator-override-rejection:101:202:rejected-operation"
+            assert re.fullmatch(
+                "operator-override-rejection:101:202:rejected-operation:[0-9a-f]{64}",
+                record.idempotency_key,
             )
             assert record.subject_id == "operator-override:101:202"
             assert (record.installation_id, record.repository_id) == (101, 202)
@@ -819,6 +830,62 @@ def test_rejection_audit_retains_the_complete_immutable_command_projection(
                     "expiresAt": None,
                 },
             }
+        finally:
+            await engine.dispose()
+            await _clear_override_state(postgres_database_url)
+
+    asyncio.run(scenario())
+
+
+def test_each_distinct_rejection_of_one_operation_is_recorded_with_its_reason(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        await _grant_runtime_columns(postgres_database_url, runtime_postgres_database_url)
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        store = DurableOperatorOverrideStore(lambda: PostgresOperatorOverrideUnitOfWork(engine))
+        first = OverrideCommand(
+            kind="force_full_ci",
+            scope=_SCOPE,
+            subject_id="run-7",
+            operation_id="corrected-operation",
+            actor="operator",
+            reason="first attempt",
+            expires_at=_NOW - timedelta(hours=1),
+        )
+        corrected = replace(first, reason="corrected attempt")
+        requests: tuple[tuple[OverrideCommand, Literal["expired", "unauthorized"]], ...] = (
+            (first, "expired"),
+            (corrected, "expired"),
+            (corrected, "unauthorized"),
+            (corrected, "expired"),
+        )
+        try:
+            for minute, (command, code) in enumerate(requests):
+                result = await apply_override(
+                    command,
+                    authorizer=_AllowOperator() if code == "expired" else _DenyOperator(),
+                    store=store,
+                    now=_NOW + timedelta(minutes=minute),
+                )
+                assert result == OverrideRejected(code)
+            async with PostgresUnitOfWork(engine) as transaction:
+                records = await load_test_audit_records(transaction.audit_events)
+            assert [
+                (payload["command"]["reason"], payload["outcome"])
+                for payload in (cast(dict[str, Any], record.payload) for record in records)
+            ] == [
+                ("first attempt", "expired"),
+                ("corrected attempt", "expired"),
+                ("corrected attempt", "unauthorized"),
+            ]
+
+            valid = replace(corrected, expires_at=_NOW + timedelta(hours=1))
+            applied = await apply_override(
+                valid, authorizer=_AllowOperator(), store=store, now=_NOW + timedelta(minutes=9)
+            )
+            assert isinstance(applied, OverrideApplied)
         finally:
             await engine.dispose()
             await _clear_override_state(postgres_database_url)
