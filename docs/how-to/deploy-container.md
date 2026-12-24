@@ -72,7 +72,9 @@ prove declarative synchronization.
 
 Supply the migration DSN through the deployment secret provider. It must use
 the `postgresql+psycopg` driver and a principal authorized for the migration
-protocol.
+protocol. Percent-encode reserved characters in the password, for example `%40`
+for `@`: a DSN with an unescaped `@` after the credentials is rejected, because
+the rest of the password would be read as a host name and printed in errors.
 
 ```sh
 export CI_COORDINATOR_MIGRATION_DATABASE_DSN='postgresql+psycopg://...'
