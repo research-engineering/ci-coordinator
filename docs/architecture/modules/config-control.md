@@ -134,7 +134,7 @@ check order.
 | semantic predicates, pointer classes, path grammar, compatibility classifications  | `repository-policy-semantics.v1.json`              |
 | compiled policy structure                                                           | `compiled-repository-policy.schema.v1.json`        |
 | public result algebra, exact fields, identities, immutability, Python projection    | `policy-admission-result-profile.v1.json`          |
-| finite producer variants, sentinels, measurement, and feasibility failure           | `config-producer-feasibility-profile.v1.json`      |
+| configured catalog size limit, measurement, and feasibility failure                 | `config-producer-feasibility-profile.v1.json`      |
 | canonical JSON and SHA-256 bytes                                                    | `modules/kernel.md` and `kernel.canonical-json/v1` |
 
 The profile-owned `recursive-default-projection/v1` algorithm applies JSON
@@ -393,28 +393,32 @@ back to FullCI.
 
 ## 9. Producer Feasibility
 
-For the current dynamic-CI producer:
+`config-producer-feasibility-profile.v1.json` owns one product limit on the size
+of the configured catalog:
 
 ```text
-P = audit-json-resource-profile.v1.json
-Bp = audit-persistence-byte-profile.v1.json
-ConfigVariants(c) = every reachable selected, omitted, mixed, fallback,
-  advice, fixture-union, and context-present branch shape
-MinExternalEnvelope(v) = v with fixed-width identities preserved and every
-  externally owned variable string replaced by its valid minimum sentinel
-MaxConfigFloorBytes(c) =
-  max(length(canonical_json_utf8(MinExternalEnvelope(v)))
-      for v in ConfigVariants(c))
+CatalogBytes(c) = length(canonical_json_utf8(
+  {obligations, witnesses, executionProfiles} of compiled dynamicCi(c)))
 
-NecessaryAdmission(c) requires:
-  MaxProducerNodes(c) <= P.maxNodes
-  and MaxConfigFloorBytes(c) <= Bp.maxPayloadCanonicalBytes
+Feasible(c) iff dynamicCi(c) = null
+  or not planningEnabled(c)
+  or CatalogBytes(c) <= byteAdmission.limit
 ```
 
-The profile owners supply constants; executable projection witnesses own the
-source-to-runtime relation. Exceeding the floor proves rejection is necessary.
-Passing it is not sufficient because external runtime strings remain unbounded
-by repository policy. Runtime audit admission remains mandatory.
+The limit bounds the catalog that every plan request loads, plans and verifies.
+It is not a consequence of audit storage. A planning-evidence audit payload
+retains `validationCatalogHash` and other identities, never the catalog, so its
+size does not grow with the catalog. The catalog itself stays recoverable from
+the immutable epoch that `configEpochId` names. Runtime audit admission is
+separate and remains mandatory.
+
+The `audit` words in the diagnostic code, rule, profile and projection
+identifiers, and the `proof` text of the published v1 profile, come from an
+earlier premise that the payload embeds the catalog. This section supersedes that
+premise. The identifiers and the profile bytes stay unchanged, because every
+retained epoch records the profile identity: a new version would make every
+active epoch [inadmissible](config-epoch-lifecycle.md#41-inadmissible-active-epoch).
+A later profile version must correct them together with a versioned reader.
 
 ## 10. Proof Obligations
 
@@ -464,7 +468,7 @@ ordering law.
 `_rules.py` owns input structural admission, recursive default projection,
 normalized validation, and required normalized pointers. `_semantics.py` owns
 only predicates and diagnostics from the semantics profile. `_feasibility.py`
-owns only the finite producer-recipe projection, resource measurement, and
+owns only the configured catalog projection, its size measurement, and the
 feasibility diagnostic from the producer-feasibility profile. Parser support
 contains no normalized-policy DTO. `planning_projection.py` owns only the
 verified compiled-epoch to typed-planning projection; it neither parses source

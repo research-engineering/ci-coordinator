@@ -157,7 +157,7 @@ References may project an owned fact but may not redefine it.
 | Repository policy semantics             | [repository-policy-semantics.v1.json](../specs/ci-coordinator-core/repository-policy-semantics.v1.json)                         |
 | Compiled policy shape                   | [compiled-repository-policy.schema.v1.json](../specs/ci-coordinator-core/compiled-repository-policy.schema.v1.json)             |
 | Policy admission result                 | [policy-admission-result-profile.v1.json](../specs/ci-coordinator-core/policy-admission-result-profile.v1.json)                 |
-| Producer feasibility floor              | [config-producer-feasibility-profile.v1.json](../specs/ci-coordinator-core/config-producer-feasibility-profile.v1.json)         |
+| Configured catalog size limit           | [config-producer-feasibility-profile.v1.json](../specs/ci-coordinator-core/config-producer-feasibility-profile.v1.json)         |
 | Database compatibility protocol         | [database-compatibility-profile.v1.json](../specs/ci-coordinator-core/database-compatibility-profile.v1.json)                   |
 | GitHub Actions JWKS transport           | [jwks-provider-profile.v1.json](../specs/ci-coordinator-core/jwks-provider-profile.v1.json)                                     |
 | Module ownership review policy          | [module-ownership-profile.v1.json](../specs/ci-coordinator-core/module-ownership-profile.v1.json)                               |
