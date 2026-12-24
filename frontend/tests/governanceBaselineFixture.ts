@@ -3,7 +3,17 @@ import type {
   GovernanceBaselineRead,
   GovernanceBaselineRecord,
 } from "../src/api/governanceBaseline/schema";
+import {
+  type GovernanceStateIdentity,
+  governanceStateCanonicalText,
+} from "../src/api/governanceObservation/identity";
 import { governanceObservationFixture } from "./fixture";
+
+export async function governanceStateDigest(state: GovernanceStateIdentity): Promise<string> {
+  const bytes = new TextEncoder().encode(governanceStateCanonicalText(state));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export function governanceBaselineRecordFixture(
   overrides: Partial<GovernanceBaselineRecord> = {},

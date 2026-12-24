@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fetchGovernanceComparison } from "../src/api/governanceComparison/client";
 import { deriveGovernanceComparison } from "../src/api/governanceComparison/identity";
+import {
+  type GovernanceComparison,
+  governanceComparisonSchema,
+} from "../src/api/governanceComparison/schema";
 import { canonicalJsonText } from "../src/api/governanceObservation/canonicalJson";
-import { governanceStateCanonicalText } from "../src/api/governanceObservation/identity";
 import { governanceObservationFixture } from "./fixture";
+import { governanceStateDigest } from "./governanceBaselineFixture";
 import {
   governanceComparisonFixture,
   unbaselinedGovernanceComparisonFixture,
@@ -35,7 +39,7 @@ describe("governance comparison client", () => {
       ...original,
       repository: { ...original.repository, defaultBranch: "main" },
     };
-    const currentStateDigest = await digestState(changed);
+    const currentStateDigest = await governanceStateDigest(changed);
     const observation = { ...changed, stateDigest: currentStateDigest };
     const body = governanceComparisonFixture({
       comparison: {
@@ -80,15 +84,6 @@ describe("governance comparison client", () => {
 
   test("derives exact set deltas without semantic rule pairing", () => {
     const baseline = governanceObservationFixture();
-    const replacementRule = {
-      canonicalJson:
-        '{"ruleset_id":42,"ruleset_source":"example-org/ci-coordinator",' +
-        '"ruleset_source_type":"Repository","type":"pull_request"}',
-      ruleType: "pull_request",
-      rulesetId: 42,
-      rulesetSource: "example-org/ci-coordinator",
-      rulesetSourceType: "Repository",
-    };
     const current = {
       ...baseline,
       rules: [replacementRule],
@@ -191,7 +186,7 @@ describe("governance comparison client", () => {
     }
     const rules = [41, 42].map(largeEscapingRule);
     const observationWithoutDigest = { ...original.observation, rules };
-    const stateDigest = await digestState(observationWithoutDigest);
+    const stateDigest = await governanceStateDigest(observationWithoutDigest);
     const observation = { ...observationWithoutDigest, stateDigest };
     const baseline = {
       ...original.baseline,
@@ -229,6 +224,79 @@ describe("governance comparison client", () => {
   }, 20_000);
 });
 
+describe("governance comparison binding", () => {
+  async function replacedRuleComparison() {
+    const { baseline, ...base } = governanceComparisonFixture();
+    if (baseline === null) throw new TypeError("comparison fixture must contain a baseline");
+    const changed = { ...governanceObservationFixture(), rules: [replacementRule] };
+    const observation = { ...changed, stateDigest: await governanceStateDigest(changed) };
+    const comparison = deriveGovernanceComparison(baseline.state, observation);
+    return { ...base, baseline, comparison, observation };
+  }
+  type ReplacedRuleComparison = Awaited<ReturnType<typeof replacedRuleComparison>>;
+
+  async function receive(body: GovernanceComparison) {
+    expect(governanceComparisonSchema.safeParse(body).success).toBe(true);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(body)),
+    );
+    return fetchGovernanceComparison(scope);
+  }
+
+  test("admits a digest-bound rule replacement", async () => {
+    const body = await replacedRuleComparison();
+    expect(body.comparison).toMatchObject({ addedRuleCount: 1, removedRuleCount: 1 });
+    await expect(receive(body)).resolves.toEqual({ evidence: body, kind: "ready" });
+  });
+
+  const unbound = "e".repeat(64);
+  test.each<[string, (body: ReplacedRuleComparison) => GovernanceComparison]>([
+    [
+      "an observation that is not the preimage of its digest",
+      (body) => ({
+        ...body,
+        comparison: { ...body.comparison, currentStateDigest: unbound },
+        observation: { ...body.observation, stateDigest: unbound },
+      }),
+    ],
+    [
+      "a baseline state that is not the preimage of its digest",
+      (body) => ({
+        ...body,
+        baseline: {
+          ...body.baseline,
+          pointer: { ...body.baseline.pointer, stateDigest: unbound },
+          state: { ...body.baseline.state, stateDigest: unbound },
+        },
+        comparison: { ...body.comparison, baselineStateDigest: unbound },
+      }),
+    ],
+    [
+      "a false added-rule count",
+      (body) => ({ ...body, comparison: { ...body.comparison, addedRuleCount: 2 } }),
+    ],
+    [
+      "a false removed-rule count",
+      (body) => ({ ...body, comparison: { ...body.comparison, removedRuleCount: 2 } }),
+    ],
+  ])("rejects %s", async (_name, change) => {
+    await expect(receive(change(await replacedRuleComparison()))).resolves.toEqual({
+      kind: "invalid-response",
+    });
+  });
+});
+
+const replacementRule = {
+  canonicalJson:
+    '{"ruleset_id":42,"ruleset_source":"example-org/ci-coordinator",' +
+    '"ruleset_source_type":"Repository","type":"pull_request"}',
+  ruleType: "pull_request",
+  rulesetId: 42,
+  rulesetSource: "example-org/ci-coordinator",
+  rulesetSourceType: "Repository",
+};
+
 function largeEscapingRule(rulesetId: number) {
   const metadata = {
     ruleset_id: rulesetId,
@@ -245,12 +313,4 @@ function largeEscapingRule(rulesetId: number) {
     rulesetSource: metadata.ruleset_source,
     rulesetSourceType: metadata.ruleset_source_type,
   };
-}
-
-async function digestState(
-  state: ReturnType<typeof governanceObservationFixture>,
-): Promise<string> {
-  const bytes = new TextEncoder().encode(governanceStateCanonicalText(state));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
