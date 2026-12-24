@@ -369,6 +369,13 @@ function ArchiveSelection({
   );
 }
 
+const PAGE_LABELS = {
+  records: "Retained runs",
+  jobs: "Retained jobs",
+  gaps: "Collection gaps",
+  detail: "Retained details",
+} satisfies Record<ArchiveQuery["kind"], string>;
+
 function ArchivePage({
   query,
   children,
@@ -424,7 +431,7 @@ function ArchivePage({
     else refresh();
   }
   return (
-    <>
+    <section aria-label={PAGE_LABELS[query.kind]} tabIndex={-1}>
       <div className="economics-subheading">
         <p>Retained local records. Completeness of GitHub history is not established.</p>
         <EconomicsRefresh onClick={restart} />
@@ -444,7 +451,7 @@ function ArchivePage({
           </>
         )}
       </EconomicsRead>
-    </>
+    </section>
   );
 }
 

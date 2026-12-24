@@ -91,39 +91,43 @@ export function SourceEvidence({
           </>
         )}
       </EconomicsRead>
-      <h3>Measurement reports</h3>
-      <EconomicsRead state={reports.state} onRetry={reports.refresh}>
-        {(value) => (
-          <>
-            <ul className="economics-source-list">
-              {value.items.map((pointer) => (
-                <li key={pointer.reportId}>
-                  <div>
-                    <strong>Report {pointer.reportId.slice(0, 10)}</strong>
-                    <time dateTime={pointer.receivedAt}>{formatDateTime(pointer.receivedAt)}</time>
-                  </div>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label={`Inspect report ${pointer.reportId.slice(0, 10)}`}
-                    title="Inspect report"
-                    onClick={() => setSelected(pointer)}
-                  >
-                    <ArrowRight aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {value.items.length === 0 ? <p>No retained reports for this run.</p> : null}
-            <EconomicsPagination
-              page={page.number}
-              next={value.nextCursor}
-              onFirst={() => setPage({ number: 1, cursor: null })}
-              onNext={(cursor) => setPage((old) => ({ number: old.number + 1, cursor }))}
-            />
-          </>
-        )}
-      </EconomicsRead>
+      <section className="economics-subsection" aria-label="Measurement reports">
+        <h3>Measurement reports</h3>
+        <EconomicsRead state={reports.state} onRetry={reports.refresh}>
+          {(value) => (
+            <>
+              <ul className="economics-source-list">
+                {value.items.map((pointer) => (
+                  <li key={pointer.reportId}>
+                    <div>
+                      <strong>Report {pointer.reportId.slice(0, 10)}</strong>
+                      <time dateTime={pointer.receivedAt}>
+                        {formatDateTime(pointer.receivedAt)}
+                      </time>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={`Inspect report ${pointer.reportId.slice(0, 10)}`}
+                      title="Inspect report"
+                      onClick={() => setSelected(pointer)}
+                    >
+                      <ArrowRight aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {value.items.length === 0 ? <p>No retained reports for this run.</p> : null}
+              <EconomicsPagination
+                page={page.number}
+                next={value.nextCursor}
+                onFirst={() => setPage({ number: 1, cursor: null })}
+                onNext={(cursor) => setPage((old) => ({ number: old.number + 1, cursor }))}
+              />
+            </>
+          )}
+        </EconomicsRead>
+      </section>
     </div>
   );
 }

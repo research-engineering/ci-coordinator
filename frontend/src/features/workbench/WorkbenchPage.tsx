@@ -16,6 +16,7 @@ import { lazy, type MouseEvent, Suspense, useEffect, useRef, useState } from "re
 import type { WorkbenchScope } from "../../api/workbench/client";
 import { ApplicationErrorBoundary } from "../../components/ApplicationErrorBoundary";
 import { LoadingState } from "../../components/LoadingState";
+import { useFocusContinuity } from "../../components/useFocusContinuity";
 import { ControlPlaneIdentityControl } from "../auth/ControlPlaneIdentityControl";
 import { beginSessionLogin, consumeSessionReturn } from "../auth/sessionNavigation";
 import { useControlPlaneSession } from "../auth/useControlPlaneSession";
@@ -59,6 +60,8 @@ export function WorkbenchPage() {
   const sidebarAction = compact ? "Expand sidebar" : "Collapse sidebar";
   const heading = useRef<HTMLHeadingElement>(null);
   const menu = useRef<HTMLButtonElement>(null);
+  const content = useRef<HTMLElement>(null);
+  useFocusContinuity(content);
   const previousView = useRef(view);
   const selected = VIEWS.find((candidate) => candidate.id === view);
   const title = view === "activity" ? "Activity" : (selected?.label ?? "Repositories");
@@ -212,7 +215,7 @@ export function WorkbenchPage() {
           <ControlPlaneIdentityControl identity={identity} returnTo={returnTo} />
         </section>
       </aside>
-      <main>
+      <main ref={content}>
         <header className="page-header">
           <div>
             <p className="eyebrow">

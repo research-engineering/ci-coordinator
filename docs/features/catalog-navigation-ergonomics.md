@@ -54,7 +54,9 @@ response/request lifetime. Empty rows, local search, total count, incomplete
 status and the other catalog's continuation are not operands. A last or empty
 page above page one therefore retains Previous. Single-page catalogs have no
 pagination landmark or disabled-only bar. Loading and failed reads retain the
-existing labelled states and explicit retry, not stale page controls.
+existing labelled states and explicit retry, not stale page controls. Paging
+moves focus to the repository results section, which stays mounted while the next
+page loads.
 
 ## Choice And Revision Conditions
 

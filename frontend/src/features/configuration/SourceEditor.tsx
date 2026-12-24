@@ -101,7 +101,7 @@ export function SourceEditor({
     }
   }
   return (
-    <section aria-label="Configuration source" className="configuration-source">
+    <section aria-label="Configuration source" className="configuration-source" tabIndex={-1}>
       <div className="configuration-toolbar">
         <label>
           Source format

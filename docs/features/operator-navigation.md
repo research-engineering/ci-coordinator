@@ -79,9 +79,24 @@ that label; labels never enter API authority or a trusted URL parameter.
 Primary task navigation uses links with current-page semantics. Overview tabs
 use the complete tab keyboard model, one selected panel and visible focus.
 Mobile navigation retains readable labels, adequate touch targets and narrow
-reflow. Update the page heading and focus after task navigation. Raw hashes,
-policy source and diagnostics remain deliberate disclosures, not primary
-navigation content. The selected evidence table is directly visible instead
+reflow. Update the page heading and focus after task navigation.
+
+Any other action that removes or disables its own focused control keeps a
+keyboard position in the content it changed:
+
+- a removed control hands focus to the closest surviving section declared with
+  `tabindex="-1"`, or to the first rendered heading or field set legend there;
+- a control disabled during its request gets focus back when it is enabled and
+  no key is held, or yields to that content after one second;
+- focus never moves to another control, where a held Enter would activate it,
+  and never returns after the operator focused or pressed something else.
+
+One observer on the main content applies this rule, so a new view needs only a
+heading or a declared section. Task navigation, epoch selection, a retention
+panel and a review step still choose their own target.
+
+Raw hashes, policy source and diagnostics remain deliberate disclosures, not
+primary navigation content. The selected evidence table is directly visible instead
 of adding another collapsed section behind the tab. Do not invent unavailable
 product capabilities.
 
