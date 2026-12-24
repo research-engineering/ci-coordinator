@@ -434,6 +434,8 @@ deadline. Caller cancellation is retained while the finalizer is shielded, but
 cannot extend that deadline. On expiry the finalizer is cancelled, its eventual
 outcome is consumed, the UnitOfWork becomes failed, and the primary exception or
 commit classification remains authoritative with a redacted cleanup failure.
+A caller cancellation observed during finalization still ends the task as
+cancelled; an ordinary body or admission failure is retained as its cause.
 This bounds caller progress without claiming that a cancellation-suppressing
 driver has already released every external resource at the exact deadline.
 

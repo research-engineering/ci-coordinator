@@ -291,20 +291,21 @@ def test_statement_cancellation_requires_rollback() -> None:
     asyncio.run(scenario())
 
 
+class _BlockingRollbackTransaction(_FakeTransaction):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def rollback(self) -> None:
+        self.started.set()
+        await self.release.wait()
+        await super().rollback()
+
+
 def test_repeated_cancellation_preserves_first_reason_and_finishes_cleanup() -> None:
-    class BlockingRollbackTransaction(_FakeTransaction):
-        def __init__(self) -> None:
-            super().__init__()
-            self.started = asyncio.Event()
-            self.release = asyncio.Event()
-
-        async def rollback(self) -> None:
-            self.started.set()
-            await self.release.wait()
-            await super().rollback()
-
     async def scenario() -> None:
-        transaction = BlockingRollbackTransaction()
+        transaction = _BlockingRollbackTransaction()
         connection = _FakeConnection(transaction)
         unit_of_work = PostgresUnitOfWork(cast(AsyncEngine, _FakeEngine(connection)))
 
@@ -321,6 +322,93 @@ def test_repeated_cancellation_preserves_first_reason_and_finishes_cleanup() -> 
         with pytest.raises(asyncio.CancelledError) as caught:
             await task
         assert caught.value.args == ("first-cancel",)
+        assert transaction.rolled_back
+        assert connection.closed
+
+    asyncio.run(scenario())
+
+
+def test_cancellation_during_body_failure_cleanup_ends_the_task_as_cancelled() -> None:
+    async def scenario() -> None:
+        transaction = _BlockingRollbackTransaction()
+        connection = _FakeConnection(transaction)
+        unit_of_work = PostgresUnitOfWork(cast(AsyncEngine, _FakeEngine(connection)))
+        body_error = ValueError("body failed")
+
+        async def worker() -> None:
+            async with unit_of_work:
+                raise body_error
+
+        task = asyncio.create_task(worker())
+        await transaction.started.wait()
+        task.cancel("shutdown")
+        await asyncio.sleep(0)
+        transaction.release.set()
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await task
+        assert task.cancelled()
+        assert caught.value.args == ("shutdown",)
+        assert caught.value.__cause__ is body_error
+        assert transaction.rolled_back
+        assert connection.closed
+
+    asyncio.run(scenario())
+
+
+def test_cancellation_during_failed_enter_cleanup_ends_the_task_as_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    admission_error = OSError("database went away")
+
+    async def admit(_connection: _FakeConnection, _profile: object, _required: object) -> None:
+        raise admission_error
+
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(unit_of_work_module, "admit_schema_dependent_operation", admit)
+
+    async def scenario() -> None:
+        transaction = _BlockingRollbackTransaction()
+        connection = _FakeConnection(transaction)
+        unit_of_work = PostgresUnitOfWork(cast(AsyncEngine, _FakeEngine(connection)))
+
+        async def worker() -> None:
+            async with unit_of_work:
+                raise AssertionError("a failed admission must not run the body")
+
+        task = asyncio.create_task(worker())
+        await transaction.started.wait()
+        task.cancel("shutdown")
+        await asyncio.sleep(0)
+        transaction.release.set()
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await task
+        assert task.cancelled()
+        assert caught.value.__cause__ is admission_error
+        assert connection.closed
+
+    asyncio.run(scenario())
+
+
+def test_enclosing_deadline_during_body_failure_cleanup_remains_a_timeout() -> None:
+    class DeadlineExpiringRollback(_FakeTransaction):
+        deadline: asyncio.Timeout | None = None
+
+        async def rollback(self) -> None:
+            assert self.deadline is not None
+            self.deadline.reschedule(asyncio.get_running_loop().time())
+            await asyncio.sleep(0.01)
+            await super().rollback()
+
+    async def scenario() -> None:
+        transaction = DeadlineExpiringRollback()
+        connection = _FakeConnection(transaction)
+        unit_of_work = PostgresUnitOfWork(cast(AsyncEngine, _FakeEngine(connection)))
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(None) as transaction.deadline, unit_of_work:
+                raise ValueError("body failed")
+        task = asyncio.current_task()
+        assert task is not None
+        assert task.cancelling() == 0
         assert transaction.rolled_back
         assert connection.closed
 
