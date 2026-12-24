@@ -3,7 +3,9 @@ from __future__ import annotations
 import ast
 import json
 import re
+import sys
 from pathlib import Path
+from typing import TypeAliasType, cast
 
 import pytest
 from scripts.frontend_contract import (
@@ -625,6 +627,25 @@ def test_openapi_provenance_closes_every_imported_route_owner() -> None:
         "backend/src/ci_coordinator/ci_economics/observation_payload.py",
         "backend/src/ci_coordinator/ci_economics/payload_model.py",
     } <= source_paths
+
+
+def test_openapi_provenance_declares_an_owner_of_every_schema() -> None:
+    schemas = set(json.loads(rendered_contract())["components"]["schemas"])
+    owners: dict[str, set[str]] = {}
+    for module_name, module in tuple(sys.modules.items()):
+        if not module_name.startswith("ci_coordinator."):
+            continue
+        for value in tuple(vars(module).values()):
+            if isinstance(value, type | TypeAliasType) and value.__module__ == module_name:
+                path = f"backend/src/{module_name.replace('.', '/')}.py"
+                owners.setdefault(value.__name__, set()).add(path)
+
+    # FastAPI owns its validation errors; a specialized tuple has a derived schema name.
+    schemas -= {"HTTPValidationError", "ValidationError"}
+    names = {"JsonTuple" if name.startswith("JsonTuple_") else name for name in schemas}
+    assert names <= owners.keys()
+    declared = set(cast(list[str], GENERATED_ARTIFACTS[0]["sourceOfTruth"]))
+    assert {name: owners[name] for name in names if not owners[name] & declared} == {}
 
 
 def test_repository_contract_is_current() -> None:
