@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from jwt.algorithms import RSAAlgorithm
 from production_admission_support import make_production_admission_fixture
+from prometheus_support import prometheus_samples
 
 from ci_coordinator.api.http.app import create_app
 from ci_coordinator.api.http.dependencies import ForbiddenIdentity, HttpRouteDependencies
@@ -958,6 +959,33 @@ def test_runtime_passes_admitted_plan_lifetime_to_the_real_signer(
 
     signer.assert_called_once()
     assert signer.call_args.kwargs["ttl_seconds"] == ttl_seconds
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["without-receipt", "with-receipt"])
+def test_only_a_process_with_a_production_receipt_exports_its_expiry(
+    admitted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def register(*_: object) -> None:
+        return None
+
+    factory = Mock(wraps=create_app)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "create_app", factory)
+    monkeypatch.setattr(runtime_composition, "_register_production_admission", register)
+    grant = _production_grant() if admitted else None
+    _, resources = runtime_composition._compose_connected_dependencies(
+        _non_enforcing_settings(),
+        grant,
+        SystemClock(),
+        production_verifier=(lambda _: _production_grant()) if admitted else None,
+        drain_verifier=(lambda _: None) if admitted else None,
+    )
+    asyncio.run(resources.aclose())
+
+    metrics = factory.call_args.args[0].observability.metrics
+    name = "ci_coordinator_production_admission_expiry_timestamp_seconds"
+    exported = {key: value for key, value in prometheus_samples(metrics).items() if key[0] == name}
+    assert exported == ({} if grant is None else {(name, ()): grant.not_after.timestamp()})
 
 
 @pytest.mark.parametrize(

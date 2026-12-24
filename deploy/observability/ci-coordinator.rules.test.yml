@@ -3042,3 +3042,49 @@ tests:
       - eval_time: 7h
         alertname: CIPlanAvailabilitySlowBurn
         exp_alerts: []
+
+  - name: an expiring production receipt warns for its replica one day ahead and after expiry
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_production_admission_expiry_timestamp_seconds{job="ci-coordinator",instance="a:3000"}'
+        values: '87000+0x1500'
+      - series: 'ci_coordinator_production_admission_expiry_timestamp_seconds{job="ci-coordinator",instance="b:3000"}'
+        values: '604800+0x1500'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CIProductionAdmissionExpiring
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: CIProductionAdmissionExpiring
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: CIProductionAdmissionExpiring
+        exp_alerts: &production-admission-expiring
+          - exp_labels:
+              job: ci-coordinator
+              instance: a:3000
+              service: ci-coordinator
+              severity: warning
+            exp_annotations:
+              summary: The production admission receipt of a CI Coordinator replica expires within one day
+              runbook: docs/how-to/operate-production-observability.md
+      - eval_time: 24h30m
+        alertname: CIProductionAdmissionExpiring
+        exp_alerts: *production-admission-expiring
+
+  - name: a renewed receipt foreign targets and runtimes without a receipt do not warn
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_production_admission_expiry_timestamp_seconds{job="ci-coordinator",instance="a:3000"}'
+        values: '80000+0x3 604800+0x36'
+      - series: 'ci_coordinator_production_admission_expiry_timestamp_seconds{job="foreign",instance="c:3000"}'
+        values: '3600+0x40'
+      - series: 'up{job="ci-coordinator",instance="b:3000"}'
+        values: '1+0x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CIProductionAdmissionExpiring
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: CIProductionAdmissionExpiring
+        exp_alerts: []

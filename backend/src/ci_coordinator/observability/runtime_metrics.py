@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from math import isfinite
 from threading import Lock
 from types import TracebackType
@@ -687,6 +688,14 @@ class RuntimeMetrics:
             surface if surface in _GITHUB_SURFACES else "other",
             _member(reason, {"http", "timeout", "unavailable"}),
         )
+
+    def production_admission_expiry(self, expires_at: datetime) -> None:
+        """Export the expiry only here: a process without a receipt must have no series."""
+        Gauge(
+            "ci_coordinator_production_admission_expiry_timestamp_seconds",
+            "Unix time when the production-admission receipt admitted at startup expires.",
+            registry=self._registry.collector_registry,
+        ).set(expires_at.timestamp())
 
     def bind_http_route_templates(self, templates: frozenset[str]) -> None:
         if type(templates) is not frozenset or any(

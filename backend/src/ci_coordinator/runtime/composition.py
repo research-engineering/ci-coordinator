@@ -342,6 +342,7 @@ def _compose_connected_dependencies(
             clock=clock,
         )
         if isinstance(enforcement_authority, ProductionAdmissionGrant):
+            runtime_metrics.production_admission_expiry(enforcement_authority.not_after)
             asyncio.run(
                 _register_production_admission(
                     database_dsn,

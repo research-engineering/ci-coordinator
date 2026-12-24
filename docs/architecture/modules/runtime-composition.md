@@ -33,12 +33,19 @@ provider, durable idempotency, or policy-projection adapter is absent.
 | `non_enforcing` before adapter closure          | no ASGI process                                                                  | typed startup rejection with sorted adapter identifiers | partial route mounting, in-memory durability substitute, selected dispatch |
 | `non_enforcing` after adapter closure           | the complete candidate route set                                                 | derived from concrete dependency facts                  | selected dispatch or omitted-check success                                 |
 | `enforcing` without production admission        | no ASGI process                                                                  | typed startup rejection                                 | selected dispatch, partial authority, fallback suppression                 |
-| `enforcing` after admission and adapter closure | complete route set with receipt-bound selected issuance only for admitted scopes | derived from concrete dependencies and receipt validity | unscoped omission, receipt-free selected plans, override bypass            |
+| `enforcing` after admission and adapter closure | complete route set with receipt-bound selected issuance only for admitted scopes | derived from concrete dependency facts, not receipt age | unscoped omission, receipt-free selected plans, override bypass            |
 
 The second row is a deliberate safety boundary. Mounting only a subset of
 stateful routes would make the deployment appear available while silently
 dropping a promised protocol surface; using ephemeral state would make retry
 and restart behavior contradict its idempotency contract.
+
+Readiness does not include the receipt lifetime. A process whose receipt expired
+still issues FullCI plans, so withdrawing it would remove the fallback. An expired
+receipt authorizes no selected plan, and the next restart with it is refused. The
+enforcing process therefore exports the expiry of its startup receipt, and an alert
+reports it one day ahead. A receipt that was staged later has its own lifetime,
+which this series does not show.
 
 ## 3. Ownership
 

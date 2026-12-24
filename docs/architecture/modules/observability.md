@@ -151,6 +151,8 @@ models.
 - reconciliation background health, terminal transitions, and round outcomes;
 - CI-economics subjects registered for collection and collection-item attempts by
   the closed capability outcome algebra;
+- expiry time of the production-admission receipt, only in a process that was
+  admitted with one;
 - standard process, Python runtime, and garbage-collection collectors.
 
 The normative objective formulas and alert thresholds are owned by

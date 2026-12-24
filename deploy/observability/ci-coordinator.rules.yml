@@ -30,6 +30,16 @@ groups:
         annotations:
           summary: CI reconciliation stopped after a terminal failure
           runbook: docs/how-to/operate-production-observability.md
+      - alert: CIProductionAdmissionExpiring
+        expr: |
+          ci_coordinator_production_admission_expiry_timestamp_seconds{job="ci-coordinator"} - time() < 86400
+        for: 5m
+        labels:
+          service: ci-coordinator
+          severity: warning
+        annotations:
+          summary: The production admission receipt of a CI Coordinator replica expires within one day
+          runbook: docs/how-to/operate-production-observability.md
 
   - name: ci-coordinator.availability
     interval: 30s
