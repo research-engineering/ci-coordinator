@@ -246,7 +246,10 @@ the source API remains v2. In **CI economics > Budgets**, choose **New policy**,
 enter a stable policy key, the report's sample key and producer SHA-256, a
 counter and its microsecond maximum. A blank runner-class digest matches any
 declared class; it does not assert that runners are equivalent. Save requires
-`configure`. The selector's producer digest is available in the retained report.
+`configure`. An opened report in **Registered runs** shows both digests. The
+producer SHA-256 is the digest of the committed `.ci-coordinator/measure.py`,
+so `shasum -a 256 .ci-coordinator/measure.py` gives the same value. While a field
+is missing or invalid, the form names it and keeps **Save policy** disabled.
 
 Each newly accepted matching report receives a signal under that policy
 revision. **Signals** shows the historical revision, counter, threshold,

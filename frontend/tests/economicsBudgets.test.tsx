@@ -72,6 +72,50 @@ test("creates, edits and disables the same budget identity through revision CAS"
   expect(writeSignals.every((signal) => !signal.aborted)).toBe(true);
 });
 
+test("an incomplete budget policy names the fields that keep it from being saved", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(budgetPolicies([]))),
+  );
+  render(<BudgetPoliciesPanel scope={scope} session={session} />);
+  await userEvent.click(await screen.findByRole("button", { name: "New policy" }));
+  const save = screen.getByRole("button", { name: "Save policy" });
+  const field = (name: string | RegExp) => screen.getByRole("textbox", { name });
+  const enter = (name: string | RegExp, value: string) =>
+    fireEvent.change(field(name), { target: { value } });
+  expect(save).toBeDisabled();
+  expect(
+    screen.getByText("Complete these fields to save: Policy key, Sample key, Producer SHA-256."),
+  ).toBeVisible();
+  for (const input of screen.getAllByRole("textbox")) {
+    expect(input).toHaveAttribute("aria-invalid", "false");
+    expect(input).not.toHaveAccessibleDescription();
+  }
+
+  const key = /^Start with a letter or digit/;
+  const digest = "Enter all 64 lowercase hexadecimal characters.";
+  for (const [name, rejected, admitted, rule] of [
+    ["Policy key", "backend cpu", "backend-cpu", key],
+    ["Sample key", "-tests", "backend-tests", key],
+    ["Producer SHA-256", "C".repeat(64), "c".repeat(64), digest],
+    [/^Runner class SHA-256/, "e".repeat(63), "e".repeat(64), digest],
+    ["Maximum (microseconds)", "300,000", "300000", /^Enter a whole number from 0 to/],
+  ] as const) {
+    enter(name, rejected);
+    expect(field(name)).toHaveAttribute("aria-invalid", "true");
+    expect(field(name)).toHaveAccessibleDescription(rule);
+    expect(save).toBeDisabled();
+    enter(name, admitted);
+    expect(field(name)).toHaveAttribute("aria-invalid", "false");
+    expect(field(name)).not.toHaveAccessibleDescription();
+  }
+  expect(screen.queryByText(/^Complete these fields to save/)).not.toBeInTheDocument();
+  expect(save).toBeEnabled();
+  enter("Maximum (microseconds)", "");
+  expect(screen.getByText("Complete these fields to save: Maximum (microseconds).")).toBeVisible();
+  expect(save).toBeDisabled();
+});
+
 test("unmount cancels an unfinished budget write", async () => {
   const write = Promise.withResolvers<Response>();
   const requests: Request[] = [];

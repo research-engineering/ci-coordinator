@@ -1,5 +1,5 @@
 import { webcrypto } from "node:crypto";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { RetainedReport } from "../src/api/ciEconomics/measurementSchema";
@@ -71,6 +71,15 @@ test("navigates retained runs, report evidence and explicit budget without provi
   expect(await screen.findByRole("heading", { name: "backend-tests" })).toBeVisible();
   expect(screen.getByText("20 us")).toBeVisible();
   expect(screen.getByText("Reporter elapsed")).toBeVisible();
+  for (const [term, digest] of [
+    ["Producer SHA-256", "c".repeat(64)],
+    ["Runner class SHA-256", "e".repeat(64)],
+  ] as const) {
+    const value = screen.getByText(term, { selector: "dt" }).nextElementSibling;
+    if (!(value instanceof HTMLElement)) throw new Error(`${term} has no value`);
+    await userEvent.click(within(value).getByText(/\.\./));
+    expect(within(value).getByText(digest)).toBeVisible();
+  }
   await userEvent.click(screen.getByRole("button", { name: "Use as baseline" }));
   expect(screen.getByRole("button", { name: "Compare 1/2" })).toBeDisabled();
   await userEvent.type(screen.getByRole("textbox", { name: "Maximum (microseconds)" }), "20");
