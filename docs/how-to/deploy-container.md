@@ -397,6 +397,12 @@ The matrix follows GitHub's endpoint and webhook contracts for
 The platform administrator must verify the live App configuration against this
 matrix; repository code and local tests cannot prove provider-side settings.
 
+Leave `workflow_job` unsubscribed. The runtime admits its `completed` action
+only as an optional cross-check of job facts; queue, runner occupancy and
+attempt wall come from the jobs API without it. GitHub sends several of these
+deliveries for every job, and each one occupies webhook admission and adds an
+audit event.
+
 ### Public Ingress Admission
 
 Public exposure requires deployment-owned admission **before ASGI**. The

@@ -107,7 +107,7 @@ Measured throughput and process/ingress capacity remain separate obligations.
 | `pull_request` | `PullRequestSeed` or explicit no-op        | candidate planning input only                                            |
 | `merge_group`  | `MergeGroupSeed` or explicit no-op         | candidate planning input only                                            |
 | `workflow_run` | `WorkflowRunObservation` or explicit no-op | no plan; preserves workflow identity for later reconciliation            |
-| `workflow_job` | `WorkflowJobObservation` or explicit no-op | no plan; preserves job identity for observational collection             |
+| `workflow_job` | `WorkflowJobObservation` or explicit no-op | no plan; optional second source for job facts read from REST             |
 | `ping`         | `PingDelivery`                             | no repository authority, seed, workflow observation or preparation offer |
 | other          | `UnsupportedWebhook`                       | no implicit success                                                      |
 
