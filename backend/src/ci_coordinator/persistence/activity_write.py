@@ -21,7 +21,8 @@ _SESSION_DELETE_BATCH_SIZE = 128
 
 async def lock_activity(connection: AsyncConnection) -> None:
     # Holding this lock through commit prevents keyset pages from skipping late commits.
-    await connection.execute(text("SET LOCAL lock_timeout = '100ms'"))
+    # The caller owns the wait: required session effects keep the participant lock timeout,
+    # optional writers shorten it first.
     await connection.execute(text("SELECT pg_catalog.pg_advisory_xact_lock(718340961520)"))
 
 

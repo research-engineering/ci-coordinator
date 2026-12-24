@@ -171,6 +171,7 @@ class PostgresActivityStore:
                 _identity_transaction(self._engine, self._profile, self._required) as connection,
             ):
                 await connection.execute(text("SET LOCAL statement_timeout = '2s'"))
+                await connection.execute(text("SET LOCAL lock_timeout = '100ms'"))
                 await lock_activity(connection)
                 return await cleanup_activity(connection)
         except asyncio.CancelledError:
