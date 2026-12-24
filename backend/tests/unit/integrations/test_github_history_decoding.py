@@ -4,6 +4,7 @@ from itertools import product
 
 import pytest
 
+from ci_coordinator.ci_economics.model import RunnerIdentity
 from ci_coordinator.ci_economics.ports import ProviderAttemptDeferred
 from ci_coordinator.integrations.github.ci_history_decoding import (
     HistoryAttemptHeader,
@@ -298,11 +299,17 @@ def test_archive_labels_have_stable_canonical_order() -> None:
     assert first.terminal_jobs[0].labels == ("linux", "self-hosted")
 
 
+@pytest.mark.parametrize("runner_name", [None, "runner-a"])
 @pytest.mark.parametrize("group_name", [None, "GitHub Actions"])
-def test_only_the_group_name_relation_distinguishes_strict_from_archive_admission(
-    group_name: str | None,
+def test_only_the_runner_name_relation_distinguishes_strict_from_archive_admission(
+    group_name: str | None, runner_name: str | None
 ) -> None:
-    job = {**history_job(), "runner_group_id": None, "runner_group_name": group_name}
+    job = {
+        **history_job(),
+        "runner_name": runner_name,
+        "runner_group_id": None,
+        "runner_group_name": group_name,
+    }
     body = response({"total_count": 1, "jobs": [job]}).body
     archived = decode_history_job_page(body, CURSOR, head_sha="b" * 40)
     assert isinstance(archived, HistoryJobPage) and archived.terminal_jobs[0].runner_id == 50
@@ -310,7 +317,9 @@ def test_only_the_group_name_relation_distinguishes_strict_from_archive_admissio
     strict = decode_job_page(
         body, expected_run_id=CURSOR.workflow_run_id, expected_head_sha="b" * 40
     )
-    assert (strict is not None) == (group_name is None)
+    assert (strict is not None) == (runner_name is not None)
+    if strict is not None:
+        assert strict.jobs[0].runner == RunnerIdentity(50, "runner-a", None, None)
 
 
 @pytest.mark.parametrize(

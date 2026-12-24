@@ -268,7 +268,7 @@ def _runner(job: dict[str, object]) -> RunnerIdentity | None:
         return None
     if runner_id == 0:
         runner_id, runner_name = None, None
-    if runner_group_id == 0:
+    if runner_group_id is None or runner_group_id == 0:
         runner_group_id, runner_group_name = None, None
     try:
         return RunnerIdentity(

@@ -238,11 +238,15 @@ _FIRST_ATTEMPT = [
     _wire_job(2, "10:00:00", "10:00:10", "10:05:00"),
     _wire_job(3, "10:00:00", "10:00:20", "10:04:20"),
 ]
-_PARTIAL_RERUN = [
-    _wire_job(1, "11:00:00", "11:00:07", "11:01:07"),
-    _wire_job(2, "11:00:00", "10:00:10", "10:05:00"),
-    _wire_job(3, "11:00:00", "10:00:20", "10:04:20"),
-]
+
+
+def _partial_rerun(*, repeated_group: tuple[int | None, str | None]) -> list[_WireJob]:
+    return [
+        _wire_job(1, "11:00:00", "11:00:07", "11:01:07"),
+        _wire_job(2, "11:00:00", "10:00:10", "10:05:00", group=repeated_group),
+        _wire_job(3, "11:00:00", "10:00:20", "10:04:20", group=repeated_group),
+        _wire_job(4, "11:01:08", "11:01:08", "11:01:07", conclusion="skipped"),
+    ]
 
 
 @pytest.mark.parametrize("unstarted", [[], [_SKIPPED]], ids=["all-ran", "one-skipped"])
@@ -260,9 +264,13 @@ def test_first_attempt_is_measured_exactly_from_the_jobs_endpoint(
     ]
 
 
-def test_partial_rerun_counts_only_the_jobs_it_executed() -> None:
-    rerun_skipped = _wire_job(4, "11:01:08", "11:01:08", "11:01:07", conclusion="skipped")
-    measured = _measure([*_PARTIAL_RERUN, rerun_skipped], run_attempt=2)
+@pytest.mark.parametrize(
+    "repeated_group", [(12, "linux"), (None, "GitHub Actions")], ids=["own-group", "hosted"]
+)
+def test_partial_rerun_counts_only_the_jobs_it_executed(
+    repeated_group: tuple[int | None, str | None],
+) -> None:
+    measured = _measure(_partial_rerun(repeated_group=repeated_group), run_attempt=2)
 
     occupancy = measured.runner_occupancy
     assert (occupancy.quality, occupancy.known_value_ms) == ("partial", 60_000)

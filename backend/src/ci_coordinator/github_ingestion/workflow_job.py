@@ -120,7 +120,7 @@ def _runner_identity(
         return False, None
     if runner_id == 0:
         runner_id, runner_name = None, None
-    if group_id == 0:
+    if group_id is None or group_id == 0:
         group_id, group_name = None, None
     if (runner_id is None) != (runner_name is None):
         return False, None
