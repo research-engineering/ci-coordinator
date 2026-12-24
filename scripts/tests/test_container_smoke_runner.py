@@ -105,6 +105,34 @@ def test_spawn_start_error_reports_errno(tmp_path: Path) -> None:
     assert result.error == f"{missing}: ENOENT"
 
 
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+def test_stopped_command_reports_its_last_output(stream: str) -> None:
+    program = (
+        "import sys, time; "
+        f"sys.{stream}.write('early step\\n' * 2_000 + '#17 hanging step\\n'); "
+        f"sys.{stream}.flush(); time.sleep(30)"
+    )
+
+    with pytest.raises(RuntimeError) as failure:
+        runner._DockerCommands(sys.executable).run(["-c", program], "image build", 1)
+
+    first, *output = str(failure.value).splitlines()
+    assert first == f"image build did not complete: {sys.executable}: timed out after 1 seconds"
+    assert output[-1] == "#17 hanging step"
+    assert len(str(failure.value)) < 9_000
+
+
+def test_command_that_never_ran_is_reported_as_not_started(tmp_path: Path) -> None:
+    missing = tmp_path / "missing-docker"
+    failures: list[str] = []
+    commands = runner._DockerCommands(str(missing))
+
+    with pytest.raises(RuntimeError, match=r"^image build could not start: .*: ENOENT$"):
+        commands.run(["build"], "image build")
+    commands.cleanup(["rm"], "container cleanup", failures)
+    assert failures == [f"container cleanup could not start: {missing}: ENOENT"]
+
+
 def test_runner_rejects_missing_inspection_result_and_still_cleans_up(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

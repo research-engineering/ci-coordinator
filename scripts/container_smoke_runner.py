@@ -21,6 +21,7 @@ _DEFAULT_MAX_BUFFER: Final = 1_048_576
 _COMMAND_TIMEOUT_SECONDS: Final = 600
 _IMAGE_BUILD_TIMEOUT_SECONDS: Final = 1500
 _HEALTH_DEADLINE_MS: Final = 60_000
+_FAILURE_TAIL_CHARACTERS: Final = 8_000
 
 
 class RunCommand(Protocol):
@@ -74,7 +75,7 @@ class _DockerCommands:
             self._docker, args, max_buffer=_RUN_MAX_BUFFER, timeout_seconds=timeout_seconds
         )
         if result.error is not None:
-            raise RuntimeError(f"{label} could not start: {result.error}")
+            raise RuntimeError(_incomplete(label, result))
         if result.status != 0:
             detail = (result.stderr or result.stdout).strip()
             raise RuntimeError(f"{label} failed: {detail}")
@@ -102,7 +103,7 @@ class _DockerCommands:
     ) -> None:
         result = _spawn(self._docker, args, max_buffer=_DEFAULT_MAX_BUFFER)
         if result.error is not None:
-            failures.append(f"{label} could not start: {result.error}")
+            failures.append(_incomplete(label, result))
         elif result.status != 0:
             detail = (result.stderr or result.stdout).strip()
             failures.append(f"{label} failed: {detail}")
@@ -215,6 +216,14 @@ def _await_healthy(output: OutputCommand, container: str) -> None:
             raise RuntimeError("container became unhealthy")
         _sleep_one_second()
     raise RuntimeError("container health deadline exceeded")
+
+
+def _incomplete(label: str, result: CommandResult) -> str:
+    """Tell a command that never ran from one that was stopped, and show where it stopped."""
+    if result.failure_kind == "spawn":
+        return f"{label} could not start: {result.error}"
+    output = (result.stderr or result.stdout).strip()[-_FAILURE_TAIL_CHARACTERS:]
+    return "\n".join(part for part in (f"{label} did not complete: {result.error}", output) if part)
 
 
 def _spawn(
