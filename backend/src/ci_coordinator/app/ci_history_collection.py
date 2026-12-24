@@ -8,7 +8,11 @@ from ci_coordinator.ci_economics.archive_detail import (
     validate_history_detail,
 )
 from ci_coordinator.ci_economics.archive_statistics import ArchivedAttemptStatistics
-from ci_coordinator.ci_economics.discovery import ProviderObservationPage
+from ci_coordinator.ci_economics.discovery import (
+    DiscoveryPageBeyondPopulation,
+    ProviderObservationPage,
+    ProviderRunDiscoveryPage,
+)
 from ci_coordinator.ci_economics.history_attempts import HistoryAttemptCursor
 from ci_coordinator.ci_economics.history_configuration import HistoryDataset
 from ci_coordinator.ci_economics.history_ports import (
@@ -115,7 +119,12 @@ class CiHistoryCollectionService:
         ):
             return "store_unavailable"
         pending = claim.state.checkpoint.pending
-        result: ProviderObservationPage | HistoryAttemptResult | _ReadFailure
+        result: (
+            ProviderObservationPage
+            | DiscoveryPageBeyondPopulation
+            | HistoryAttemptResult
+            | _ReadFailure
+        )
         if pending is None:
             cursor = claim.state.checkpoint.cursor
             result = await self._read(
@@ -126,10 +135,11 @@ class CiHistoryCollectionService:
                 ),
                 abort,
             )
-            if type(result) is ProviderObservationPage and (
-                result.page.scope,
-                result.page.window,
-                result.page.page_number,
+            read = result.page if type(result) is ProviderObservationPage else result
+            if isinstance(read, (ProviderRunDiscoveryPage, DiscoveryPageBeyondPopulation)) and (
+                read.scope,
+                read.window,
+                read.page_number,
             ) != (cursor.scope, cursor.window, cursor.page_number):
                 result = ProviderAttemptDeferred("provider_binding_mismatch")
         else:
@@ -145,7 +155,10 @@ class CiHistoryCollectionService:
             )
         if abort.is_set() or result == "aborted":
             return "aborted"
-        valid_page = pending is None and type(result) is ProviderObservationPage
+        valid_page = pending is None and type(result) in {
+            ProviderObservationPage,
+            DiscoveryPageBeyondPopulation,
+        }
         observation = _unpack_attempt_observation(result)
         valid_attempt = pending is not None and (
             isinstance(result, (ArchivedAttemptStatistics, HistoryAttemptNotFound))
@@ -162,6 +175,8 @@ class CiHistoryCollectionService:
             if isinstance(result, str | ProviderAttemptDeferred):
                 reason = result.reason if isinstance(result, ProviderAttemptDeferred) else result
                 return await self._store.defer_history(claim, _deferral(reason))
+            if isinstance(result, DiscoveryPageBeyondPopulation):
+                return await self._store.restart_history_window(claim)
             if isinstance(result, HistoryAttemptNotFound):
                 return await self._store.record_unavailable_history_attempt(claim)
             if observation is not None:
@@ -302,6 +317,8 @@ class CiHistoryCollectionService:
             outcome = "unavailable_attempt"
         elif isinstance(result, ProviderObservationPage):
             outcome = "page"
+        elif isinstance(result, DiscoveryPageBeyondPopulation):
+            outcome = "population_shrunk"
         else:
             outcome = str(result)
         self._metrics.ci_history_provider_result(lane, outcome)

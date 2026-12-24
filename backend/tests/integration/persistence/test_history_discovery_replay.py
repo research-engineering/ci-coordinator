@@ -1,8 +1,10 @@
 import asyncio
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
+from integrations._economics_source_support import repository, response, run
+from prometheus_support import prometheus_samples
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -19,9 +21,19 @@ from ci_coordinator.ci_economics.history_rechecks import (
     finish_history_recheck,
     initial_history_recheck,
 )
-from ci_coordinator.ci_economics.history_scan import HistoryClaim
+from ci_coordinator.ci_economics.history_scan import (
+    HistoryClaim,
+    HistoryScanLane,
+    HistoryScanState,
+)
 from ci_coordinator.ci_economics.model import MAX_JOBS_PER_ATTEMPT
 from ci_coordinator.ci_economics.sources import ProviderRunCollectionSource
+from ci_coordinator.integrations.github.ci_economics_sources import GitHubCiEconomicsSources
+from ci_coordinator.integrations.github.contracts import (
+    GitHubPaginationEvidence,
+    GitHubRequest,
+    GitHubResponse,
+)
 from ci_coordinator.observability import RuntimeMetrics
 from ci_coordinator.persistence.ci_history_control_codec import encode_history_scan
 from ci_coordinator.persistence.ci_history_recheck_codec import encode_history_recheck
@@ -362,3 +374,145 @@ def test_replay_cannot_advance_after_lease_expiry(
             await admin.dispose()
 
     asyncio.run(scenario())
+
+
+class _RunListing:
+    """A GitHub-shaped listing whose population can shrink between two page reads."""
+
+    def __init__(self, created: datetime, run_ids: tuple[int, ...]) -> None:
+        self.created, self.run_ids = created, run_ids
+        self.pages: list[int] = []
+
+    def for_installation(
+        self, installation_id: int, *, repository_id: int | None = None
+    ) -> "_RunListing":
+        assert (installation_id, repository_id) == (101, 202)
+        return self
+
+    async def send(self, request: GitHubRequest) -> GitHubResponse:
+        if request.operation == "repositories.get_by_id":
+            return response(repository())
+        query = {item.name: item.value for item in request.query}
+        page = int(query["page"])
+        self.pages.append(page)
+        listed = self.run_ids[(page - 1) * 100 : page * 100]
+        value = response(
+            {
+                "total_count": len(self.run_ids),
+                "workflow_runs": [
+                    {
+                        **run(),
+                        "id": run_id,
+                        "run_attempt": 1,
+                        "created_at": self.created.isoformat().replace("+00:00", "Z"),
+                        "workflow_id": 404,
+                    }
+                    for run_id in listed
+                ],
+            }
+        )
+        if page * 100 >= len(self.run_ids):
+            return value
+        following = (
+            f"https://api.github.com{request.path}?created={query['created']}"
+            f"&page={page + 1}&per_page=100"
+        )
+        return replace(
+            value, pagination=GitHubPaginationEvidence(False, 1, None, following, "next_page")
+        )
+
+
+@pytest.mark.parametrize("lane", ["backfill", "discovery"])
+@pytest.mark.parametrize("removed", [50, 60])
+def test_window_that_lost_its_next_page_is_read_again_from_its_first_page(
+    runtime_postgres_database_url: str,
+    postgres_database_url: str,
+    lane: HistoryScanLane,
+    removed: int,
+) -> None:
+    async def scenario() -> None:
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+
+        async def stored() -> HistoryScanState:
+            async with admin.connect() as connection:
+                scan = await load_history_scan(connection, scope, lane=lane)
+            assert scan is not None
+            return scan
+
+        async def store_scan(scan: HistoryScanState) -> None:
+            async with admin.begin() as connection:
+                await connection.execute(
+                    update(ci_history_scans)
+                    .where(ci_history_scans.c.lane == lane)
+                    .values(**encode_history_scan(scan))
+                )
+
+        async def collect() -> HistoryScanState:
+            assert await service.collect_next(lane, asyncio.Event()) == "applied"
+            return await stored()
+
+        try:
+            scope, created = await _seed_previous_cycle(admin)
+            floor = created - timedelta(seconds=1)
+            cursor = HistoryCursor.start(
+                scope,
+                floor,
+                floor + timedelta(seconds=60),
+                cycle_started_at=floor + timedelta(seconds=60),
+            )
+            await store_scan(replace(await stored(), checkpoint=HistoryCheckpoint(cursor)))
+            listing = _RunListing(created, tuple(range(1_150, 1_000, -1)))
+            metrics = RuntimeMetrics()
+            provider = _Provider(scope, created)
+            service = CiHistoryCollectionService(
+                store=history_store(runtime),
+                discovery=GitHubCiEconomicsSources(listing),
+                attempts=provider,
+                repository_access=provider,
+                worker_id="a" * 64,
+                metrics=metrics,
+            )
+            first = await collect()
+            assert _pending_runs(first) == listing.run_ids[:100]
+            # The hundred individual run handoffs are covered elsewhere; resume after them.
+            second_page = HistoryCheckpoint(replace(cursor, page_number=2))
+            await store_scan(replace(first, checkpoint=second_page))
+
+            listing.run_ids = listing.run_ids[removed:]
+            after = await collect()
+            if removed == 50:
+                assert after.checkpoint.complete and after.pages_seen == 2
+            else:
+                assert after.checkpoint == HistoryCheckpoint(cursor)
+                assert after.last_outcome == "provider_unavailable" and after.pages_seen == 1
+                now = await database_now(admin)
+                assert now < after.next_attempt_at <= now + timedelta(seconds=120)
+                await store_scan(replace(after, next_attempt_at=now))
+                again = await collect()
+                assert again.checkpoint.pending is not None
+                assert again.checkpoint.pending.observed.page.termination == "exhausted"
+                assert _pending_runs(again) == listing.run_ids
+            assert listing.pages == ([1, 2] if removed == 50 else [1, 2, 1])
+            samples = prometheus_samples(metrics)
+            for outcome, expected in (
+                ("population_shrunk", int(removed == 60)),
+                ("provider_malformed", 0),
+            ):
+                key = (
+                    "ci_coordinator_ci_history_provider_results_total",
+                    (("lane", lane), ("outcome", outcome)),
+                )
+                assert samples.get(key, 0) == expected
+        finally:
+            await runtime.dispose()
+            await admin.dispose()
+
+    asyncio.run(scenario())
+
+
+def _pending_runs(scan: HistoryScanState) -> tuple[int, ...]:
+    assert scan.checkpoint.pending is not None
+    return tuple(
+        source.attempt.workflow_run_id for source in scan.checkpoint.pending.observed.page.sources
+    )

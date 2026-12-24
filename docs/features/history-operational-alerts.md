@@ -95,10 +95,12 @@ per-repository freshness, exact oldest source, or no-progress timer is admitted.
 
 `applied` can be durable recording of a provider deferral or unavailable
 attempt. It is not provider success and cannot veto a provider warning.
-`page`, `complete`, `partial`, `unavailable`, `unavailable_attempt`,
-`provider_not_terminal`, `conflict` and `other` are not selected as provider
-failures. In particular, `unavailable` describes archived job population;
-`unavailable_attempt` can be a legitimate absent historical attempt.
+`page`, `population_shrunk`, `complete`, `partial`, `unavailable`,
+`unavailable_attempt`, `provider_not_terminal`, `conflict` and `other` are not
+selected as provider failures. `population_shrunk` means that runs disappeared
+between two page reads and the window restarts by itself. In particular,
+`unavailable` describes archived job population; `unavailable_attempt` can be a
+legitimate absent historical attempt.
 `provider_incomplete` and `provider_unstable` describe failed consistent reads,
 not normal bounded `partial` population. Repetition merits investigation but
 does not establish a GitHub outage or quota exhaustion.

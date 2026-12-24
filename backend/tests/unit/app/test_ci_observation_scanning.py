@@ -12,6 +12,7 @@ from ci_coordinator.app import ci_observation_scanning
 from ci_coordinator.app.ci_observation_scanning import CiObservationScanningService
 from ci_coordinator.ci_economics.collection import ProviderCollectionFailureReason
 from ci_coordinator.ci_economics.discovery import (
+    DiscoveryPageBeyondPopulation,
     ProviderObservationPage,
     ProviderRunDiscoveryPage,
     RunDiscoveryWindow,
@@ -39,7 +40,7 @@ type Hook = Callable[[str], Awaitable[None]]
 class Boundary:
     claims: deque[ClaimedObservation] = field(default_factory=lambda: deque([WORK]))
     allowed: bool = True
-    page: ProviderObservationPage | ProviderAttemptDeferred = PAGE
+    page: ProviderObservationPage | DiscoveryPageBeyondPopulation | ProviderAttemptDeferred = PAGE
     transition: ObservationTransitionResult = "applied"
     errors: dict[str, BaseException] = field(default_factory=dict)
     hook: Hook | None = None
@@ -63,7 +64,7 @@ class Boundary:
 
     async def discover_observation_page(
         self, scope: RepositoryScope, window: RunDiscoveryWindow, *, page_number: int
-    ) -> ProviderObservationPage | ProviderAttemptDeferred:
+    ) -> ProviderObservationPage | DiscoveryPageBeyondPopulation | ProviderAttemptDeferred:
         await self.record("discover", (scope, window, page_number))
         return self.page
 
@@ -155,6 +156,14 @@ async def test_provider_failure_is_durable_and_not_a_recorded_page(
     assert ("defer", (CLAIM, reason)) in boundary.calls
     assert boundary.count(reason) == 1
     assert boundary.count("page_recorded") == 0
+
+
+async def test_page_beyond_a_shrunk_population_stays_a_retryable_provider_failure() -> None:
+    boundary = Boundary(page=DiscoveryPageBeyondPopulation(CLAIM.scope, CLAIM.cursor.window, 2, 90))
+    outcomes = await boundary.service().run(asyncio.Event())
+    assert "provider_malformed" in outcomes
+    assert ("defer", (CLAIM, "provider_malformed")) in boundary.calls
+    assert not any(stage == "page" for stage, _ in boundary.calls)
 
 
 @pytest.mark.parametrize("stage", ["claim", "access", "discover"])

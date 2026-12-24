@@ -74,6 +74,11 @@ class HistoryCheckpoint:
             return self._after_page(progress.cursor), progress.gap_reason
         return HistoryCheckpoint(self.cursor, HistoryPendingPage(observed)), progress.gap_reason
 
+    def restart_window(self) -> HistoryCheckpoint:
+        if self.complete or self.pending is not None or self.cursor.page_number == 1:
+            raise ValueError("only an unread later page can restart its window")
+        return HistoryCheckpoint(replace(self.cursor, page_number=1))
+
     def complete_attempt(
         self, scope: RepositoryScope, workflow_run_id: int, run_attempt: int
     ) -> HistoryCheckpoint:

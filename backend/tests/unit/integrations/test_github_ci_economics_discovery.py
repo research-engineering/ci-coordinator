@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 import pytest
 
 from ci_coordinator.ci_economics.discovery import (
+    DiscoveryPageBeyondPopulation,
     ProviderObservationPage,
     ProviderRunDiscoveryPage,
     RunDiscoveryWindow,
@@ -144,6 +145,44 @@ def test_provider_search_ceiling_remains_truncated(next_page: str | None) -> Non
     result = _discover(_page(total=1001, next_page=next_page), page_number=10)
     assert isinstance(result, ProviderRunDiscoveryPage)
     assert result.termination == "truncated" and result.provider_total == 1001
+
+
+def _observe(
+    value: GitHubResponse, *, page_number: int
+) -> ProviderObservationPage | DiscoveryPageBeyondPopulation | ProviderAttemptDeferred:
+    provider = Provider([response(repository()), value])
+    return asyncio.run(
+        GitHubCiEconomicsSources(provider).discover_observation_page(
+            SCOPE, WINDOW, page_number=page_number
+        )
+    )
+
+
+@pytest.mark.parametrize(("page_number", "total"), [(2, 0), (2, 99), (3, 150), (10, 899)])
+def test_empty_later_page_past_a_smaller_population_is_a_distinct_outcome(
+    page_number: int, total: int
+) -> None:
+    value = _page(count=0, total=total)
+    assert _observe(value, page_number=page_number) == DiscoveryPageBeyondPopulation(
+        SCOPE, WINDOW, page_number, total
+    )
+    assert _discover(value, page_number=page_number) == ProviderAttemptDeferred(
+        "provider_malformed"
+    )
+
+
+def test_population_that_still_reaches_the_page_or_contradicts_it_keeps_its_outcome() -> None:
+    drained = _observe(_page(count=0, total=100), page_number=2)
+    assert isinstance(drained, ProviderObservationPage)
+    assert drained.page.termination == "exhausted" and drained.page.sources == ()
+    assert _observe(_page(count=1, total=99), page_number=2) == ProviderAttemptDeferred(
+        "provider_malformed"
+    )
+    assert _observe(_page(count=1, total=0), page_number=1) == ProviderAttemptDeferred(
+        "provider_malformed"
+    )
+    linked = _page(count=0, total=99, next_page=_next_page(3))
+    assert _observe(linked, page_number=2) == ProviderAttemptDeferred("provider_malformed")
 
 
 def test_early_terminal_page_is_not_mistaken_for_complete_population() -> None:

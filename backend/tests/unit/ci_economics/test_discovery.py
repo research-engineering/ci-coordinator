@@ -7,6 +7,7 @@ from typing import cast
 import pytest
 
 from ci_coordinator.ci_economics.discovery import (
+    DiscoveryPageBeyondPopulation,
     ProviderObservationPage,
     ProviderRunDiscoveryPage,
     RunDiscoveryWindow,
@@ -91,3 +92,23 @@ def test_observation_allows_multiple_runs_of_one_workflow() -> None:
     assert ProviderObservationPage(page, (10, 10)).workflow_ids == (10, 10)
     with pytest.raises(TypeError):
         ProviderObservationPage(cast(ProviderRunDiscoveryPage, None), ())
+
+
+@pytest.mark.parametrize(
+    ("page_number", "total"), [(1, 0), (11, 0), (True, 0), (2, -1), (2, 100), (2, True), (3, 200)]
+)
+def test_page_beyond_population_requires_a_later_page_and_a_smaller_total(
+    page_number: int, total: int
+) -> None:
+    with pytest.raises(ValueError):
+        DiscoveryPageBeyondPopulation(ATTEMPT.scope, WINDOW, page_number, total)
+
+
+def test_page_beyond_population_keeps_its_exact_request() -> None:
+    page = DiscoveryPageBeyondPopulation(ATTEMPT.scope, WINDOW, 3, 199)
+    assert (page.scope, page.window, page.page_number, page.provider_total) == (
+        ATTEMPT.scope,
+        WINDOW,
+        3,
+        199,
+    )

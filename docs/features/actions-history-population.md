@@ -68,6 +68,17 @@ pages 2-10. The discovery adapter admits this 100-row response under the existin
 The [recovery supplement](actions-history-recovery-hardening.md) supplies the
 counterexamples, limits and native acceptance plan.
 
+The provider population is not fixed: GitHub retention and explicit deletion can
+remove runs between two page reads. A terminal empty page whose offset is already
+past the smaller declared total is neither malformed nor exhausted. It restarts
+the same window at page one, after the ordinary retry delay, for backfill and
+recent discovery alike. Each restart needs a total below the pages already read,
+so a window that only loses runs restarts at most nine times. A restart reads the
+consumed pages again and, for backfill, spends provider requests on their attempts
+again; durable attempt identity prevents a second contribution. Runs removed
+before their page was read stay unobserved. The stored outcome is
+`provider_unavailable`; the provider-result counter reports `population_shrunk`.
+
 The cursor is a value, not write authority. Durable integration must additionally
 check current authorization, configuration/dataset generation, lease and CAS
 revision after the database lock. Pause or erasure invalidates old writers.

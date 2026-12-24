@@ -243,6 +243,7 @@ _HISTORY_ITEM_OUTCOMES: Final = frozenset(
 _HISTORY_PROVIDER_OUTCOMES: Final = frozenset(
     {
         "page",
+        "population_shrunk",
         "complete",
         "partial",
         "unavailable",

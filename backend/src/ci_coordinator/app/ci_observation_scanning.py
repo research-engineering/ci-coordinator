@@ -1,7 +1,10 @@
 import asyncio
 from typing import Final, Literal
 
-from ci_coordinator.ci_economics.discovery import ProviderObservationPage
+from ci_coordinator.ci_economics.discovery import (
+    DiscoveryPageBeyondPopulation,
+    ProviderObservationPage,
+)
 from ci_coordinator.ci_economics.observation_ports import (
     ClaimedObservation,
     ObservationClaimStore,
@@ -133,6 +136,8 @@ class CiObservationScanningService:
             return "timed_out" if deadline.expired() else "provider_unavailable"
         if type(result) is ProviderAttemptDeferred:
             return result
+        if type(result) is DiscoveryPageBeyondPopulation:
+            return "provider_malformed"
         if (
             type(result) is not ProviderObservationPage
             or result.page.scope != work.claim.scope

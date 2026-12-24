@@ -17,6 +17,7 @@ from ci_coordinator.app.ci_history_collection import CiHistoryCollectionService,
 from ci_coordinator.ci_economics.archive_detail import ArchivedAttemptDetail
 from ci_coordinator.ci_economics.archive_statistics import ArchivedAttemptStatistics
 from ci_coordinator.ci_economics.discovery import (
+    DiscoveryPageBeyondPopulation,
     ProviderObservationPage,
     ProviderRunDiscoveryPage,
     RunDiscoveryWindow,
@@ -93,7 +94,7 @@ class CollectionBoundary:
     history: tuple[HistoryDataset, HistoryClaim] | None = (DATASET, CLAIM)
     discovery_history: tuple[HistoryDataset, HistoryClaim] | None = None
     rechecks: dict[HistoryRecheckSource, ClaimedHistoryRecheck] = field(default_factory=dict)
-    page: ProviderObservationPage | ProviderAttemptDeferred = PAGE
+    page: ProviderObservationPage | DiscoveryPageBeyondPopulation | ProviderAttemptDeferred = PAGE
     attempt: HistoryAttemptResult = STATISTICS
     allowed: bool = True
     transition: HistoryTransition = "applied"
@@ -127,7 +128,7 @@ class CollectionBoundary:
 
     async def discover_observation_page(
         self, scope: RepositoryScope, window: RunDiscoveryWindow, *, page_number: int
-    ) -> ProviderObservationPage | ProviderAttemptDeferred:
+    ) -> ProviderObservationPage | DiscoveryPageBeyondPopulation | ProviderAttemptDeferred:
         await self.record("discover", (scope, window, page_number))
         return self.page
 
@@ -141,6 +142,10 @@ class CollectionBoundary:
         self, claim: HistoryClaim, page: ProviderObservationPage
     ) -> HistoryTransition:
         await self.record("page", (claim, page))
+        return self.transition
+
+    async def restart_history_window(self, claim: HistoryClaim) -> HistoryTransition:
+        await self.record("restart", claim)
         return self.transition
 
     async def record_history_statistics(
