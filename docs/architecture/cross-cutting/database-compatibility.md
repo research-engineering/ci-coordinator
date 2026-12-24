@@ -298,6 +298,10 @@ and in another after a logical restore parses the dumped text: the cast to
 comparison, so a restored database keeps its capabilities, while a changed
 value, order, column, or operator still fails.
 
+Admission runs one attestation for every required capability and fails when a
+capability has none, so a new identifier cannot become admissible by its
+declaration alone.
+
 A capability attestation compares the whole trigger: events, timing, column
 list, arguments, and the schema of its function. A trigger that keeps its name
 but fires for one column, or calls a function of another schema, is rejected.

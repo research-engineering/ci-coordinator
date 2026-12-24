@@ -30,6 +30,7 @@ from ci_coordinator.persistence.schema_capabilities import (
     config_epoch_registration_requirements,
     control_plane_identity_state_requirements,
     governance_baseline_state_requirements,
+    production_cutover_requirements,
     proposal_review_registration_requirements,
 )
 
@@ -284,6 +285,12 @@ def test_admission_rejects_suspended_enforcement_on_every_application_object(
             audit_ledger_requirements,
             _PROTOCOL_SCHEMA,
         ),
+        (
+            "ALTER TABLE ci_coordinator.operator_overrides "
+            "DROP CONSTRAINT ck_operator_overrides_lifetime",
+            production_cutover_requirements,
+            "operator override schema",
+        ),
     ],
     ids=[
         "conditional-trigger",
@@ -294,6 +301,7 @@ def test_admission_rejects_suspended_enforcement_on_every_application_object(
         "protocol-trigger-event",
         "protocol-routine-body",
         "protocol-constraint-definition",
+        "operator-override-constraint",
     ],
 )
 def test_admission_rejects_a_same_name_immutability_replacement(

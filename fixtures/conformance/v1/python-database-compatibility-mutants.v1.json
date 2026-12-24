@@ -313,7 +313,7 @@
       "requirementIds": ["REQ-CI-CORE-015"],
       "file": "backend/src/ci_coordinator/persistence/compatibility_admission.py",
       "operator": "skip-audit-schema-attestation",
-      "original": "if \"audit-ledger/v1\" in capability_ids and not await schema_matches_contract(connection):",
+      "original": "if requires(\"audit-ledger/v1\") and not await schema_matches_contract(connection):",
       "replacement": "if False:",
       "witnessId": "database-compatibility.skip-audit-schema-attestation",
       "command": [

@@ -44,6 +44,7 @@ from ci_coordinator.persistence.canonical_row import (
     CanonicalRowCodecError,
     require_bounded_text,
 )
+from ci_coordinator.persistence.compatibility_admission import attest_required_capabilities
 from ci_coordinator.persistence.compatibility_contracts import (
     CapabilityDeclaration,
     required_capabilities,
@@ -69,9 +70,6 @@ from ci_coordinator.persistence.operator_override_codec import (
     decode_operator_override_row,
 )
 from ci_coordinator.persistence.operator_override_schema import operator_overrides
-from ci_coordinator.persistence.production_cutover_schema_attestation import (
-    production_cutover_schema_matches_contract,
-)
 from ci_coordinator.persistence.repository_scope_lock import lock_repository_scope
 from ci_coordinator.persistence.schema import audit_events, production_scope_states
 from ci_coordinator.persistence.schema_capabilities import (
@@ -79,6 +77,7 @@ from ci_coordinator.persistence.schema_capabilities import (
     DATABASE_COMPATIBILITY_PROTOCOL,
     OPERATOR_OVERRIDE_STATE,
     PRODUCTION_GENERATION_CUTOVER,
+    audit_ledger_requirements,
 )
 from ci_coordinator.persistence.unit_of_work import PostgresUnitOfWork
 
@@ -518,19 +517,13 @@ async def admit_operator_override_state(
     connection: AsyncConnection,
     profile: CompatibilityProfile,
 ) -> None:
-    await admit_current_capabilities(
+    required = operator_override_state_requirements(profile)
+    await admit_current_capabilities(connection, profile, required)
+    # Every transaction that reaches the override state was admitted for the audit ledger.
+    await attest_required_capabilities(
         connection,
-        profile,
-        operator_override_state_requirements(profile),
+        {item.capability_id for item in set(required) - set(audit_ledger_requirements(profile))},
     )
-    if not await operator_override_state_schema_matches_contract(connection):
-        raise DatabaseCapabilityUnavailable("operator override schema facts do not match")
-    if not await production_cutover_schema_matches_contract(connection):
-        raise DatabaseCapabilityUnavailable("production cutover latch schema facts do not match")
-    if not await operator_override_runtime_principal_is_restricted(connection):
-        raise DatabaseCapabilityUnavailable(
-            "operator override runtime principal is not capability-restricted"
-        )
     orphaned_audit = await connection.scalar(
         text(
             "SELECT EXISTS (SELECT 1 FROM ci_coordinator.audit_events AS event "
