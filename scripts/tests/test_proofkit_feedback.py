@@ -20,6 +20,26 @@ def test_feedback_evidence_must_be_a_tracked_regular_current_file(tmp_path: Path
     assert summary.record_count == 5
 
 
+def test_feedback_ledger_rejects_another_dependency_or_an_unobserved_category(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "evidence.md").write_text("evidence\n", encoding="utf-8")
+    ledger = _feedback_ledger("evidence.md")
+    records = ledger["records"]
+    assert isinstance(records, list)
+    for candidate, message in (
+        ({**ledger, "evaluatedDependency": "agentic-proofkit==other"}, "the pinned package"),
+        ({**ledger, "records": records[:-1]}, "missing required categories: unclear_prompt"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            validate_proofkit_feedback_ledger(
+                candidate,
+                "agentic-proofkit==test",
+                repo_root=tmp_path,
+                tracked_regular_paths=frozenset({"evidence.md"}),
+            )
+
+
 @pytest.mark.parametrize(
     ("kind", "message"),
     (
