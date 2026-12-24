@@ -109,9 +109,13 @@ def _admit_control_plane_identity_settings(
             RuntimeSettingsRejection("invalid_setting_value", _SESSION_KEY)
         ) from None
     reviewer_secret = _secret(mapping, _GITHUB_REVIEWER_CLIENT_SECRET, maximum_bytes=4096)
-    if len({browser_secret, session_key, reviewer_secret}) != 3:
+    if session_key in {browser_secret, reviewer_secret}:
         raise SettingsRejected(
             RuntimeSettingsRejection("invalid_setting_value", _SESSION_KEY)
+        ) from None
+    if browser_secret == reviewer_secret:
+        raise SettingsRejected(
+            RuntimeSettingsRejection("invalid_setting_value", _GITHUB_REVIEWER_CLIENT_SECRET)
         ) from None
     profile_digest = hash_object(
         {

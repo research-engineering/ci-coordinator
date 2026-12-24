@@ -26,7 +26,7 @@ from ci_coordinator.api.http.routers.repository_attestations import (
     REPOSITORY_ATTESTATION_CALLBACK_PATH,
     REPOSITORY_ATTESTATION_START_PATH,
 )
-from ci_coordinator.app.proposal_review import ProposalReviewOutcome
+from ci_coordinator.app.proposal_review import ProposalReviewOutcome, ProposalReviewState
 from ci_coordinator.app.repository_attestation import (
     RepositoryAttestationCallbackOutcome,
     RepositoryAttestationStartOutcome,
@@ -34,6 +34,7 @@ from ci_coordinator.app.repository_attestation import (
 )
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.control_plane_identity import KeycloakHumanPrincipal
+from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 from ci_coordinator.proposal_review import ProposalReviewCommand
 
 _PUBLIC_ORIGIN = "https://ci.example.test"
@@ -101,8 +102,12 @@ class _AttestationService:
         *,
         principal: KeycloakHumanPrincipal,
         transaction_cookie: str,
+        state: str,
     ) -> None:
-        self.calls.append(("abandon", principal, transaction_cookie))
+        self.calls.append(("abandon", principal, transaction_cookie, state))
+
+
+_ABANDONED = ("abandon", _PRINCIPAL, "sealed-review", "s" * 43)
 
 
 def test_start_binds_exact_actor_scope_proposal_and_active_pointer() -> None:
@@ -389,6 +394,7 @@ def test_reviewer_callback_reads_only_one_current_cookie(cookie: str, status_cod
     ("callback", "status_code", "error"),
     [
         (RepositoryAttestationCallbackOutcome("invalid"), 400, "invalid_callback"),
+        (RepositoryAttestationCallbackOutcome("reviewer_forbidden"), 400, "reviewer_forbidden"),
         (RepositoryAttestationCallbackOutcome("replayed"), 409, "replayed"),
         (RepositoryAttestationCallbackOutcome("unavailable"), 503, "unavailable"),
         (
@@ -408,7 +414,14 @@ def test_reviewer_callback_reads_only_one_current_cookie(cookie: str, status_cod
             "diff_limit",
         ),
     ],
-    ids=("invalid", "replayed", "unavailable", "review-forbidden", "diff-limit"),
+    ids=(
+        "invalid",
+        "reviewer-forbidden",
+        "replayed",
+        "unavailable",
+        "review-forbidden",
+        "diff-limit",
+    ),
 )
 def test_callback_preserves_failure_algebra_and_always_clears_transaction(
     callback: RepositoryAttestationCallbackOutcome,
@@ -499,10 +512,10 @@ def test_callback_rejects_duplicate_query_or_missing_transaction_before_effect()
     "query",
     [
         f"error=access_denied&error_description=cancelled&state={'s' * 43}",
+        f"error=access_denied&state={'s' * 43}&iss=https%3A%2F%2Fgithub.com%2Flogin%2Foauth",
         f"code=one&code=two&state={'s' * 43}",
-        "",
     ],
-    ids=["cancelled", "duplicate", "empty"],
+    ids=["cancelled", "cancelled-with-issuer", "duplicate"],
 )
 @pytest.mark.parametrize("cookies", [1, 2])
 def test_callback_without_a_usable_code_abandons_only_its_own_transaction(
@@ -521,7 +534,315 @@ def test_callback_without_a_usable_code_abandons_only_its_own_transaction(
         {"ok": False, "error": "invalid_callback"},
     )
     assert "Max-Age=0" in response.headers["set-cookie"]
-    assert service.calls == ([("abandon", _PRINCIPAL, "sealed-review")] if cookies == 1 else [])
+    assert service.calls == ([_ABANDONED] if cookies == 1 else [])
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "",
+        "error=access_denied",
+        f"error=access_denied&state={'s' * 43}&state={'t' * 43}",
+        f"error=access_denied&state={'s' * 43}&iss=https%3A%2F%2Fgithub.example",
+    ],
+    ids=["empty", "without-state", "two-states", "foreign-issuer"],
+)
+def test_callback_that_names_no_attempt_of_this_provider_abandons_nothing(query: str) -> None:
+    service = _AttestationService()
+    client = _client(service)
+    client.cookies.set(_TRANSACTION_COOKIE, "sealed-review")
+
+    response = client.get(f"{REPOSITORY_ATTESTATION_CALLBACK_PATH}?{query}", follow_redirects=False)
+
+    assert (response.status_code, response.json()) == (
+        400,
+        {"ok": False, "error": "invalid_callback"},
+    )
+    assert "Max-Age=0" in response.headers["set-cookie"]
+    assert service.calls == []
+
+
+_CALLBACK_FIELDS = (("code", "provider-code"), ("state", "s" * 43))
+_GITHUB_ISSUER = "https://github.com/login/oauth"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        _CALLBACK_FIELDS,
+        (*_CALLBACK_FIELDS, ("iss", _GITHUB_ISSUER)),
+        (("iss", _GITHUB_ISSUER), *_CALLBACK_FIELDS),
+    ],
+    ids=("without-issuer", "issuer-last", "issuer-first"),
+)
+def test_callback_admits_an_absent_or_exact_github_issuer(
+    fields: tuple[tuple[str, str], ...],
+) -> None:
+    service = _AttestationService()
+    client = _client(service)
+    client.cookies.set(_TRANSACTION_COOKIE, "sealed-review")
+
+    response = client.get(
+        REPOSITORY_ATTESTATION_CALLBACK_PATH, params=fields, follow_redirects=False
+    )
+
+    assert response.status_code == 303
+    assert service.calls == [("complete", _PRINCIPAL, "sealed-review", "s" * 43, "provider-code")]
+
+
+@pytest.mark.parametrize(
+    ("extra", "abandoned"),
+    [
+        ((("iss", ""),), False),
+        ((("iss", "https://github.com"),), False),
+        ((("iss", _GITHUB_ISSUER + "/"),), False),
+        ((("iss", "https://github.example/login/oauth"),), False),
+        ((("iss", _GITHUB_ISSUER), ("iss", _GITHUB_ISSUER)), False),
+        ((("iss", _GITHUB_ISSUER), ("session_state", "opaque")), True),
+        ((("session_state", "opaque"),), True),
+    ],
+    ids=("empty", "origin", "trailing-slash", "foreign", "repeated", "with-unknown", "unknown"),
+)
+def test_callback_rejects_another_issuer_or_unknown_field_before_exchange(
+    extra: tuple[tuple[str, str], ...], abandoned: bool
+) -> None:
+    service = _AttestationService()
+    client = _client(service)
+    client.cookies.set(_TRANSACTION_COOKIE, "sealed-review")
+
+    response = client.get(
+        REPOSITORY_ATTESTATION_CALLBACK_PATH,
+        params=(*_CALLBACK_FIELDS, *extra),
+        follow_redirects=False,
+    )
+
+    assert (response.status_code, response.json()) == (
+        400,
+        {"ok": False, "error": "invalid_callback"},
+    )
+    assert "Max-Age=0" in response.headers["set-cookie"]
+    assert service.calls == ([_ABANDONED] if abandoned else [])
+
+
+@pytest.mark.parametrize("missing", ["code", "state"])
+def test_callback_issuer_never_replaces_a_required_field(missing: str) -> None:
+    service = _AttestationService()
+    client = _client(service)
+    client.cookies.set(_TRANSACTION_COOKIE, "sealed-review")
+    fields = [field for field in _CALLBACK_FIELDS if field[0] != missing]
+
+    response = client.get(
+        REPOSITORY_ATTESTATION_CALLBACK_PATH,
+        params=(*fields, ("iss", _GITHUB_ISSUER)),
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 400
+    assert service.calls == ([_ABANDONED] if missing == "code" else [])
+
+
+_NAVIGATION = {"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
+_CONSOLE_LINK = '<a href="/workbench">Open the console</a>'
+_SIGN_IN_LINK = '<a href="/api/v1/auth/keycloak/start">Sign in again</a>'
+
+
+@pytest.mark.parametrize(
+    ("callback", "status_code", "title", "link"),
+    [
+        (
+            RepositoryAttestationCallbackOutcome("invalid"),
+            400,
+            "GitHub verification was not completed",
+            _CONSOLE_LINK,
+        ),
+        (
+            RepositoryAttestationCallbackOutcome("reviewer_forbidden"),
+            400,
+            "GitHub did not confirm repository permission",
+            _CONSOLE_LINK,
+        ),
+        (
+            RepositoryAttestationCallbackOutcome("replayed"),
+            409,
+            "This verification can no longer be used",
+            _CONSOLE_LINK,
+        ),
+        (
+            RepositoryAttestationCallbackOutcome("unavailable"),
+            503,
+            "The service is temporarily unavailable",
+            _CONSOLE_LINK,
+        ),
+        *(
+            (
+                RepositoryAttestationCallbackOutcome(
+                    "completed", review=ProposalReviewOutcome(cast(ProposalReviewState, state))
+                ),
+                status_code,
+                title,
+                link,
+            )
+            for state, status_code, title, link in (
+                ("forbidden", 403, "Access is not permitted", _SIGN_IN_LINK),
+                ("blocked", 409, "The proposal can no longer be reviewed", _CONSOLE_LINK),
+                ("stale", 409, "The proposal has changed", _CONSOLE_LINK),
+                ("baseline_conflict", 409, "The active configuration has changed", _CONSOLE_LINK),
+                (
+                    "epoch_conflict",
+                    409,
+                    "The proposed configuration conflicts with a retained one",
+                    _CONSOLE_LINK,
+                ),
+                (
+                    "operation_conflict",
+                    409,
+                    "This verification conflicts with a retained review",
+                    _CONSOLE_LINK,
+                ),
+                (
+                    "diff_limit",
+                    422,
+                    "The configuration change is too large to review",
+                    _CONSOLE_LINK,
+                ),
+                ("overloaded", 503, "The service is busy", _CONSOLE_LINK),
+            )
+        ),
+    ],
+)
+def test_callback_navigation_failure_names_the_reason_and_a_way_back(
+    callback: RepositoryAttestationCallbackOutcome,
+    status_code: int,
+    title: str,
+    link: str,
+) -> None:
+    client = _client(_AttestationService(callback_result=callback))
+    client.cookies.set(_TRANSACTION_COOKIE, "sealed-review")
+
+    response = client.get(
+        REPOSITORY_ATTESTATION_CALLBACK_PATH,
+        params=_CALLBACK_FIELDS,
+        headers=_NAVIGATION,
+        follow_redirects=False,
+    )
+
+    assert response.status_code == status_code
+    assert response.headers["content-type"] == "text/html; charset=utf-8"
+    assert f"<h1>{title}</h1>" in response.text
+    assert response.text.count("<a ") == 1
+    assert link in response.text
+    assert "Max-Age=0" in response.headers["set-cookie"]
+
+
+@pytest.mark.parametrize(
+    ("authentication", "status_code", "title", "link"),
+    [
+        (InvalidCredential(), 401, "Your console session has ended", _SIGN_IN_LINK),
+        (
+            AuthenticationDependencyUnavailable(),
+            503,
+            "The service is temporarily unavailable",
+            _CONSOLE_LINK,
+        ),
+        (
+            human_principal(roles=frozenset({"read"})),
+            403,
+            "Access is not permitted",
+            _SIGN_IN_LINK,
+        ),
+    ],
+    ids=("session-ended", "session-store", "no-configure-role"),
+)
+def test_callback_navigation_reports_admission_failure_as_a_page(
+    authentication: KeycloakHumanPrincipal
+    | InvalidCredential
+    | AuthenticationDependencyUnavailable,
+    status_code: int,
+    title: str,
+    link: str,
+) -> None:
+    service = _AttestationService()
+    response = _client(service, authentication=authentication).get(
+        REPOSITORY_ATTESTATION_CALLBACK_PATH,
+        params=_CALLBACK_FIELDS,
+        headers=_NAVIGATION,
+        follow_redirects=False,
+    )
+
+    assert response.status_code == status_code
+    assert f"<h1>{title}</h1>" in response.text
+    assert link in response.text
+    assert ("www-authenticate" in response.headers) is (status_code == 401)
+    assert "Max-Age=0" in response.headers["set-cookie"]
+    assert service.calls == []
+
+
+@pytest.mark.parametrize(
+    ("failure", "status_code", "title"),
+    [
+        (RepositoryAccessUnavailable(), 503, "The service is temporarily unavailable"),
+        (RuntimeError("private defect detail"), 500, "Something went wrong"),
+    ],
+    ids=("scope-provider", "defect"),
+)
+def test_callback_navigation_projects_middleware_failures(
+    failure: Exception, status_code: int, title: str
+) -> None:
+    client = _client(_AttestationService(callback_failure=failure))
+    client.cookies.set(_TRANSACTION_COOKIE, "sealed-review")
+
+    response = client.get(
+        REPOSITORY_ATTESTATION_CALLBACK_PATH,
+        params=_CALLBACK_FIELDS,
+        headers=_NAVIGATION,
+        follow_redirects=False,
+    )
+
+    assert response.status_code == status_code
+    assert f"<h1>{title}</h1>" in response.text
+    assert _CONSOLE_LINK in response.text
+    assert "private defect detail" not in response.text
+    assert "Max-Age=0" in response.headers["set-cookie"]
+
+
+def test_callback_navigation_cancelled_at_github_is_not_a_permission_failure() -> None:
+    service = _AttestationService()
+    client = _client(service)
+    client.cookies.set(_TRANSACTION_COOKIE, "sealed-review")
+
+    response = client.get(
+        REPOSITORY_ATTESTATION_CALLBACK_PATH,
+        params={
+            "error": "access_denied",
+            "error_description": "<b>provider text</b>",
+            "state": "s" * 43,
+        },
+        headers=_NAVIGATION,
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 400
+    assert "<h1>GitHub verification was not completed</h1>" in response.text
+    assert "provider text" not in response.text
+    assert _CONSOLE_LINK in response.text
+    assert "Max-Age=0" in response.headers["set-cookie"]
+    assert service.calls == [_ABANDONED]
+
+
+def test_callback_navigation_success_still_redirects_to_the_workbench() -> None:
+    client = _client(_AttestationService())
+    client.cookies.set(_TRANSACTION_COOKIE, "sealed-review")
+
+    response = client.get(
+        REPOSITORY_ATTESTATION_CALLBACK_PATH,
+        params=_CALLBACK_FIELDS,
+        headers=_NAVIGATION,
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/workbench?")
+    assert response.content == b""
 
 
 def _client(

@@ -271,9 +271,14 @@ or manifest-only match. Failed migration admission rolls back the cutoff.
 
 The application accepts an actor only from a trusted Keycloak authentication
 boundary and performs dedicated `configure`-role and browser-integrity
-admission before store or provider work. The discovery service independently
-enforces read authorization. This conjunction permits a deployment to grant
-discovery without granting review.
+admission before store or provider work. The reviewer step-up admits the exact
+repository scope through the shared control-plane authorizer before its first
+store read: at start before operation replay is resolved, and again on callback
+before the pending row, code exchange or review is touched. Its answer to a
+denied scope is therefore the same whether or not the repository retains an
+active epoch, a review or a used operation id. The discovery service
+independently enforces read authorization. This conjunction permits a deployment
+to grant discovery without granting review.
 
 No route is owned by this module. The browser route defined by
 [Control-Plane Identity And Repository Attestation](control-plane-identity-and-repository-attestation.md)

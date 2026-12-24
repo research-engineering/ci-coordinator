@@ -83,6 +83,7 @@ class ControlPlaneSessionStore(Protocol):
         *,
         previous_handle_digest: bytes | None,
         record: ControlPlaneSessionRecord,
+        evidence_issued_at: datetime,
     ) -> None: ...
 
     async def load(self, handle_digest: bytes) -> ControlPlaneSessionRecord | None: ...

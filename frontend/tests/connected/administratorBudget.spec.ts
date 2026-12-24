@@ -351,10 +351,7 @@ test("real administrator budget mutation has one persisted audited effect", asyn
       session.status === 200 && session.body.user.actorId === actorId,
       "session-identity",
     );
-    requireValue(
-      ["read", "audit", "configure"].every((role) => session.body.roles.includes(role)),
-      "session-roles",
-    );
+    requireValue([...session.body.roles].sort().join() === "audit,configure,read", "session-roles");
     const cookies = await context.cookies("https://coordinator.test");
     requireValue(
       cookies.some(

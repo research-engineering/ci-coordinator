@@ -392,6 +392,58 @@ def test_runtime_deadline_cannot_renew_or_hide_retained_http_close(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("drains_in_time", [True, False], ids=("drained", "past-deadline"))
+def test_jwks_client_close_never_starts_after_the_cleanup_deadline(drains_in_time: bool) -> None:
+    async def scenario() -> None:
+        async with asyncio.timeout(5):
+            transport = _SlowlyCancelledTransport()
+            if drains_in_time:
+                transport.release.set()
+            provider = GitHubActionsJwksProvider(
+                identity_fixture.ManualMonotonicClock(), transport=transport
+            )
+            events: list[str] = []
+            resources = _resources_with_http_owner(
+                provider, events, timeout=5 if drains_in_time else 0.05
+            )
+            refresh = asyncio.create_task(provider.probe())
+            await transport.started.wait()
+            if drains_in_time:
+                await resources.aclose()
+            else:
+                with pytest.raises(RuntimeError, match="cleanup exceeded its deadline"):
+                    await resources.aclose()
+                while resources.cleanup_pending:  # noqa: ASYNC110 -- The state has no event.
+                    await asyncio.sleep(0)
+                transport.release.set()
+            assert await refresh is False
+            await asyncio.sleep(0)
+            assert transport.close_calls == int(drains_in_time)
+            assert events == (["github", "engine"] if drains_in_time else ["github"])
+
+    asyncio.run(scenario())
+
+
+class _SlowlyCancelledTransport(httpx.AsyncBaseTransport):
+    """Hold a request open and settle its cancellation only after release."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.close_calls = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await self.release.wait()
+        raise AssertionError(f"cancelled request returned: {request.url}")
+
+    async def aclose(self) -> None:
+        self.close_calls += 1
+
+
 class _Closeable:
     def __init__(
         self,

@@ -98,6 +98,7 @@ async function attestationFailure(response: Response): Promise<RepositoryAttesta
     overloaded: 503,
     rate_limited: 429,
     replayed: 409,
+    reviewer_forbidden: 400,
     stale: 409,
     unauthenticated: 401,
     unavailable: 503,

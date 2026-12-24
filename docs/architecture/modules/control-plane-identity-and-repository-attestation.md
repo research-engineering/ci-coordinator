@@ -108,11 +108,24 @@ current human session and the `read` role before returning HTML. Missing or
 expired sessions redirect to the fixed local login-start route. Ambiguous
 credentials or insufficient roles reject without redirect; unavailable or
 overloaded session admission returns 503. Static assets remain public and API
-routes preserve their JSON failure contracts. Callback query fields use one
-strict Pydantic model and matching OpenAPI projection: code, state and issuer
-are required exactly once; session_state is optional and bounded. Duplicate,
-unknown or invalid fields reject before exchange, including missing or unequal
-issuer metadata. Token and transaction validation remain independently required.
+clients keep their JSON failure contracts.
+
+Login start, both callbacks and the workbench page are reached by top-level
+navigation, where a JSON payload or an empty body strands the person. A GET to
+one of them whose `Accept` names `text/html` therefore receives the same failure
+status as a static page: the workbench security headers, one reason from a
+closed list and one same-origin link to the console or to sign-in. The page
+covers rate limiting, deadlines and unexpected failures as well, keeps
+`Retry-After`, `WWW-Authenticate` and transaction-cookie deletion, and reflects
+no request or provider text. It never redirects: a persistent rejection with a
+live Keycloak session would otherwise become a login loop. Requests without that
+preference, including the console's own API calls, keep JSON.
+
+Keycloak callback query fields use one strict Pydantic model and matching
+OpenAPI projection: code, state and issuer are required exactly once;
+session_state is optional and bounded. Duplicate, unknown or invalid fields
+reject before exchange, including missing or unequal issuer metadata. Token and
+transaction validation remain independently required.
 
 Browser recovery is specified by `REQ-CI-UI-009` and the
 [bounded recovery design](../../features/browser-session-recovery.md). It
@@ -199,7 +212,9 @@ handle plaintext, or CSRF secret.
 Session lookup uses trusted database time after compatibility admission.
 Expiry, profile mismatch, malformed state, logout, and key rotation all remove
 authority. Back-channel logout replay identity is durable until no accepted
-clock interpretation can make the token valid.
+clock interpretation can make the token valid. A logout also retains a
+revocation marker for its exact target, so a sign-in whose ID token was issued
+no later than that logout cannot create a session after it.
 
 Anonymous login diagnostics update only fixed hourly counters. They retain the
 bounded inline cleanup of expired diagnostic buckets but neither acquire the
@@ -245,6 +260,17 @@ The coordinated [renewal cutover](../../features/explicit-review-renewal.md)
 invalidates only unconsumed pending challenges, which must be restarted by the
 user. Completed receipts, sessions and audit are retained.
 
+The callback query admits exactly one bounded code, one canonical state and at
+most one `iss`, which must equal `https://github.com/login/oauth`. Repeated,
+unknown or invalid fields reject before the transaction is opened. Two choices
+deliberately differ from the standards: rejecting unknown fields is stricter
+than [RFC 6749 section 4.1.2](https://www.rfc-editor.org/rfc/rfc6749.html#section-4.1.2),
+and admitting an absent issuer is weaker than
+[RFC 9207 section 2.4](https://www.rfc-editor.org/rfc/rfc9207.html#section-2.4)
+for a server that advertises the parameter. State, PKCE and the sealed
+session-bound transaction are required in both cases. Make the issuer mandatory
+once a retained callback receipt shows that the deployed GitHub App sends it.
+
 The callback terminates exactly one transaction. It exchanges the GitHub code
 with PKCE, resolves the immutable reviewer, proves current `maintain` or
 `admin` permission for the same repository and installation, reproduces the
@@ -252,9 +278,11 @@ proposal, commits one receipt and audit event, and discards the user token.
 Every terminal rejection also retires the exact pending row. This includes a
 callback without a usable code, which GitHub sends when the reviewer cancels: a
 valid transaction cookie of the same session retires its row without a provider
-request, so cancelled attempts do not use up the session's pending limit. If the
-store is unavailable, expiry remains the bounded cleanup fallback and grants no
-authority. The redirect carries the original operation id only as an untrusted
+request, so cancelled attempts do not use up the session's pending limit. Such a
+callback must carry the one state sealed in that cookie and name no other
+issuer; otherwise it may answer a different attempt and the row is left to
+expire. If the store is unavailable, expiry remains the bounded cleanup fallback
+and grants no authority. The redirect carries the original operation id only as an untrusted
 navigation hint; the UI must replay that id through the authenticated start
 endpoint before it may display retained review authority.
 The same hint carries reviewBaseEpochId and reviewBaseRevision, both empty for
@@ -266,9 +294,12 @@ Current activation/v2 supplies required reviewOperationId. Activation loads
 that exact unexpired receipt, never a manifest-only or latest match, and compares its complete expected
 active pointer with current durable state before any provider call. It then
 uses the GitHub App to recheck the recorded reviewer's current repository
-permission. A changed proposal, revision, installation, reviewer, permission,
-profile, baseline, or expiry rejects activation. Provider unavailability
-cannot become approval. The same active-pointer comparison is repeated under
+permission. A built-in role is matched by its name. A custom organization role
+counts as `maintain` or `admin` only when the response states that base
+permission explicitly and its legacy permission agrees; a missing or
+contradictory base permission proves nothing. A changed proposal, revision,
+installation, reviewer, permission, profile, baseline, or expiry rejects
+activation. Provider unavailability cannot become approval. The same active-pointer comparison is repeated under
 the final repository lock before mutation.
 
 ## 7. State Machines
@@ -317,12 +348,13 @@ semantics.
 
 The development browser proxy projects two distinct callback query contracts:
 Keycloak requires bounded code, state and issuer with optional bounded
-session_state; GitHub requires only its bounded ASCII code and state. Both
-reject duplicate, unknown and structurally invalid fields before forwarding.
-This is structural capability admission under `REQ-CI-UI-002`, not identity
-verification: configured issuer equality, transaction, token and session checks
-remain backend-owned. The proxy neither injects credentials nor becomes part
-of the production bundle's authentication boundary.
+session_state; GitHub requires its bounded ASCII code and state and admits at
+most one issuer equal to its fixed public value. Both reject duplicate, unknown
+and structurally invalid fields before forwarding. This is structural capability
+admission under `REQ-CI-UI-002`, not identity verification: configured Keycloak
+issuer equality, transaction, token and session checks remain backend-owned. The
+proxy neither injects credentials nor becomes part of the production bundle's
+authentication boundary.
 
 ## 9. Failure Algebra
 
@@ -331,11 +363,17 @@ InvalidCredential       -> 401 without internal reason disclosure
 InsufficientRole        -> 403
 InvalidRequestIntegrity -> 403
 InvalidCallback         -> 400 and transaction-cookie deletion
+ReviewerNotManager      -> 400 reviewer_forbidden, distinct from invalid_callback
 ExpiredOrReplayed       -> 409 or 401 according to route semantics
 AdmissionOverloaded     -> 503 without queueing
 IdentityUnavailable     -> 503
 UnexpectedFailure       -> correlated 500 with redacted diagnostics
 ```
+
+`reviewer_forbidden` means that GitHub hid the repository from the selected
+account or reported neither `maintain` nor `admin`. A cancelled, expired or
+rejected authorization stays `invalid_callback`, and `forbidden` stays the
+console role or repository-scope decision.
 
 Authentication dependency failure is never converted to invalid credentials,
 and invalid credentials never expose whether issuer, key, claim, role, replay,
@@ -364,6 +402,7 @@ identity or role policy.
 - key-selection, unknown-`kid`, stale-cache, response-bound, and timeout tests;
 - actor derivation and token-confusion laws;
 - session expiry, profile change, logout, replay, and concurrent replacement;
+- a logout that commits while an earlier sign-in is still in progress;
 - exact cookie, Origin, CSRF, callback multiplicity, and redaction tests;
 - machine role and workload-client allowlist tests;
 - break-glass operation matrix with every forbidden operation;

@@ -20,7 +20,8 @@ from pathlib import Path
 import pytest
 from consumer_contract_lab_support import WORKFLOW_PATH, dynamic_policy
 
-from ci_coordinator.consumer_contract_lab import git_source, process, source_epoch
+from ci_coordinator.consumer_contract_lab import git_source, process, runner, source_epoch
+from ci_coordinator.consumer_contract_lab.composition import IssuedScenario
 from ci_coordinator.consumer_contract_lab.model import (
     ConsumerLabProfile,
     ConsumerLabScenario,
@@ -30,9 +31,14 @@ from ci_coordinator.consumer_contract_lab.model import (
     ScenarioChange,
     ScenarioCorpus,
 )
+from ci_coordinator.consumer_contract_lab.node_runtime import (
+    ConsumerControlResult,
+    execute_consumer_controls,
+)
 from ci_coordinator.consumer_contract_lab.process import LifetimeScope
 from ci_coordinator.consumer_contract_lab.source_epoch import (
     ConsumerContractSourceError,
+    PreparedConsumerContract,
     prepare_consumer_contract,
 )
 from ci_coordinator.kernel import canonical_json
@@ -440,6 +446,47 @@ def test_post_execution_source_check_rejects_hidden_coordinator_changes(
 
     with pytest.raises(ConsumerContractSourceError, match="coordinator package bytes"):
         source_epoch.assert_consumer_contract_unchanged(contract)
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["unchanged", "changed"])
+def test_lab_issues_no_receipt_after_a_target_change_during_the_last_scenario(
+    epoch: _LabEpoch,
+    monkeypatch: pytest.MonkeyPatch,
+    changed: bool,
+) -> None:
+    executed: list[str] = []
+
+    def execute_then_change(
+        contract: PreparedConsumerContract,
+        scenario: ConsumerLabScenario,
+        issued: IssuedScenario,
+    ) -> ConsumerControlResult:
+        result = execute_consumer_controls(contract, scenario, issued)
+        executed.append(scenario.scenario_id)
+        if changed and scenario is contract.corpus.scenarios[-1]:
+            path = epoch.target_root / _POLICY_PATH
+            path.write_bytes(path.read_bytes() + b" ")
+        return result
+
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(source_epoch, "require_loaded_source", lambda *_args: None)
+    monkeypatch.setattr(runner, "execute_consumer_controls", execute_then_change)
+
+    def run() -> runner.ConsumerLabReceipt:
+        return runner.run_consumer_contract_lab(
+            coordinator_root=epoch.coordinator_root,
+            coordinator_commit=epoch.coordinator_commit,
+            coordinator_package_root=epoch.coordinator_root / "backend/src/ci_coordinator",
+            target_root=epoch.target_root,
+            profile_path=Path(_PROFILE_PATH),
+        )
+
+    if changed:
+        with pytest.raises(ConsumerContractSourceError):
+            run()
+    else:
+        assert [result.scenario_id for result in run().results] == executed
+    assert executed == ["fallback-workflow", "selected-source"]
 
 
 def test_source_epoch_rejects_bytes_changed_after_parsing(

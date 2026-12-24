@@ -45,15 +45,19 @@ def _handler(request: httpx.Request) -> httpx.Response:
 
 
 def _integration(
-    handler: Handler = _handler, *, clock: ManualMonotonicClock | None = None
+    handler: Handler = _handler,
+    *,
+    clock: ManualMonotonicClock | None = None,
+    redirect_uri: str = REDIRECT_URI,
+    post_logout_redirect_uri: str = POST_LOGOUT_REDIRECT_URI,
 ) -> KeycloakIntegration:
     return KeycloakIntegration(
         issuer=ISSUER,
         browser_client_id=BROWSER_CLIENT_ID,
         browser_client_secret="browser-secret",
         api_client_id=API_CLIENT_ID,
-        redirect_uri=REDIRECT_URI,
-        post_logout_redirect_uri=POST_LOGOUT_REDIRECT_URI,
+        redirect_uri=redirect_uri,
+        post_logout_redirect_uri=post_logout_redirect_uri,
         clock=clock if clock is not None else ManualMonotonicClock(),
         transport=httpx.MockTransport(handler),
     )
@@ -99,6 +103,33 @@ def test_prepare_loads_discovery_and_jwks_before_exposing_browser_urls() -> None
     assert logout == (
         f"{END_SESSION_ENDPOINT}?client_id={BROWSER_CLIENT_ID}"
         f"&post_logout_redirect_uri=https%3A%2F%2Fcoordinator.example.test%2F"
+    )
+
+
+@pytest.mark.parametrize(
+    "origin", ["http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"]
+)
+def test_loopback_http_origin_keeps_its_exact_browser_redirects(origin: str) -> None:
+    integration = _integration(
+        redirect_uri=f"{origin}/callback", post_logout_redirect_uri=f"{origin}/workbench"
+    )
+
+    async def scenario() -> tuple[str, str | None]:
+        await integration.prepare()
+        try:
+            authorization = integration.browser.authorization_url(
+                state=OPAQUE, nonce=OPAQUE, code_challenge=OPAQUE
+            )
+            return authorization, await integration.browser.logout_url()
+        finally:
+            await integration.aclose()
+
+    authorization, logout = asyncio.run(scenario())
+
+    assert logout is not None
+    assert dict(parse_qsl(urlsplit(authorization).query))["redirect_uri"] == f"{origin}/callback"
+    assert (
+        dict(parse_qsl(urlsplit(logout).query))["post_logout_redirect_uri"] == f"{origin}/workbench"
     )
 
 
@@ -274,6 +305,10 @@ def test_close_caller_cancellation_does_not_cancel_shared_cleanup(
         ("browser_client_secret", ""),
         ("api_client_id", ""),
         ("redirect_uri", "http://coordinator.example.test/callback"),
+        ("redirect_uri", "http://localhost.example.test/callback"),
+        ("redirect_uri", "http://user@localhost:8080/callback"),
+        ("redirect_uri", "ftp://localhost/callback"),
+        ("post_logout_redirect_uri", "http://coordinator.example.test/"),
         ("post_logout_redirect_uri", "https://coordinator.example.test/?query=1"),
     ],
 )

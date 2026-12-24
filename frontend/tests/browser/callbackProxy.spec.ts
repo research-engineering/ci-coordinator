@@ -57,6 +57,8 @@ test("actual development config forwards distinct callback shapes without rewrit
           session_state: "x".repeat(512),
         }),
       github + new URLSearchParams({ code: "g".repeat(512), state }),
+      github +
+        new URLSearchParams({ code: "provider", state, iss: "https://github.com/login/oauth" }),
     ];
     for (const path of valid) {
       const response = await request.get(origin + path);
@@ -64,7 +66,7 @@ test("actual development config forwards distinct callback shapes without rewrit
       expect(await response.json()).toEqual({ marker: "loopback-recorder", path });
       expect(seen.at(-1)).toEqual({ method: "GET", url: path });
     }
-    expect(seen).toHaveLength(3);
+    expect(seen).toHaveLength(4);
     const invalid = [
       keycloak + new URLSearchParams({ code: "provider", state }),
       keycloak + new URLSearchParams({ code: "x".repeat(1025), state, iss: "issuer" }),
@@ -75,7 +77,7 @@ test("actual development config forwards distinct callback shapes without rewrit
     ];
     for (const path of invalid) expect((await request.get(origin + path)).status()).toBe(404);
     expect((await request.post(origin + valid[0])).status()).toBe(404);
-    expect(seen).toHaveLength(3);
+    expect(seen).toHaveLength(4);
   } finally {
     if (previous === undefined) delete process.env["CI_COORDINATOR_DEV_API_URL"];
     else process.env["CI_COORDINATOR_DEV_API_URL"] = previous;

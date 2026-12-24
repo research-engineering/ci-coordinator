@@ -390,10 +390,29 @@ def test_rendered_contract_has_exact_control_plane_workbench_surface() -> None:
         ] + (
             [("iss", "query", True), ("session_state", "query", False)]
             if path == "/api/v1/auth/keycloak/callback"
-            else []
+            else [("iss", "query", False)]
         )
         assert parameters[0]["schema"]["maxLength"] == maximum_code_length
         assert parameters[1]["schema"]["pattern"] == "^[A-Za-z0-9_-]{43}$"
+
+    reviewer_callback = contract["paths"]["/api/v1/repository-attestations/github/callback"]
+    assert reviewer_callback["get"]["parameters"][2]["schema"] == {
+        "const": "https://github.com/login/oauth",
+        "type": "string",
+    }
+
+    for path in (
+        "/api/v1/auth/keycloak/start",
+        "/api/v1/auth/keycloak/callback",
+        "/api/v1/repository-attestations/github/callback",
+    ):
+        failures = {
+            status: response["content"].keys()
+            for status, response in contract["paths"][path]["get"]["responses"].items()
+            if status >= "400"
+        }
+        assert {"400", "429", "500", "503"} <= failures.keys()
+        assert all(media == {"application/json", "text/html"} for media in failures.values())
 
     rate_limited_operations = {
         (method, path, response["content"]["application/json"]["schema"]["$ref"])

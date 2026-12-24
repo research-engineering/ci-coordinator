@@ -7,7 +7,7 @@ import httpx2 as httpx
 import pytest
 
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.control_plane_identity import GitHubReviewerEvidence
+from ci_coordinator.control_plane_identity import GitHubReviewerEvidence, ReviewerPermission
 from ci_coordinator.integrations.github.app_transport_profile import GITHUB_API_VERSION
 from ci_coordinator.integrations.github.reviewer_permission import (
     GitHubReviewerPermissionReaderAdapter,
@@ -129,8 +129,52 @@ def test_invalid_reviewer_identity_is_rejected_before_provider_io(
             "role_name": "maintain",
             "user": {"id": 17, "login": "renamed"},
         },
+        {
+            "permission": "write",
+            "role_name": "release-manager",
+            "user": {"id": 17, "login": "maintainer"},
+        },
+        {
+            "permission": "write",
+            "role_name": "security-engineer",
+            "user": {
+                "id": 17,
+                "login": "maintainer",
+                "permissions": {"admin": False, "maintain": False, "push": True},
+            },
+        },
+        {
+            "permission": "write",
+            "role_name": "release-manager",
+            "user": {"id": 17, "login": "maintainer", "permissions": {"maintain": "true"}},
+        },
+        {
+            "permission": "read",
+            "role_name": "release-manager",
+            "user": {"id": 17, "login": "maintainer", "permissions": {"maintain": True}},
+        },
+        {
+            "permission": "write",
+            "role_name": "release-manager",
+            "user": {"id": 17, "login": "maintainer", "permissions": {"admin": True}},
+        },
+        {
+            "permission": "write",
+            "role_name": "write",
+            "user": {"id": 17, "login": "maintainer", "permissions": {"maintain": True}},
+        },
     ],
-    ids=("revoked", "user-id-changed", "login-changed"),
+    ids=(
+        "revoked",
+        "user-id-changed",
+        "login-changed",
+        "custom-role-without-base-permissions",
+        "custom-role-below-maintain",
+        "custom-role-base-permission-shape",
+        "custom-role-contradicts-read",
+        "custom-role-contradicts-admin",
+        "built-in-role-contradicts-base-permission",
+    ),
 )
 def test_recheck_rejects_each_permission_or_identity_change(
     permission_payload: dict[str, object],
@@ -154,6 +198,47 @@ def test_recheck_rejects_each_permission_or_identity_change(
             )
     finally:
         asyncio.run(factory.aclose())
+
+
+@pytest.mark.parametrize(
+    ("permission", "base_permissions", "expected"),
+    [
+        ("write", {"admin": False, "maintain": True, "push": True}, "maintain"),
+        ("admin", {"admin": True, "maintain": True, "push": True}, "admin"),
+    ],
+    ids=("maintain", "admin"),
+)
+def test_recheck_admits_a_custom_role_by_its_explicit_base_permission(
+    permission: str,
+    base_permissions: dict[str, object],
+    expected: ReviewerPermission,
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/access_tokens"):
+            return _token_response()
+        if request.url.path == "/repositories/2":
+            return _response({"id": 2, "name": "repo", "owner": {"login": "example"}})
+        return _response(
+            {
+                "permission": permission,
+                "role_name": "release-manager",
+                "user": {"id": 17, "login": "maintainer", "permissions": base_permissions},
+            }
+        )
+
+    factory = _factory(_private_key(), httpx.MockTransport(handler))
+    try:
+        result = asyncio.run(
+            GitHubReviewerPermissionReaderAdapter(factory).recheck(
+                scope=RepositoryScope(1, 2),
+                reviewer_user_id=17,
+                reviewer_login="maintainer",
+            )
+        )
+    finally:
+        asyncio.run(factory.aclose())
+
+    assert result == GitHubReviewerEvidence(17, "maintainer", expected)
 
 
 @pytest.mark.parametrize("status", [404, 429, 500], ids=("revoked", "rate-limit", "provider"))
