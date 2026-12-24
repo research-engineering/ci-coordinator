@@ -163,7 +163,11 @@ it. Missing job data retains the valid attempt header with unknown population.
 
 Reuse the existing job-page decoder and pagination admission. Retain at most
 2,000 terminal jobs, in 100-row pages, with a 1MiB response bound. A cap produces
-a partial population, never an exact aggregate. Reject duplicate job IDs,
+a partial population, never an exact aggregate. A page above the byte bound is
+such a cap once its request, response and API version match: the reader does not
+decode it or any later page, keeps the header and the jobs of earlier pages, and
+records the population as partial, or as unknown when no page was decoded. It is
+not reported as malformed provider data. Reject duplicate job IDs,
 foreign run/head or a contradictory optional `run_attempt`, malformed pagination
 and changing totals. Unknown job creation time stays null; never substitute a
 run timestamp. Strip raw actors, runner names, logs and arbitrary provider keys

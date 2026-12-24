@@ -29,7 +29,10 @@ from ci_coordinator.integrations.github._routes import (
     workflow_run_path,
 )
 from ci_coordinator.integrations.github.actions_client import ActionsClient
-from ci_coordinator.integrations.github.app_transport_profile import GITHUB_API_VERSION
+from ci_coordinator.integrations.github.app_transport_profile import (
+    GITHUB_API_VERSION,
+    GITHUB_MAXIMUM_RESPONSE_BODY_BYTES,
+)
 from ci_coordinator.integrations.github.ci_economics_admission import (
     bound_economics_response,
     load_economics_repository,
@@ -192,6 +195,7 @@ class GitHubCiEconomicsSources:
             api_version=self._api_version,
             query=(*required_query, *page.query()),
             paginated=True,
+            maximum_bytes=GITHUB_MAXIMUM_RESPONSE_BODY_BYTES,
         )
         if isinstance(body, ProviderAttemptDeferred):
             return body
