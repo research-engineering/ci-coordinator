@@ -157,6 +157,7 @@ def requirements_report(
             "requirementTransitionCount": len(transition_reports),
             "requiredBindingTupleCount": required_binding_tuple_count,
             "removedRequiredBindingTupleCount": len(removed_binding_tuples),
+            "transitionBaseCommit": transition_base_ref,
             "witnessCommandCatalogCount": witness_command_catalog_count,
         },
         "removedRequiredBindingTuples": [

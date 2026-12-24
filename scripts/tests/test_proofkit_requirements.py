@@ -12,6 +12,7 @@ from scripts import proofkit_requirements
 from scripts.bounded_git import BoundedGitCommandError, BoundedGitError
 from scripts.proofkit_common import JsonObject
 from scripts.proofkit_requirements import (
+    REPO_ROOT,
     _parse_json_report,
     assert_binding_witness_paths_exist,
     assert_blocking_requirements_have_executable_tests,
@@ -165,6 +166,28 @@ def test_required_binding_tuple_leaves_the_manifest_only_with_its_route(tmp_path
 
     bindings = _bindings()[:1]
     assert removed() == (("REQ-2", "owner.py", "test"),)
+
+
+def test_requirements_report_names_its_transition_base_or_its_absence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    head = _git(REPO_ROOT, "rev-parse", "HEAD")
+
+    def passed(command: str, *_arguments: object, **_keywords: object) -> JsonObject:
+        return {"command": command, "inputPath": "probe", "state": "passed", "summary": {}}
+
+    monkeypatch.setattr(proofkit_requirements, "run_proofkit", passed)
+    monkeypatch.setattr(proofkit_requirements, "run_proofkit_with_input", passed)
+    for base in (head, None):
+        monkeypatch.setattr(
+            proofkit_requirements,
+            "requirement_transition_base_ref",
+            lambda _files, *, repo_root, env, selected=base: selected,
+        )
+        report = proofkit_requirements.requirements_report(env={}, proofkit_executable="unused")
+        summary = report["summary"]
+        assert isinstance(summary, dict)
+        assert summary["transitionBaseCommit"] == base
 
 
 def test_optional_git_fallback_does_not_hide_execution_bound_failure(

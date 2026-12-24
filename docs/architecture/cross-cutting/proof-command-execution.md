@@ -98,7 +98,8 @@ after cleanup.
 inherit(c) = allowlist => Environment(c) = ChildEnvironment(c, sourceEnvironment)
 inherit(c) = none => Environment(c) = empty
 credentialClass(c) = none => no credential-shaped allowlist name
-id(c) = selective.plan => allowlist(c) includes the exact base/head range pair
+id(c) in {requirements.admission, selective.plan}
+  => allowlist(c) includes the exact base/head range pair
 orchestrates(parent, child) => allowlist(child) subset-of allowlist(parent)
 input(c) = undeclared => stdin(c) = DEVNULL
 CapturedBytes(c) > L => failure and terminate(processGroup(c))
