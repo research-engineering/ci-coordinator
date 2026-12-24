@@ -111,11 +111,11 @@ Measured throughput and process/ingress capacity remain separate obligations.
 | `ping`         | `PingDelivery`                             | no repository authority, seed, workflow observation or preparation offer |
 | other          | `UnsupportedWebhook`                       | no implicit success                                                      |
 
-`merge_group` identity is independent of pull-request identity. A missing merge
-group ref produces a FullCI-invalidating range rather than a synthetic ref. An
-ambiguous base SHA produces a FullCI-invalidating range. For repository-scoped
-CI families, an event action outside the profile is a `NoopDelivery`, not a
-planning seed.
+`merge_group` identity is independent of pull-request identity. A merge-group ref
+that is missing or outside `refs/heads/` produces a FullCI-invalidating range
+without a ref rather than a synthetic one. An ambiguous base SHA produces a
+FullCI-invalidating range. For repository-scoped CI families, an event action
+outside the profile is a `NoopDelivery`, not a planning seed.
 
 GitHub delivers `installation`, `installation_repositories` and
 `github_app_authorization` to every App, whatever it subscribes to. They name no

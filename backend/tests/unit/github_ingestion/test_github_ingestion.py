@@ -20,6 +20,7 @@ from ci_coordinator.github_ingestion import (
     DeliveryStoreUnavailable,
     DeliveryUnavailable,
     DuplicateDelivery,
+    ExactShaRange,
     FullCiInvalidatingRange,
     IngestionRejection,
     IngestionResult,
@@ -521,6 +522,39 @@ def test_merge_group_without_ref_is_full_ci_invalidating_not_a_synthetic_ref() -
     assert result.seed.ref is None
     assert isinstance(result.seed.range_binding, FullCiInvalidatingRange)
     assert result.seed.range_binding.reason_codes == ("missing_merge_group_head_ref",)
+
+
+@pytest.mark.parametrize(
+    ("head_ref", "admitted"),
+    (
+        ("refs/heads/gh-readonly-queue/main/pr-42", True),
+        ("refs/pull/42/merge", False),
+        ("refs/tags/v1", False),
+    ),
+)
+def test_merge_group_ref_must_be_a_branch(head_ref: str, admitted: bool) -> None:
+    body = merge_group_payload(head_ref=head_ref)
+
+    result = asyncio.run(
+        ingest_trusted_webhook(
+            trusted_webhook(body, event_name="merge_group"),
+            body,
+            load_bundled_profile(),
+            ledger_for(body),
+        )
+    )
+
+    assert isinstance(result, SeedIngestion)
+    assert isinstance(result.seed, MergeGroupSeed)
+    if admitted:
+        assert result.seed.ref == head_ref
+        assert result.seed.range_binding == ExactShaRange()
+    else:
+        assert result.seed.ref is None
+        assert result.seed.merge_group_head_ref is None
+        assert result.seed.range_binding == FullCiInvalidatingRange(
+            ("missing_merge_group_head_ref",)
+        )
 
 
 @pytest.mark.parametrize("conclusion", ADMITTED_COMPLETED_CONCLUSIONS)
