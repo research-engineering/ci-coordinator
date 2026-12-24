@@ -11,6 +11,7 @@ from ci_coordinator.ci_economics.archive_analytics_models import (
     MAX_ANALYTICS_ATTEMPTS,
     MAX_ANALYTICS_JOBS,
     AnalyticsQuery,
+    AnalyticsRead,
     AnalyticsSnapshot,
     AnalyticsUnavailable,
     CohortEvidence,
@@ -37,7 +38,7 @@ class TransactionalHistoryAnalyticsStore:
 
     async def read_analytics(
         self, query: AnalyticsQuery, mapping: PurposeMapping | None = None
-    ) -> AnalyticsSnapshot | AnalyticsUnavailable:
+    ) -> AnalyticsRead | AnalyticsUnavailable:
         query = AnalyticsQuery.model_validate(query)
         mapping = None if mapping is None else PurposeMapping.model_validate(mapping)
         try:
@@ -51,7 +52,7 @@ class TransactionalHistoryAnalyticsStore:
 
 async def _read_snapshot(
     connection: AsyncConnection, query: AnalyticsQuery, mapping: PurposeMapping | None
-) -> AnalyticsSnapshot | AnalyticsUnavailable:
+) -> AnalyticsRead | AnalyticsUnavailable:
     dataset = await load_history_dataset(connection, query.scope)
     if dataset is None or dataset.state not in {"active", "paused"}:
         return AnalyticsUnavailable(reason="dataset_unavailable")
@@ -117,6 +118,9 @@ async def _read_snapshot(
     changes = metadata["definition_changes"]
     if type(changes) is not int:
         raise ValueError("analytics definition changes unavailable")
+    collection_incomplete = metadata["collection_incomplete"]
+    if type(collection_incomplete) is not bool:
+        raise ValueError("analytics collection completeness unavailable")
     by_day = {row["day"]: row for row in rows if row["day"] is not None}
     buckets = tuple(
         _bucket(day, by_day.get(day))
@@ -126,7 +130,7 @@ async def _read_snapshot(
         )
     )
     stable = population["attempts"] > 0 and population["unknown_versions"] == 0 and changes == 0
-    return AnalyticsSnapshot(
+    snapshot = AnalyticsSnapshot(
         query=query,
         observed_at=observed_at,
         data_revision=dataset.data_revision,
@@ -145,6 +149,7 @@ async def _read_snapshot(
             compatible=stable and query.workflow_id is not None and query.job_name is not None,
         ),
     )
+    return AnalyticsRead(snapshot, collection_incomplete)
 
 
 def _bucket(day: datetime, row: Mapping[str, object] | RowMapping | None) -> DailyBucket:

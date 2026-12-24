@@ -69,6 +69,27 @@ is 1..30 days. A whole-day series must have complete nonconflicting attempts,
 at least the configured selected job samples per day and no excluded duration
 samples. Empty/partial days suppress the forecast. No missing values are filled.
 
+A day built only from imported attempts can look complete while the archive
+itself has recorded that runs are missing. The same statement therefore also
+reads that record, and the forecast is refused with `incomplete_daily_coverage`
+while any of these holds for the requested period and workflow:
+
+- the backfill started after the period begins or has not read past its end;
+- recent discovery has not reached the end of the period;
+- a gap is unresolved: its exact attempt is not retained complete;
+- a run created in the period still waits for its recheck.
+
+Gap rows are never deleted, so a recovered attempt resolves its gap. A gap from
+the original import names only its provider window, so it counts for every
+workflow and every period that window touches. A truncated window names no
+attempt and stays unresolved: a period that includes it has no forecast. A wider
+selection or a rescan restarts the backfill, so forecasts return only after it
+passes the period again. All four refuse a forecast rather than understate it.
+
+The verdict travels beside the snapshot and is not a published field. It does
+not suppress the slowdown signal: that signal compares means of observed jobs,
+which missing runs do not lower, while a forecast adds up the daily totals.
+
 Chronological nonoverlapping horizon-sized folds follow an initial training
 prefix. Four calibration folds precede four evaluation folds. Each fold trains
 only on its preceding prefix. Each evaluated interval uses only earlier fold
@@ -190,7 +211,7 @@ units/population/query/map/revisions/cutoff accompany the values.
 | Writer owner | Independent operands and intended delta                                                                                                                 | Protected/derived surfaces                    | Falsifier and whole-chain gate                                                                                             |
 |--------------|---------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------|----------------------------------------------------------------------------------------------------------------------------|
 | Domain       | Scope/window/map, all attempt populations, job sample counts/sums, known definition/event, forecast prefix/errors, slowdown baseline/thresholds/streaks | Existing economics/planning; new typed output | Change each operand independently; sparse, partial, conflict, time leakage, mixed classification and recovery native cases |
-| Persistence  | Current dataset, bounded headers, scalar job timestamps/conclusions and complete key joins                                                              | Existing schema/retention; domain input       | Foreign generation/repository, cap overflow, reversed timing, revision race, no job blobs; native PostgreSQL cases         |
+| Persistence  | Current dataset, bounded headers, scalar job timestamps/conclusions, scan/gap/recheck records and complete key joins                                    | Existing schema/retention; domain input       | Foreign generation/repository, cap overflow, reversed timing, revision race, no job blobs; native PostgreSQL cases         |
 | Application  | Exact actor/scope authorization, store result binding and deadline                                                                                      | Existing role/access policy; HTTP result      | Denied/unknown authorization performs no read; foreign result rejected; native service cases                               |
 | HTTP         | Existing session/bearer audit admission, closed query names, request/response budget                                                                    | New OpenAPI route only                        | Unknown/duplicate query, invalid window, denied identity, safe errors/no-store; native route cases                         |
 

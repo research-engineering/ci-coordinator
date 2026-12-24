@@ -59,6 +59,19 @@ def test_incomplete_day_never_becomes_a_zero_forecast(population: str) -> None:
         assert result.buckets[0].observed_runner_ms is None
 
 
+def test_known_missing_runs_suppress_the_forecast_but_not_the_observed_slowdown() -> None:
+    snapshot = analytics_snapshot((10000,) * 7 + (14000,) * 23)
+    complete = summarize_archive(snapshot)
+    incomplete = summarize_archive(snapshot, collection_incomplete=True)
+    assert complete.forecast.status == "available"
+    assert incomplete.forecast.status == "unavailable"
+    assert incomplete.forecast.reason == "incomplete_daily_coverage"
+    assert incomplete.forecast.predicted_runner_ms is None
+    assert incomplete.degradation == complete.degradation
+    assert incomplete.degradation.status == "observed_slowdown"
+    assert incomplete.buckets == complete.buckets
+
+
 def test_constant_series_has_real_chronological_calibration_and_evaluation() -> None:
     result = summarize_archive(analytics_snapshot()).forecast
     assert result.status == "available"

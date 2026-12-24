@@ -23,10 +23,16 @@ def usable_duration_day(bucket: DailyBucket, minimum_samples: int) -> bool:
 
 
 def forecast_occupancy(
-    query: AnalyticsQuery, buckets: tuple[DailyBucket, ...], cohort: CohortEvidence
+    query: AnalyticsQuery,
+    buckets: tuple[DailyBucket, ...],
+    cohort: CohortEvidence,
+    *,
+    collection_incomplete: bool,
 ) -> ForecastResult:
-    if not buckets or not all(
-        usable_duration_day(bucket, query.minimum_daily_samples) for bucket in buckets
+    if (
+        collection_incomplete
+        or not buckets
+        or not all(usable_duration_day(bucket, query.minimum_daily_samples) for bucket in buckets)
     ):
         return _unavailable(query, "incomplete_daily_coverage")
     if cohort.observed_definition_changes:

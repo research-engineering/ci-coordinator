@@ -10,6 +10,7 @@ from ci_coordinator.ci_economics.archive_analytics_models import (
 from ci_coordinator.persistence._schema_analytics_purpose import analytics_purpose_settings
 from ci_coordinator.persistence._schema_ci_history_control import ci_history_datasets
 from ci_coordinator.persistence.ci_history_analytics_queries import (
+    analytics_collection_incomplete,
     analytics_daily,
     analytics_definition_changes,
     analytics_job_count,
@@ -47,6 +48,7 @@ def analytics_snapshot_rows(
             *(column.label(f"population_{column.name}") for column in population.c),
             population.c.scoped_job_count,
             population.c.definition_changes,
+            analytics_collection_incomplete(query).label("collection_incomplete"),
             func.statement_timestamp().label("observed_at"),
             *daily.c,
         )

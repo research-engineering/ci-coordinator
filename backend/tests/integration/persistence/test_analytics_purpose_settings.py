@@ -14,7 +14,7 @@ from ci_coordinator.ci_economics.analytics_configuration import (
     PurposeSettingsSnapshot,
 )
 from ci_coordinator.ci_economics.archive_analytics_models import (
-    AnalyticsSnapshot,
+    AnalyticsRead,
     AnalyticsUnavailable,
 )
 from ci_coordinator.ci_economics.history_commands import HistoryConfigured
@@ -198,15 +198,16 @@ def test_missing_empty_and_hot_applied_named_classification(
             empty = purpose_command(entries=())
             assert isinstance(await store.configure_settings(empty), PurposeSettingsSaved)
             no_match = await analytics.read_analytics(_query(purpose="lint"))
-            assert isinstance(no_match, AnalyticsSnapshot)
-            assert no_match.mapping is not None and no_match.buckets[0].selected.jobs == 0
+            assert isinstance(no_match, AnalyticsRead)
+            assert no_match.snapshot.mapping is not None
+            assert no_match.snapshot.buckets[0].selected.jobs == 0
             mapped = purpose_command(expected_revision=1, operation_id="named")
             assert isinstance(await store.configure_settings(mapped), PurposeSettingsSaved)
             selected = await analytics.read_analytics(_query(purpose="lint"))
-            assert isinstance(selected, AnalyticsSnapshot)
-            assert selected.mapping == mapped.successor().mapping
-            assert selected.buckets[0].selected.jobs == 1
-            assert selected.buckets[0].selected.unknown_purpose_jobs == 0
+            assert isinstance(selected, AnalyticsRead)
+            assert selected.snapshot.mapping == mapped.successor().mapping
+            assert selected.snapshot.buckets[0].selected.jobs == 1
+            assert selected.snapshot.buckets[0].selected.unknown_purpose_jobs == 0
         finally:
             await engine.dispose()
 

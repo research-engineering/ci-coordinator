@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated, Literal, Self
 
@@ -221,6 +222,20 @@ class AnalyticsSnapshot(AnalyticsModel):
         ):
             raise ValueError("snapshot jobs exceed the query budget")
         return self
+
+
+@dataclass(frozen=True, slots=True)
+class AnalyticsRead:
+    """One storage read: the published snapshot and whether its collection is known to lack runs."""
+
+    snapshot: AnalyticsSnapshot
+    collection_incomplete: bool
+
+    def __post_init__(self) -> None:
+        if type(self.snapshot) is not AnalyticsSnapshot:
+            raise TypeError("analytics read requires an exact snapshot")
+        if type(self.collection_incomplete) is not bool:
+            raise TypeError("analytics read requires an exact collection verdict")
 
 
 class ForecastFold(AnalyticsModel):

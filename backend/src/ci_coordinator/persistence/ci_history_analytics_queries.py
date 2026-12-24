@@ -1,4 +1,20 @@
-from sqlalchemy import BigInteger, and_, case, cast, false, func, not_, or_, select, tuple_
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Table,
+    and_,
+    case,
+    cast,
+    false,
+    func,
+    not_,
+    or_,
+    select,
+    tuple_,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import Select, Subquery
@@ -14,12 +30,17 @@ from ci_coordinator.persistence._schema_ci_history_archive import (
     ci_history_attempts,
     ci_history_jobs,
 )
+from ci_coordinator.persistence._schema_ci_history_control import (
+    ci_history_gaps,
+    ci_history_rechecks,
+    ci_history_scans,
+)
 from ci_coordinator.persistence.ci_history_state_store import history_scope_predicate
 
 
 def analytics_attempts(query: AnalyticsQuery) -> Subquery:
     table = ci_history_attempts
-    header = cast(func.convert_from(table.c.header_canonical, "UTF8"), JSONB)
+    header = _canonical_json(table.c.header_canonical)
     statement = select(
         table.c.installation_id,
         table.c.repository_id,
@@ -79,6 +100,75 @@ def analytics_definition_changes(query: AnalyticsQuery) -> Select[tuple[int]]:
         .subquery()
     )
     return select(func.count()).select_from(changed)
+
+
+def analytics_collection_incomplete(query: AnalyticsQuery) -> ColumnElement[bool]:
+    """Whether the archive's own records show that runs of the requested period are missing.
+
+    Gap rows are never deleted, so a gap counts only until its exact attempt is retained complete.
+    A gap of the original import names just its provider window, so it counts for every workflow.
+    """
+    scan = _canonical_json(ci_history_scans.c.state_canonical)
+    cursor = scan["checkpoint"]["cursor"]
+    unread_from = _json_instant(cursor["windowFrom"])
+    imported = _recorded(
+        ci_history_scans,
+        query,
+        ci_history_scans.c.lane == "backfill",
+        _json_instant(cursor["createdFrom"]) <= query.created_from,
+        or_(
+            ci_history_scans.c.traversal_complete,
+            unread_from >= query.created_until,
+            _json_instant(cursor["createdThrough"]) < query.created_from,
+        ),
+    )
+    discovered = _recorded(
+        ci_history_scans,
+        query,
+        ci_history_scans.c.lane == "discovery",
+        func.greatest(unread_from, _json_instant(scan["recent"]["completedThrough"]))
+        >= query.created_until,
+    )
+    gap = _canonical_json(ci_history_gaps.c.gap_canonical)
+    retained = _recorded(
+        ci_history_attempts,
+        query,
+        ci_history_attempts.c.workflow_run_id == cast(gap["workflowRunId"].astext, BigInteger),
+        ci_history_attempts.c.run_attempt == cast(gap["runAttempt"].astext, BigInteger),
+        ci_history_attempts.c.has_conflict.is_(False),
+        _canonical_json(ci_history_attempts.c.header_canonical)["population"].astext == "complete",
+    )
+    unresolved_gap = _recorded(
+        ci_history_gaps,
+        query,
+        or_(
+            _created_in_period(gap, query),
+            and_(
+                _json_instant(gap["cursor"]["windowFrom"]) < query.created_until,
+                _json_instant(gap["cursor"]["windowThrough"]) >= query.created_from,
+            ),
+        ),
+        *(
+            ()
+            if query.workflow_id is None
+            else (
+                func.coalesce(cast(gap["workflowId"].astext, BigInteger), query.workflow_id)
+                == query.workflow_id,
+            )
+        ),
+        not_(retained),
+    )
+    pending = _recorded(
+        ci_history_rechecks,
+        query,
+        _created_in_period(_canonical_json(ci_history_rechecks.c.state_canonical), query),
+        *(
+            ()
+            if query.workflow_id is None
+            else (ci_history_rechecks.c.workflow_id == query.workflow_id,)
+        ),
+    )
+    return or_(not_(imported), not_(discovered), unresolved_gap, pending)
 
 
 def analytics_daily(
@@ -228,6 +318,33 @@ def analytics_job_aggregates(
         statement.group_by(jobs.c.workflow_run_id, jobs.c.run_attempt)
         .order_by(jobs.c.workflow_run_id, jobs.c.run_attempt)
         .limit(MAX_ANALYTICS_ATTEMPTS + 1)
+    )
+
+
+def _canonical_json(column: ColumnElement[bytes]) -> ColumnElement[Any]:
+    return cast(func.convert_from(column, "UTF8"), JSONB)
+
+
+def _json_instant(value: ColumnElement[Any]) -> ColumnElement[datetime]:
+    return cast(value.astext, DateTime(timezone=True))
+
+
+def _created_in_period(source: ColumnElement[Any], query: AnalyticsQuery) -> ColumnElement[bool]:
+    created_at = _json_instant(source["runCreatedAt"])
+    return and_(created_at >= query.created_from, created_at < query.created_until)
+
+
+def _recorded(
+    table: Table, query: AnalyticsQuery, *predicates: ColumnElement[bool]
+) -> ColumnElement[bool]:
+    return (
+        select(table.c.generation)
+        .where(
+            history_scope_predicate(table, query.scope),
+            table.c.generation == query.generation,
+            *predicates,
+        )
+        .exists()
     )
 
 

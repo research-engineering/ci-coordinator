@@ -19,6 +19,7 @@ from ci_coordinator.ci_economics.analytics_configuration import (
 from ci_coordinator.ci_economics.archive_analytics import summarize_archive
 from ci_coordinator.ci_economics.archive_analytics_models import (
     AnalyticsQuery,
+    AnalyticsRead,
     AnalyticsReport,
     AnalyticsSnapshot,
     AnalyticsUnavailable,
@@ -29,6 +30,8 @@ from ci_coordinator.ci_economics.archive_statistics import (
     ArchivedAttemptStatistics,
     ArchivedJobStatistics,
 )
+from ci_coordinator.ci_economics.discovery import RunDiscoveryWindow
+from ci_coordinator.ci_economics.history_checkpoint import HistoryCheckpoint
 from ci_coordinator.ci_economics.history_commands import HistoryConfigured
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.persistence.analytics_purpose_store import (
@@ -40,6 +43,8 @@ from ci_coordinator.persistence.ci_history_control_codec import encode_history_d
 from ci_coordinator.persistence.ci_history_state_store import (
     history_database_time,
     load_history_dataset,
+    load_history_scan,
+    write_history_scan,
 )
 from ci_coordinator.persistence.ci_history_statistics_store import store_history_statistics
 from ci_coordinator.persistence.ci_history_unit_of_work import (
@@ -160,17 +165,58 @@ def _daily_runs(days: tuple[tuple[int | None, ...], ...]) -> tuple[ArchivedAttem
     )
 
 
+async def _read(store: TransactionalHistoryAnalyticsStore, query: AnalyticsQuery) -> AnalyticsRead:
+    result = await store.read_analytics(query)
+    assert type(result) is AnalyticsRead
+    return result
+
+
+async def _snapshot(
+    store: TransactionalHistoryAnalyticsStore,
+    query: AnalyticsQuery,
+    mapping: PurposeMapping | None = None,
+) -> AnalyticsSnapshot:
+    result = await store.read_analytics(query, mapping)
+    assert type(result) is AnalyticsRead
+    return result.snapshot
+
+
+async def _report(engine: AsyncEngine, query: AnalyticsQuery) -> AnalyticsReport:
+    result = await _read(
+        TransactionalHistoryAnalyticsStore(lambda: PostgresPurposeUnitOfWork(engine)), query
+    )
+    return summarize_archive(result.snapshot, collection_incomplete=result.collection_incomplete)
+
+
+async def _finish_import(engine: AsyncEngine) -> None:
+    async with PostgresHistoryUnitOfWork(engine) as transaction:
+        connection = transaction.history_connection
+        prior = await load_history_scan(connection, _query().scope, locked=True)
+        assert prior is not None
+        cursor = prior.checkpoint.cursor
+        last = RunDiscoveryWindow(
+            cursor.created_through - timedelta(days=1), cursor.created_through
+        )
+        await write_history_scan(
+            connection,
+            prior,
+            replace(
+                prior,
+                revision=prior.revision + 1,
+                checkpoint=HistoryCheckpoint(replace(cursor, window=last), complete=True),
+            ),
+        )
+        await transaction.commit()
+
+
 async def _analyze(
     engine: AsyncEngine, records: tuple[ArchivedAttemptStatistics, ...], days: int, **query: object
 ) -> AnalyticsReport:
     await _seed(engine, records)
-    snapshot = await TransactionalHistoryAnalyticsStore(
-        lambda: PostgresPurposeUnitOfWork(engine)
-    ).read_analytics(
-        _query(created_until=ARCHIVE_TIME + timedelta(days=days), horizon_days=1, **query)
+    await _finish_import(engine)
+    return await _report(
+        engine, _query(created_until=ARCHIVE_TIME + timedelta(days=days), horizon_days=1, **query)
     )
-    assert isinstance(snapshot, AnalyticsSnapshot)
-    return summarize_archive(snapshot)
 
 
 def test_sql_aggregates_exact_scope_workflow_reruns_and_literal_job_names(
@@ -195,16 +241,14 @@ def test_sql_aggregates_exact_scope_workflow_reruns_and_literal_job_names(
                 ),
             )
             await _seed(engine, (_record(1, repository=203),))
-            selected = await store.read_analytics(_query(job_name="Lint"), None)
-            assert isinstance(selected, AnalyticsSnapshot)
+            selected = await _snapshot(store, _query(job_name="Lint"), None)
             report = summarize_archive(selected)
             assert report.runs == 1 and report.attempts == 2
             assert report.buckets[0].selected.jobs == 2
             assert report.buckets[0].observed_runner_ms == 120000
             assert report.buckets[0].observed_queue_ms == 120000
             assert report.cohort.unknown_workflow_attempts == 2
-            case_sensitive = await store.read_analytics(_query(job_name="lint"), None)
-            assert isinstance(case_sensitive, AnalyticsSnapshot)
+            case_sensitive = await _snapshot(store, _query(job_name="lint"), None)
             assert case_sensitive.buckets[0].selected.jobs == 0
             assert case_sensitive.buckets[0].observed_runner_ms is None
             assert await store.read_analytics(_query(generation=2), None) == AnalyticsUnavailable(
@@ -250,12 +294,10 @@ def test_native_mixed_purpose_is_counted_once_and_arbitrary_lint_names_stay_unkn
             assert isinstance(configured, PurposeSettingsSaved)
             mapping = configured.snapshot.mapping
             assert mapping is not None
-            lint = await store.read_analytics(_query(purpose="lint"), None)
-            assert isinstance(lint, AnalyticsSnapshot)
+            lint = await _snapshot(store, _query(purpose="lint"), None)
             assert lint.buckets[0].selected.jobs == lint.buckets[0].selected.mixed_jobs == 1
             assert lint.buckets[0].observed_runner_ms == 60000
-            unknown = await store.read_analytics(_query(purpose="unknown"), None)
-            assert isinstance(unknown, AnalyticsSnapshot)
+            unknown = await _snapshot(store, _query(purpose="unknown"), None)
             assert (
                 unknown.buckets[0].selected.jobs
                 == unknown.buckets[0].selected.unknown_purpose_jobs
@@ -283,8 +325,7 @@ def test_native_null_reversed_and_partial_timestamps_preserve_independent_sample
         )
         try:
             await _seed(engine, (_record(1, jobs=jobs),))
-            snapshot = await store.read_analytics(_query(), None)
-            assert isinstance(snapshot, AnalyticsSnapshot)
+            snapshot = await _snapshot(store, _query(), None)
             selected = snapshot.buckets[0].selected
             assert selected.jobs == 5 and selected.failures == selected.cancellations == 1
             assert selected.duration_samples == selected.queue_samples == 2
@@ -407,8 +448,7 @@ def test_conflict_and_partial_population_are_not_complete_analytic_evidence(
         partial = _record(2).model_copy(update={"population": "partial", "provider_job_total": 3})
         try:
             await _seed(engine, (original, conflicting, partial))
-            snapshot = await store.read_analytics(_query(), None)
-            assert isinstance(snapshot, AnalyticsSnapshot)
+            snapshot = await _snapshot(store, _query(), None)
             bucket = snapshot.buckets[0]
             assert bucket.coverage == "partial" and bucket.conflict_attempts == 1
             assert bucket.partial_attempts == 1 and bucket.known_missing_jobs == 2
@@ -446,8 +486,7 @@ def test_sql_limit_overflow_does_not_execute_the_daily_projection(
             with monkeypatch.context() as patch:
                 for module in (adapter, queries, snapshot):
                     patch.setattr(module, limit_name, 2)
-                boundary = await store.read_analytics(_query())
-                assert isinstance(boundary, AnalyticsSnapshot)
+                boundary = await _snapshot(store, _query())
                 assert boundary.attempts == boundary.buckets[0].selected.jobs == 2
                 for module in (adapter, queries, snapshot):
                     patch.setattr(module, limit_name, 1)
@@ -553,8 +592,7 @@ def test_append_between_preparation_and_read_preserves_a_coherent_current_snapsh
             await _seed(engine, (_record(1),))
             # noinspection PyUnresolvedReferences
             monkeypatch.setattr(adapter, "load_purpose_settings", interleaved_read)
-            result = await store.read_analytics(_query(), None)
-            assert isinstance(result, AnalyticsSnapshot)
+            result = await _snapshot(store, _query(), None)
             assert result.attempts == result.runs == result.buckets[0].selected.jobs == 2
             async with engine.connect() as connection:
                 current = await load_history_dataset(connection, _query().scope)
@@ -601,8 +639,7 @@ def test_commit_after_statement_does_not_mix_snapshot_metadata_and_aggregates(
         try:
             await _seed(engine, (_record(1),))
             monkeypatch.setattr(AsyncConnection, "execute", execute_then_append)
-            result = await store.read_analytics(_query())
-            assert isinstance(result, AnalyticsSnapshot)
+            result = await _snapshot(store, _query())
             assert statements == 1
             assert result.attempts == result.runs == result.buckets[0].selected.jobs == 1
             async with engine.connect() as connection:
