@@ -17,6 +17,7 @@ from coverage.exceptions import CoverageException
 from scripts.bounded_process import spawn
 from scripts.ci_test_plan import (
     EXTERNALLY_QUALIFIED_MODULES,
+    MAX_ARTIFACT_BYTES,
     Artifact,
     Epoch,
     TestPlan,
@@ -28,7 +29,7 @@ from scripts.ci_test_plan import (
     workflow_inventory,
     write_artifact,
 )
-from scripts.ci_test_report import NativeReport, PhaseResult
+from scripts.ci_test_report import ModuleResult, NativeReport, PhaseResult
 from scripts.python_coverage_policy import (
     changed_paths_for_coverage,
     evaluate_coverage_report,
@@ -37,6 +38,8 @@ from scripts.repository_paths import read_repository_regular_file
 
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE_TEST_SHARD_TIMEOUT_SECONDS = 900.0
+SERIAL_QUALIFICATION_TIMEOUT_SECONDS = 5_400.0
+MAX_NODE_ID_BYTES = 100_000
 _OUTPUT_TAIL_BYTES = 65_536
 UNIVERSE = (
     "backend/tests",
@@ -246,6 +249,13 @@ def create_plan(path: Path, diagnostics: Path) -> None:
 
 
 def admit_collection(report: NativeReport, expected_files: tuple[str, ...]) -> tuple[str, ...]:
+    for node in (*report.collected_nodes, *report.nodes):
+        size = len(node.node_id.encode("utf-8"))
+        if size > MAX_NODE_ID_BYTES:
+            raise ValueError(
+                f"native test identity has {size} bytes, more than {MAX_NODE_ID_BYTES}; "
+                f"give its parameter a short explicit id: {node.node_id[:200]}"
+            )
     node_files = {node.file for node in report.nodes}
     empty_files = set(expected_files) - node_files
     if (
@@ -302,10 +312,52 @@ def admit_outcomes(report: NativeReport) -> dict[str, str]:
     return outcomes
 
 
+def _admit_serial_report_size(plan: TestPlan) -> None:
+    """Project the complete successful receipt before the run spends its time budget."""
+    seconds = 0.000_123_456_789_012_345  # A phase duration with its usual JSON width.
+    receipt = ShardReceipt(
+        epoch=plan.epoch,
+        plan_digest=plan_digest(plan),
+        shard="serial",
+        coverage_sha256="0" * 64,
+        native=NativeReport(
+            nodes=plan.nodes,
+            collected_nodes=plan.nodes,
+            deselected_node_ids=(),
+            modules=tuple(
+                ModuleResult(file=file, outcome="passed") for file in plan.candidate_files
+            ),
+            collection_issues=(),
+            collection_finished=True,
+            phases=tuple(
+                PhaseResult(
+                    node_id=node.node_id,
+                    phase=phase,
+                    outcome="passed",
+                    expected_failure=False,
+                    skip_reason=None,
+                    elapsed_seconds=seconds,
+                )
+                for node in plan.nodes
+                for phase in ("setup", "call", "teardown")
+            ),
+            exit_status=0,
+            elapsed_seconds=seconds,
+        ),
+    )
+    size = len(receipt.model_dump_json().encode())
+    if size > MAX_ARTIFACT_BYTES:
+        raise ValueError(
+            f"serial native report needs about {size} bytes, more than {MAX_ARTIFACT_BYTES}; "
+            "shorten the test identities before the serial run"
+        )
+
+
 def run_shard(plan: TestPlan, shard: str, output: Path, diagnostics: Path) -> None:
     if plan.epoch != current_epoch():
         raise ValueError("shard epoch is stale")
     if shard == "serial":
+        _admit_serial_report_size(plan)
         files: tuple[str, ...] = UNIVERSE
         expected = plan.nodes
     else:
@@ -325,7 +377,11 @@ def run_shard(plan: TestPlan, shard: str, output: Path, diagnostics: Path) -> No
         files,
         report_path,
         coverage=coverage_path,
-        timeout=3_600 if shard == "serial" else NATIVE_TEST_SHARD_TIMEOUT_SECONDS,
+        timeout=(
+            SERIAL_QUALIFICATION_TIMEOUT_SECONDS
+            if shard == "serial"
+            else NATIVE_TEST_SHARD_TIMEOUT_SECONDS
+        ),
     )
     native = NativeReport.model_validate_json(artifact_bytes(report_path))
     empty_files = admit_collection(native, plan.candidate_files if shard == "serial" else files)

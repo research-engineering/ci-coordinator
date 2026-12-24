@@ -101,8 +101,9 @@ repository-quality job. Compare complete identities/outcomes with same-head
 serial qualification; do not turn the historical 6,831 count into a constant.
 
 For the manual serial comparison only, align its process deadline with the
-observed full-universe cost: 3600 seconds inside a 75-minute job. The previous
-2400-second limit stopped run `35940367926` at 83% despite successful normal
+observed full-universe cost: 5400 seconds inside a 105-minute job, as measured in
+[CI assurance convergence](ci-assurance-convergence.md#failed-execution-and-mutation).
+The first 2400-second limit stopped run `35940367926` at 83% despite successful normal
 shards; their shard-session time totalled 2819.67 seconds and recorded test
 phases totalled 2733.90 seconds. Keep the same complete
 collection, outcome/coverage comparisons and terminal timeout failure. Update

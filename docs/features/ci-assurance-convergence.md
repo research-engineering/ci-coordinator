@@ -126,7 +126,11 @@ only its 25 slowest phases, while the native report retains every phase and
 duration. Oversized header/configuration fixtures use explicit case IDs instead
 of embedding their full payloads into native identities and reports. Their
 payloads, assertions and test count are unchanged; native identities remain
-bound to the current source epoch. Console limits do not relax outcome
+bound to the current source epoch. Collection admission rejects a node ID longer
+than 100,000 UTF-8 bytes, and a serial run projects its complete receipt from the
+frozen plan before it starts pytest: a report that cannot fit the 32 MiB artifact
+bound is refused at once instead of after the whole run. The projection is not a
+gate for ordinary shards. Console limits do not relax outcome
 admission. Keeping the complete captured buffer in the console was simpler but
 made receipt preservation depend on publishing potentially large output first.
 The bounded alternative adds byte accounting and preserves a more useful
@@ -136,15 +140,18 @@ phase evidence becomes incomplete or retained failure tails cannot diagnose an
 actual failure.
 Nonserial native test processes use the existing 900-second test-process budget
 inside their 20-minute job. The manually requested serial qualification uses a
-3600-second process budget inside a 75-minute job; normal PR shards and their
+5400-second process budget inside a 105-minute job; normal PR shards and their
 gate are unchanged. On source `9a26f1b`, run `35940367926` reached only 83% by
 the former 2400-second deadline. The same-head eleven shards recorded 2819.67
 seconds of total shard-session time and 2733.90 seconds of test phases. The
 prior run on `9939a25` emitted the test-loop-finished marker at 2340.82 seconds
 since session start, with the session-finished marker at 2342.61 seconds.
 Neither shard measure is a serial runtime bound, but these observations falsify
-a reliable 2400-second budget.
-The new finite budget provides about 28% headroom over measured shard-session time;
+a reliable 2400-second budget. The following 3600-second budget passed once at
+3014.97 seconds for 12,618 nodes. The universe has since grown past 16,000 nodes:
+in the hosted ARM runs `36714249982` and `36718317931` the eleven shard steps
+already took 3327 and 3363 seconds in total, which leaves that budget no reserve.
+The current finite budget is about 60% above those step totals;
 the outer job retains 900 seconds beyond it for setup and comparison. A timeout
 still fails closed, and success on a fresh exact head remains to be observed.
 Pytest's native faulthandler emits a stack after
@@ -209,13 +216,6 @@ history identity fails when history is required. Tree-only manual inspection
 must not claim intermediate-commit coverage. A candidate-owned ignore file or
 scanner configuration must not silently override the admitted scanner policy.
 
-The action resolves its own packaged tooling through the action source path;
-it never assumes that caller checkout contains the platform implementation.
-General quality jobs use read-only contents access and no product credentials.
-This interface can later move to a shared repository without moving product
-fixtures or changing their meaning.
-
-The reusable `source-assurance.yml` derives required PR/merge-group history
 The packaged policy is self-contained. It carries the default rules of the
 pinned Gitleaks version without the upstream global path list, because that list
 makes the scanner skip lock files, Go module files, images and fonts while the
@@ -225,6 +225,13 @@ the copy. A `go.sum` line that is exactly a module, a version and an `h1:`
 SHA-256 is not a secret for the generic heuristic rule; provider-specific rules
 still apply to it.
 
+The action resolves its own packaged tooling through the action source path;
+it never assumes that caller checkout contains the platform implementation.
+General quality jobs use read-only contents access and no product credentials.
+This interface can later move to a shared repository without moving product
+fixtures or changing their meaning.
+
+The reusable `source-assurance.yml` derives required PR/merge-group history
 from the event and accepts only an optional manual base input. Its action uses
 GitHub Cloud's `$/` reference to bind the action to the defining workflow's
 repository and running commit. This interface is not qualified for GitHub

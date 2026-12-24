@@ -480,7 +480,7 @@ def test_workflow_matrix_and_required_join_match_the_partition_exactly() -> None
     root = Path(__file__).resolve().parents[2]
     jobs = YAML(typ="safe").load(root / ".github/workflows/python-persistence.yml")["jobs"]
     serial = jobs["serial-qualification"]
-    assert serial["timeout-minutes"] == 75
+    assert serial["timeout-minutes"] == 105
     assert serial["if"] == (
         "${{ github.event_name == 'workflow_dispatch' && inputs.serial_qualification }}"
     )
