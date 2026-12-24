@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -11,6 +12,7 @@ import selectors
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,8 +20,8 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
-from dataclasses import asdict
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -64,7 +66,13 @@ _ROOT = Path(__file__).resolve().parents[2]
 _BUILD_SECONDS = 120.0
 _CONTROLLER_SECONDS = 180.0
 _SOURCE_LIMIT = 131_072
+_OUTPUT_LIMIT = 131_072
 _LABEL = "io.ci-coordinator.root-digest"
+# Linux 6.15 keeps the exit status of a reaped process readable through its pidfd:
+# PIDFD_GET_INFO with PIDFD_INFO_EXIT fills the last field of `struct pidfd_info` v0.
+_PIDFD_GET_INFO = 0xC040FF0B
+_PIDFD_INFO_EXIT = 1 << 3
+_PIDFD_INFO = struct.Struct("=Q52xi")
 type FiniteProvider = Literal["debug", "up"]
 
 
@@ -545,10 +553,88 @@ def verify_watch_batch(
         barrier.close()
 
 
+@dataclass(frozen=True, slots=True)
+class _LiveProvider:
+    """One admitted provider child: its stable pidfd and its held output."""
+
+    identity: InstanceIdentity
+    handle: int
+    output: tuple[int, ...]
+    admitted_at: float
+
+    def require_alive(self, observed: str) -> None:
+        with selectors.DefaultSelector() as selector:
+            selector.register(self.handle, selectors.EVENT_READ)
+            if not selector.select(0):
+                return
+        elapsed_ms = int((time.monotonic() - self.admitted_at) * 1_000)
+        try:
+            _require_provider_lease(self.identity)
+            lease = "held"
+        except WatchClientWitnessError:
+            lease = "released"
+        raise WatchClientWitnessError(
+            "native_provider_lifetime_unobserved",
+            observation={
+                "providerObservation": observed,
+                "providerElapsedMs": str(elapsed_ms),
+                "providerExit": _provider_exit(self.handle),
+                "providerOutputBytes": str(self.unread_output()),
+                "mutationLease": lease,
+            },
+        )
+
+    def unread_output(self) -> int:
+        """Consume and count what the dead controller left unread; never retain the text."""
+        total = 0
+        for descriptor in self.output:
+            with suppress(BlockingIOError):
+                while total < _OUTPUT_LIMIT and (chunk := os.read(descriptor, 4096)):
+                    total += len(chunk)
+        return total
+
+
+def _provider_exit(handle: int) -> str:
+    """Name the exit of a provider that is not our child, so that no wait can report it."""
+    deadline = time.monotonic() + 1
+    while True:
+        info = bytearray(_PIDFD_INFO.pack(_PIDFD_INFO_EXIT, 0))
+        try:
+            fcntl.ioctl(handle, _PIDFD_GET_INFO, info)
+        except OSError:
+            return "unavailable"
+        mask, status = _PIDFD_INFO.unpack(info)
+        if mask & _PIDFD_INFO_EXIT:
+            return str(os.waitstatus_to_exitcode(status))
+        if time.monotonic() >= deadline:
+            return "unreaped"
+        time.sleep(0.02)
+
+
+@contextmanager
+def _held_output(streams: Path) -> Iterator[tuple[int, ...]]:
+    """Keep the captured output of a provider readable after its controller dies.
+
+    Compose reports build progress on its standard output, and a Go program ends on
+    a write to a standard stream without a reader. The barrier holds one image only:
+    another image of the same build can still report. Without this reader, timing
+    decides whether the provider survives long enough to observe its lease.
+    """
+    with ExitStack() as resources:
+        descriptors = []
+        for stream in ("1", "2"):
+            descriptor = os.open(streams / stream, os.O_RDONLY | os.O_NONBLOCK)
+            resources.callback(os.close, descriptor)
+            if not stat.S_ISFIFO(os.fstat(descriptor).st_mode):
+                raise WatchClientWitnessError("native_provider_output_unproved")
+            descriptors.append(descriptor)
+        yield tuple(descriptors)
+
+
 @contextmanager
 def _live_provider_child(
-    controller: subprocess.Popen[bytes], epoch: dict[str, str]
-) -> Iterator[int]:
+    identity: InstanceIdentity, controller: subprocess.Popen[bytes], epoch: dict[str, str]
+) -> Iterator[_LiveProvider]:
     """Observe one actual Linux child through a pidfd, never use a PID to signal.
 
     The PID is read only from this live Popen controller's direct-child list.
@@ -572,17 +658,13 @@ def _live_provider_child(
             or controller.poll() is not None
         ):
             raise WatchClientWitnessError("native_provider_child_unproved")
-        _require_live_provider(descriptor)
-        yield descriptor
+        with _held_output(Path(f"/proc/{child_id}/fd")) as output:
+            provider = _LiveProvider(identity, descriptor, output, time.monotonic())
+            # Still alive after both opens, so the PID named this provider in each path.
+            provider.require_alive("before-controller-death")
+            yield provider
     finally:
         os.close(descriptor)
-
-
-def _require_live_provider(descriptor: int) -> None:
-    with selectors.DefaultSelector() as selector:
-        selector.register(descriptor, selectors.EVENT_READ)
-        if selector.select(0):
-            raise WatchClientWitnessError("native_provider_lifetime_unobserved")
 
 
 def _require_provider_lease(identity: InstanceIdentity) -> None:
@@ -616,12 +698,12 @@ def verify_finite_provider_batch(
             if messages.read() != {"mutationRootDigest": identity.root_digest}:
                 raise WatchClientWitnessError(f"native_{provider}_controller_lease_unproved")
             barrier.wait()
-            with _live_provider_child(controller, epoch) as child:
+            with _live_provider_child(identity, controller, epoch) as child:
                 _require_provider_lease(identity)
                 controller.kill()
                 if controller.wait(timeout=5) != -signal.SIGKILL:
                     raise WatchClientWitnessError(f"native_{provider}_controller_death_unproved")
-                _require_live_provider(child)
+                child.require_alive("after-controller-death")
                 _require_provider_lease(identity)
                 _assert_fenced(identity)
                 independent = _assert_independent_root(identity, invocation)
@@ -633,12 +715,13 @@ def verify_finite_provider_batch(
                     raise WatchClientWitnessError(f"native_{provider}_retention_unproved")
                 # Read-only provider work separates two observed points; no
                 # elapsed sleep is used as a claim that the child stayed alive.
-                _require_live_provider(child)
+                child.require_alive("after-independent-mutation")
                 _require_provider_lease(identity)
                 return {
                     **epoch,
                     "inFlightBarrier": "buildkit-http-request",
                     "providerLifetime": "live-owned-pidfd",
+                    "providerOutputBytes": child.unread_output(),
                     "mutationDescriptorRetained": True,
                     "controllerExitCode": controller.returncode,
                     "retained": True,
@@ -751,6 +834,8 @@ def verify_isolated_abandonment(
         retained["probeReason"] = (
             error.reason if isinstance(error, WatchClientWitnessError) else type(error).__name__
         )
+        if isinstance(error, WatchClientWitnessError):
+            retained.update(error.observation)
         if identity is not None:
             inspection = inspect_watch(identity)
             retained.update({"watchPhase": inspection.phase, "watchReason": inspection.reason})
