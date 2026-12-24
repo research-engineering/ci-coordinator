@@ -5,7 +5,10 @@ import os
 from alembic import context
 from sqlalchemy import engine_from_config, pool, text
 
-from ci_coordinator.persistence.compatibility_fence import FIXED_TRANSACTION_SETTINGS_SQL
+from ci_coordinator.persistence.compatibility_fence import (
+    CLEAR_TRANSACTION_TIMEOUT_SQL,
+    FIXED_TRANSACTION_SETTINGS_SQL,
+)
 from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
 from ci_coordinator.persistence.migration_settings import (
     config_parser_url,
@@ -39,6 +42,7 @@ def run_migrations_online() -> None:
             effective_isolation = connection.scalar(text("SHOW transaction_isolation"))
             if effective_isolation != profile.isolation_expected_value:
                 raise RuntimeError("database migration transaction is not READ COMMITTED")
+            connection.execute(text(CLEAR_TRANSACTION_TIMEOUT_SQL))
             connection.execute(
                 text(
                     f"SELECT {FIXED_TRANSACTION_SETTINGS_SQL}, "

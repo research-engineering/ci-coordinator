@@ -13,7 +13,10 @@ from psycopg import Connection, Cursor, sql
 from ci_coordinator.persistence.ci_economics_collection_codec import (
     COLLECTION_TRANSITION_COLUMNS,
 )
-from ci_coordinator.persistence.compatibility_fence import FIXED_TRANSACTION_SETTINGS_SQL
+from ci_coordinator.persistence.compatibility_fence import (
+    CLEAR_TRANSACTION_TIMEOUT_SQL,
+    FIXED_TRANSACTION_SETTINGS_SQL,
+)
 from ci_coordinator.persistence.compatibility_profile import (
     CompatibilityProfile,
     load_bundled_profile,
@@ -415,6 +418,7 @@ def _configure_and_lock(
     timeouts = profile.migration_timeouts if exclusive else profile.participant_timeouts
     # PostgreSQL rejects this statement once the transaction reads at another level.
     cursor.execute(f"SET TRANSACTION ISOLATION LEVEL {profile.isolation_level}")
+    cursor.execute(CLEAR_TRANSACTION_TIMEOUT_SQL)
     cursor.execute(
         f"SELECT {FIXED_TRANSACTION_SETTINGS_SQL}, "
         "pg_catalog.set_config('lock_timeout', %s, true), "

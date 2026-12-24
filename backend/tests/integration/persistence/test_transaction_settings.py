@@ -17,8 +17,10 @@ from alembic.script import ScriptDirectory
 from psycopg import sql
 from sqlalchemy import select, text, update
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 
 from ci_coordinator.ci_economics.history_commands import HistoryConfigured
+from ci_coordinator.persistence import compatibility_profile
 from ci_coordinator.persistence.ci_history_control_codec import (
     decode_history_scan,
     encode_history_scan,
@@ -26,8 +28,12 @@ from ci_coordinator.persistence.ci_history_control_codec import (
 from ci_coordinator.persistence.compatibility_fence import (
     CompatibilityFenceMode,
     acquire_compatibility_fence,
+    configure_transaction_timeouts,
 )
-from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
+from ci_coordinator.persistence.compatibility_profile import (
+    CompatibilityTimeouts,
+    load_bundled_profile,
+)
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.migration_settings import (
     config_parser_url,
@@ -59,6 +65,8 @@ _FIXED_SETTINGS = {
 _SHOW_SETTINGS = "SELECT " + ", ".join(
     f"pg_catalog.current_setting('{name}')" for name in _FOREIGN_SETTINGS
 )
+_SHORT_TIMEOUTS = CompatibilityTimeouts(100, 900, 1_000)
+
 type Execute = Callable[[LiteralString], object]
 type TransactionBody = Callable[[Execute], object]
 
@@ -164,7 +172,7 @@ def _in_access_provisioning(database_url: str, body: TransactionBody) -> None:
         psycopg.connect(to_psycopg_connection_string(database_url)) as connection,
         connection.cursor() as cursor,
     ):
-        _configure_and_lock(cursor, load_bundled_profile(), exclusive=True)
+        _configure_and_lock(cursor, compatibility_profile.load_bundled_profile(), exclusive=True)
         body(lambda statement: _single_value(cursor.execute(statement)))
 
 
@@ -213,6 +221,44 @@ def test_exclusive_transactions_read_rows_committed_while_they_waited_for_the_fe
         participant.commit()
         waiting.result(timeout=30)
     assert visible == [True]
+
+
+def _in_participant(database_url: str, body: TransactionBody) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(database_url)
+        try:
+            async with engine.begin() as connection:
+                await configure_transaction_timeouts(connection, _SHORT_TIMEOUTS)
+                await connection.run_sync(
+                    lambda sync: body(
+                        lambda statement: sync.exec_driver_sql(statement).scalar_one()
+                    )
+                )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("run", (_in_participant, _in_migration, _in_access_provisioning))
+def test_the_profile_transaction_limit_replaces_a_longer_default(
+    postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    run: Callable[[str, TransactionBody], None],
+) -> None:
+    profile = replace(load_bundled_profile(), migration_timeouts=_SHORT_TIMEOUTS)
+    monkeypatch.setattr(compatibility_profile, "load_bundled_profile", lambda: profile)
+    database_url = _with_session_defaults(postgres_database_url, "-ctransaction_timeout=1h")
+    completed: list[object] = []
+
+    def body(execute: Execute) -> None:
+        assert execute("SHOW transaction_timeout") == "1s"
+        completed.append(execute("SELECT pg_sleep(0.6)"))
+        execute("SELECT pg_sleep(0.6)")
+
+    with pytest.raises((psycopg.Error, DBAPIError), match="transaction timeout"):
+        run(database_url, body)
+    assert len(completed) == 1
 
 
 def _with_session_defaults(database_url: str, options: str) -> str:

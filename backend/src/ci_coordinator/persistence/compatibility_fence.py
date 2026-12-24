@@ -32,6 +32,12 @@ FIXED_TRANSACTION_SETTINGS_SQL: Final = (
     "pg_catalog.set_config('standard_conforming_strings', 'on', true)"
 )
 
+# PostgreSQL keeps counting from the first transaction_timeout it saw, so a limit takes effect only
+# after a server, database, role or connection default has been cleared by an earlier statement.
+CLEAR_TRANSACTION_TIMEOUT_SQL: Final = (
+    "SELECT pg_catalog.set_config('transaction_timeout', '0', true)"
+)
+
 
 class CompatibilityFenceMode(Enum):
     PARTICIPANT = "participant"
@@ -44,6 +50,7 @@ async def configure_transaction_timeouts(
 ) -> None:
     """Set the complete local settings and timeout profile before waiting on the fence."""
     try:
+        await connection.execute(text(CLEAR_TRANSACTION_TIMEOUT_SQL))
         await connection.execute(
             text(
                 f"SELECT {FIXED_TRANSACTION_SETTINGS_SQL}, "

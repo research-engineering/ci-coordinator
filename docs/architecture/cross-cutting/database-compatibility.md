@@ -130,7 +130,10 @@ coherence rule. See the [snapshot decision](../../features/database-observation-
 
 The profile owns positive participant and migration timeout values satisfying
 `0 < lock_timeout < statement_timeout < transaction_timeout`. PostgreSQL value
-`0` disables these guards and is rejected before lock acquisition.
+`0` disables these guards and is rejected before lock acquisition. A default
+`transaction_timeout` starts its timer when the transaction begins, and a later
+value does not restart it. One statement therefore clears the default before the
+next one sets the profile limit.
 
 The same statement fixes the settings that change the meaning of coordinator
 SQL: `TimeZone` is `UTC`, `DateStyle` is `ISO, MDY`, `IntervalStyle` is
