@@ -83,7 +83,9 @@ witness remains necessary; a bundler-only pass is insufficient.
 - Measured and selected job counts accompany daily values and forecast-period
   history. Missing duration, inconsistent timing and excluded conflicts remain
   separate. A complete retained attempt population does not establish complete
-  timing samples. Forecast periods have no fabricated observation support.
+  timing samples. Each day states how many of its retained attempts have complete
+  job evidence, and an incomplete day has its own marker shape. Forecast periods
+  have no fabricated observation support.
 - Historical records use keyset pagination. After returning from a run or
   another view, the filter form shows the filter still applied to the listed
   records. Jobs and available details are loaded for an explicit selected

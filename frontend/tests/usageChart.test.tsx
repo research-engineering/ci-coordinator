@@ -149,6 +149,7 @@ test.each([
   { sampleCount: 2, populationCount: 1 },
   { sampleCount: -1, populationCount: 1 },
   { sampleCount: 0.5, populationCount: 1 },
+  { attempts: { complete: 2, retained: 1 } },
 ])("rejects contradictory support %#", (support) => {
   render(
     <UsageChart

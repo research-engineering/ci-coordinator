@@ -10,6 +10,7 @@ export interface UsagePoint {
   readonly upper?: number | null;
   readonly sampleCount?: number;
   readonly populationCount?: number;
+  readonly attempts?: { readonly complete: number; readonly retained: number };
   readonly onInspect?: () => void;
 }
 
@@ -22,6 +23,16 @@ const compactNumbers = new Intl.NumberFormat("en-US", {
   notation: "compact",
   maximumFractionDigits: 1,
 });
+
+function isIncomplete({ attempts }: UsagePoint) {
+  return attempts !== undefined && attempts.complete < attempts.retained;
+}
+
+function coverage({ attempts }: UsagePoint) {
+  if (attempts === undefined) return "Unavailable";
+  if (attempts.retained === 0) return "No retained attempts";
+  return `${numbers.format(attempts.complete)} of ${numbers.format(attempts.retained)} attempts complete`;
+}
 
 export function UsageChart({
   title,
@@ -54,7 +65,8 @@ export function UsageChart({
           (!Number.isSafeInteger(point.sampleCount) ||
             !Number.isSafeInteger(point.populationCount) ||
             point.sampleCount < 0 ||
-            point.sampleCount > point.populationCount)),
+            point.sampleCount > point.populationCount)) ||
+        (point.attempts !== undefined && point.attempts.complete > point.attempts.retained),
     ) ||
     points.some(
       (point) =>
@@ -75,6 +87,8 @@ export function UsageChart({
   const y = (value: number) => HEIGHT - (value / maximum) * HEIGHT;
   const hasEstimate = points.some((point) => point.estimate != null);
   const hasSupport = points.some((point) => point.sampleCount !== undefined);
+  const hasCoverage = points.some((point) => point.attempts !== undefined);
+  const hasIncomplete = points.some((point) => point.observed != null && isIncomplete(point));
   const hasInspection = points.some((point) => point.onInspect !== undefined);
   const tickIndexes = [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])];
   const lastPage = Math.max(0, Math.ceil(points.length / PAGE_SIZE) - 1);
@@ -143,7 +157,9 @@ export function UsageChart({
             >
               <title id={`${id}-description`}>
                 Observed values{hasEstimate ? " and informational estimates" : ""}. Missing
-                measurements are gaps. Exact values follow in the data table.
+                measurements are gaps.
+                {hasIncomplete ? " Square markers have incomplete job evidence." : ""} Exact values
+                follow in the data table.
               </title>
               {[0, HEIGHT / 2, HEIGHT].map((height) => (
                 <path key={height} className="usage-grid" d={`M0,${height} H${WIDTH}`} />
@@ -167,7 +183,22 @@ export function UsageChart({
               )}
               <path className="usage-observed" d={line("observed")} />
               {points.map((point, index) =>
-                point.observed == null ? null : (
+                point.observed == null ? null : isIncomplete(point) ? (
+                  <g key={point.label} className="usage-incomplete-point">
+                    <title>
+                      {point.label}: {numbers.format(point.observed)} {unit}; incomplete job
+                      evidence, {coverage(point)}
+                    </title>
+                    {/* Square caps of zero-length strokes keep their shape in the stretched viewBox. */}
+                    {["usage-incomplete-edge", "usage-incomplete-center"].map((part) => (
+                      <path
+                        key={part}
+                        className={part}
+                        d={`M${x(index)},${y(point.observed ?? 0)} l0.01,0`}
+                      />
+                    ))}
+                  </g>
+                ) : (
                   <circle
                     key={point.label}
                     className="usage-observed-point"
@@ -196,6 +227,12 @@ export function UsageChart({
               <i className="usage-observed-key" aria-hidden="true" />
               Observed
             </span>
+            {hasIncomplete ? (
+              <span>
+                <i className="usage-incomplete-key" aria-hidden="true" />
+                Incomplete job evidence
+              </span>
+            ) : null}
             {hasEstimate ? (
               <span>
                 <i className="usage-estimate-key" aria-hidden="true" />
@@ -220,6 +257,11 @@ export function UsageChart({
                   <th scope="col">Period</th>
                   <th scope="col">Observed</th>
                   {hasSupport ? <th scope="col">{supportLabel}</th> : null}
+                  {hasCoverage ? (
+                    <th scope="col">
+                      Job evidence (retained attempts, before job or category filter)
+                    </th>
+                  ) : null}
                   {hasEstimate ? (
                     <>
                       <th scope="col">Estimate</th>
@@ -243,6 +285,7 @@ export function UsageChart({
                           : `${numbers.format(point.sampleCount)} / ${numbers.format(point.populationCount ?? 0)}`}
                       </td>
                     ) : null}
+                    {hasCoverage ? <td>{coverage(point)}</td> : null}
                     {hasEstimate ? (
                       <>
                         <td>

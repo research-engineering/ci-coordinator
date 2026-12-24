@@ -42,6 +42,11 @@ No rate, billing or causal attribution is invented.
 
 Every finite observed point has a visible marker, including zero and singleton
 series. Null observations have no marker and still interrupt line segments.
+A day with fewer complete than retained attempts has a square marker, whose
+title and legend entry name the incomplete job evidence, instead of the round
+one. For every metric the table states complete and retained attempts per day,
+counted before job and category filters. A sample ratio cannot replace that
+column: its population holds retained jobs only.
 Markers and strokes remain legible when the viewBox is horizontally scaled;
 safe native titles expose the date/value. Keep the existing finite coordinate
 space, geometry admission, forecast distinction and bounded accessible table.

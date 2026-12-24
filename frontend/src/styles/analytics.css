@@ -84,6 +84,18 @@
   stroke-width: 3;
   vector-effect: non-scaling-stroke;
 }
+.usage-incomplete-point path {
+  stroke-linecap: square;
+  vector-effect: non-scaling-stroke;
+}
+.usage-incomplete-edge {
+  stroke: var(--warning);
+  stroke-width: 11;
+}
+.usage-incomplete-center {
+  stroke: var(--surface);
+  stroke-width: 5;
+}
 .usage-estimate {
   stroke: var(--text-muted);
   stroke-dasharray: 6 5;
@@ -119,6 +131,11 @@
 .usage-legend .usage-estimate-key {
   border-color: var(--text-muted);
   border-top-style: dashed;
+}
+.usage-legend .usage-incomplete-key {
+  width: 11px;
+  height: 11px;
+  border: 3px solid var(--warning);
 }
 .usage-data summary {
   cursor: pointer;
