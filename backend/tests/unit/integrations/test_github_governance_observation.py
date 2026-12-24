@@ -77,6 +77,33 @@ def test_reader_follows_only_exact_sequential_pagination_and_sorts_provider_orde
     assert [rule.rule_type for rule in result.rules] == ["a-rule", "z-rule"]
 
 
+@pytest.mark.parametrize("complete", (True, False))
+def test_reader_never_returns_its_ten_page_prefix_as_the_complete_rule_set(complete: bool) -> None:
+    pages: list[int] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path != RULES_PATH:
+            return _provider_response(request, rules=())
+        page = int(request.url.params["page"])
+        pages.append(page)
+        rules = [_rule(f"rule-{page}-{index}") for index in range(100)]
+        if page == 10 and complete:
+            return _response(_json(rules))
+        return _response(
+            _json(rules),
+            link=f'<https://api.github.com{RULES_PATH}?page={page + 1}&per_page=100>; rel="next"',
+        )
+
+    result = asyncio.run(_read(_factory(_private_key(), httpx.MockTransport(handler))))
+
+    assert pages == list(range(1, 11))
+    if complete:
+        assert isinstance(result, GovernanceState)
+        assert len(result.rules) == 1_000
+    else:
+        assert result == GovernanceObservationUnavailable("observation_limit_exceeded")
+
+
 @pytest.mark.parametrize(
     ("mutation", "expected_reason"),
     [
