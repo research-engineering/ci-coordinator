@@ -136,6 +136,12 @@ admission can recompute its digest. They use `Cache-Control: no-store`.
 Provider text remains inert. A stale authority, scope, observation, baseline,
 or request generation cannot overwrite newer UI state.
 
+A lost, unreadable or `unavailable` answer does not prove that the approval was
+not retained. The browser then reports the outcome as unconfirmed, keeps the
+exact command and offers an explicit retry with its original operation id. A
+refusal of that retry does not end the uncertainty, because authorization runs
+before the replay lookup; only a completed result or fresh evidence does.
+
 ## 7. Ownership
 
 | Surface                                                                 | Responsibility                                                 |

@@ -36,6 +36,7 @@ export function GovernanceBaselineApprovalControl({
   const admittedReason = governanceBaselineReasonIsAdmitted(reason);
   const submitting = submission.kind === "submitting";
   const result = submission.kind === "settled" ? submission.result : undefined;
+  const uncertain = submission.kind === "settled" && submission.uncertain;
   return (
     <form
       className="governance-baseline-approval"
@@ -85,10 +86,13 @@ export function GovernanceBaselineApprovalControl({
           role="alert"
         >
           <AlertTriangle aria-hidden="true" />
-          <span>{failureLabel(result.kind)}</span>
-          {result.kind === "overloaded" ||
-          result.kind === "unavailable" ||
-          result.kind === "network-failure" ? (
+          <span>
+            {failureLabel(result.kind)}
+            {uncertain
+              ? ". The approval outcome is unconfirmed; retry repeats the same operation."
+              : null}
+          </span>
+          {uncertain || result.kind === "overloaded" ? (
             <button
               type="button"
               className="icon-button"
@@ -140,6 +144,6 @@ function failureLabel(
     case "invalid-response":
       return "Baseline response rejected";
     case "network-failure":
-      return "Baseline endpoint could not be reached";
+      return "No baseline response received";
   }
 }
