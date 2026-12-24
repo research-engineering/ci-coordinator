@@ -110,6 +110,9 @@ or attacker-directed provider response cannot establish `Trusted(token)`.
 The provider stores at most one refresh task. Callers await it through a shield,
 so cancellation of one waiter cannot cancel the shared request. A cancelled
 transport result is typed failure, is never cached, and is backoff-throttled.
+Every failure keeps its completion time: backoff starts there, and a failure
+that no waiter consumed is retired by the next lookup instead of being returned
+or starting a new backoff.
 Replacement is whole-snapshot only: no request observes a partially merged or
 mutated key set.
 
@@ -162,7 +165,9 @@ cache transition logic.
   ids reject the response;
 - exactly 64 raw entries are admitted when otherwise valid, while 65 are
   rejected before per-entry filtering;
-- cancellation of one waiter does not cancel another caller's shared refresh.
+- cancellation of one waiter does not cancel another caller's shared refresh;
+- a refresh failure abandoned by every waiter neither delays recovery beyond its
+  own backoff nor is returned after it;
 - close drains an in-flight refresh, rejects later work, publishes no late
   snapshot, and remains idempotent.
 - a partially failed HTTP close becomes successful on repeat without releasing

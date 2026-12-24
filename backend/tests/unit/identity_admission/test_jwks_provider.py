@@ -42,13 +42,13 @@ class ScriptedTransport:
 
 @dataclass
 class GatedTransport:
-    result: JwksFetchResponse
+    result: JwksFetchResponse | JwksTransportFailure
     started: asyncio.Event = field(default_factory=asyncio.Event)
     release: asyncio.Event = field(default_factory=asyncio.Event)
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     calls: int = 0
 
-    async def fetch(self) -> JwksFetchResponse:
+    async def fetch(self) -> JwksFetchResponse | JwksTransportFailure:
         self.calls += 1
         task = asyncio.current_task()
         assert task is not None
@@ -358,6 +358,40 @@ def test_detached_refresh_retains_response_age_and_recovers(
 
             clock.value = max(clock.value, 350.0)
             assert await provider.probe() is None
+            assert transport.calls == 2
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("entrypoint", ["lookup", "probe"])
+def test_abandoned_refresh_failure_ages_from_its_completion(
+    entrypoint: Literal["lookup", "probe"],
+) -> None:
+    async def scenario() -> None:
+        clock = ManualMonotonicClock()
+        transport = GatedTransport(JwksTransportFailure(kind="timeout", message="deadline elapsed"))
+        provider = CachingJwksProvider(transport, clock, _config())
+        lookup = (
+            provider.probe if entrypoint == "probe" else partial(provider.get_key_set, "current")
+        )
+        try:
+            waiter = asyncio.create_task(lookup())
+            await transport.started.wait()
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            clock.value = 50.0
+            transport.release.set()
+            await transport.finished.wait()
+            transport.result = _response(_jwk("current"))
+
+            clock.value = 79.0
+            _assert_unavailable(await lookup(), "refresh_throttled")
+            assert transport.calls == 1
+            clock.value = 80.0
+            assert not isinstance(await lookup(), JwksUnavailable)
             assert transport.calls == 2
         finally:
             await provider.aclose()
