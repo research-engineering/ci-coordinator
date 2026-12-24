@@ -119,6 +119,52 @@ test.each([
   await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
 });
 
+function sourceFile(text: string) {
+  const bytes = new TextEncoder().encode(text);
+  const file = new File([bytes], "configuration.yaml");
+  Object.defineProperty(file, "arrayBuffer", {
+    configurable: true,
+    value: async () => bytes.slice().buffer,
+  });
+  return file;
+}
+
+test.each([
+  { endings: "CRLF", file: "a: 1\r\nb: 2\r\n", edited: "a: 1\r\nb: 2\r\n# x\r\n#", warned: false },
+  { endings: "LF", file: "a: 1\nb: 2\n", edited: "a: 1\nb: 2\n# x\n#", warned: false },
+  { endings: "mixed", file: "a: 1\r\nb: 2\n", edited: "a: 1\nb: 2\n# x\n#", warned: true },
+  { endings: "CR", file: "a: 1\rb: 2\r", edited: "a: 1\nb: 2\n# x\n#", warned: true },
+])(
+  "an edit keeps $endings line endings or announces their replacement",
+  async ({ file, edited, warned }) => {
+    const requests = routeConfiguration(async () => configJson({}));
+    render(<ConfigurationPage {...props()} />);
+    const submitted = async () => {
+      const count = requests.length;
+      await userEvent.click(screen.getByRole("button", { name: "Validate source" }));
+      await waitFor(() => expect(requests).toHaveLength(count + 1));
+      return JSON.parse((await requests[count]?.clone().text()) ?? "").source;
+    };
+    const warning = () => screen.queryByText(/An edit here replaces every line ending with LF/);
+    await userEvent.upload(screen.getByLabelText("Upload configuration file"), sourceFile(file));
+    const input = screen.getByRole("textbox", { name: "Source" });
+    await waitFor(() => expect(input).not.toHaveValue(""));
+    expect(warning() !== null).toBe(warned);
+    expect(await submitted()).toBe(file);
+    await userEvent.type(input, "# x{Enter}#");
+    expect(await submitted()).toBe(edited);
+    expect(warning() !== null).toBe(warned);
+    await userEvent.upload(
+      screen.getByLabelText("Upload configuration file"),
+      sourceFile("c: 3\n"),
+    );
+    await waitFor(() => expect(input).toHaveValue("c: 3\n"));
+    expect(warning()).not.toBeInTheDocument();
+    await userEvent.type(input, "#{Enter}");
+    expect(await submitted()).toBe("c: 3\n#\n");
+  },
+);
+
 test("registration uncertain command survives tabs and repository sidebar navigation without replay", async () => {
   const commands: unknown[] = [];
   const requests = routeConfiguration(async (request) => {

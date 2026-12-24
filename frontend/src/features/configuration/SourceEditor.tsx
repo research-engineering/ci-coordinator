@@ -11,7 +11,7 @@ import {
   type SourceFormat,
   sourceSchema,
 } from "../../api/configLifecycle/schema";
-import { readSourceFile } from "../../api/configLifecycle/source";
+import { readSourceFile, sourceLineEnding } from "../../api/configLifecycle/source";
 import type { LifecycleFailure } from "../../api/configLifecycle/transport";
 import type { ControlPlaneSession } from "../../api/controlPlaneIdentity/schema";
 import { ConfigurationNotice } from "./ConfigurationNotice";
@@ -30,6 +30,7 @@ export function SourceEditor({
   readonly onRegister: (command: RegistrationCommand) => void;
 }) {
   const [source, setSource] = useState("");
+  const [lineEnding, setLineEnding] = useState(() => sourceLineEnding(""));
   const [format, setFormat] = useState<SourceFormat>("yaml-1.2");
   const [validation, setValidation] = useState<ValidatedSource>();
   const [review, setReview] = useState<RegistrationCommand>();
@@ -93,6 +94,7 @@ export function SourceEditor({
       const text = await readSourceFile(file);
       if (ticket !== generation.current) return;
       setSource(text);
+      setLineEnding(sourceLineEnding(text));
       setBusy(false);
     } catch {
       if (ticket !== generation.current) return;
@@ -147,20 +149,31 @@ export function SourceEditor({
       <textarea
         id="configuration-source-text"
         ref={sourceInput}
-        value={source}
+        value={source.replace(/\r\n?/g, "\n")}
         rows={16}
         spellCheck={false}
         disabled={locked || !active}
         aria-invalid={source.length > 0 && !admitted}
         onChange={(event) => {
           invalidate();
-          setSource(event.target.value);
+          // A text area has only LF line endings, whatever the file had.
+          setSource(
+            lineEnding === "\r\n"
+              ? event.target.value.replaceAll("\n", "\r\n")
+              : event.target.value,
+          );
         }}
       />
       {source.length > 0 && !admitted ? (
         <p role="alert">Source exceeds the UTF-8 limit or contains invalid Unicode.</p>
       ) : null}
       {uploadError ? <p role="alert">{uploadError}</p> : null}
+      {lineEnding ? null : (
+        <p role="status">
+          The uploaded file does not end every line with LF or every line with CRLF. An edit here
+          replaces every line ending with LF; edit the file itself to keep them.
+        </p>
+      )}
       {failure ? <ConfigurationNotice failure={failure} /> : null}
       {validation ? (
         <p role="status">

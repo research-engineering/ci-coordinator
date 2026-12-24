@@ -69,6 +69,10 @@ There is no new parser/editor framework. File admission preserves BOM and line
 endings as bytes, rejects malformed UTF-8 and lone surrogates, and checks the
 2,097,152-byte limit before allocation and after decoding. Editing invalidates
 validation; registration uses the exact captured validation source/format.
+A native textarea returns every line ending as LF. The editor therefore restores
+CRLF after an edit when the uploaded file used only CRLF. A file with several
+kinds of line endings, or with a bare CR, cannot be restored: the page says that
+an edit replaces every line ending with LF. Without an edit its bytes are exact.
 Source and epoch identities use the existing domain-separated SHA-256 contract;
 this checks binding, not policy compilation in the browser.
 Preserving a file BOM does not admit it: the backend explicitly rejects a BOM

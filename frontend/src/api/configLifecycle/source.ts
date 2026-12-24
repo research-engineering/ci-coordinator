@@ -13,6 +13,12 @@ export async function readSourceFile(file: File): Promise<string> {
   return source;
 }
 
+/** The one line ending of a source; undefined when it has several or a bare CR. */
+export function sourceLineEnding(source: string): "\n" | "\r\n" | undefined {
+  if (!source.includes("\r")) return "\n";
+  return /[\r\n]/.test(source.replaceAll("\r\n", "")) ? undefined : "\r\n";
+}
+
 export function exportConfigSource(
   scope: ConfigScope,
   epoch: ConfigEpoch,
