@@ -217,7 +217,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "96dd5a5d123c1c3bd35a137f86ad94f4aacf16c11a75fb5373d6b5007f2dac42"
+          "sourceSha256": "9e31ad83768495c544bdbf2ba1497d1156c57de9840372f8483596b13400294b"
         },
         {
           "requirementId": "REQ-CI-CORE-002",
