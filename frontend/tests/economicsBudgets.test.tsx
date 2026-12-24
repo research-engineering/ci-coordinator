@@ -5,13 +5,14 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BudgetCommand, BudgetPolicy } from "../src/api/ciEconomics/budgetSchema";
 import { BudgetPoliciesPanel } from "../src/features/ciEconomics/BudgetPoliciesPanel";
 import { BudgetSignalsPanel } from "../src/features/ciEconomics/BudgetSignalsPanel";
+import { ReportBudgetControl } from "../src/features/ciEconomics/ReportBudgetControl";
 import {
   budgetPolicies,
   budgetPolicy,
   budgetSignal,
   budgetSignals,
 } from "./economicsBudgetFixture";
-import { ECONOMICS_SCOPE } from "./economicsConsoleFixture";
+import { ECONOMICS_SCOPE, economicsReport } from "./economicsConsoleFixture";
 import { controlPlaneSessionFixture } from "./fixture";
 
 beforeEach(() => vi.stubGlobal("crypto", webcrypto));
@@ -114,6 +115,57 @@ test("an incomplete budget policy names the fields that keep it from being saved
   enter("Maximum (microseconds)", "");
   expect(screen.getByText("Complete these fields to save: Maximum (microseconds).")).toBeVisible();
   expect(save).toBeDisabled();
+});
+
+// Number() reads every one of these as a number that the operator did not write.
+const MALFORMED = [" ", "1e3", "0x10", "+5", "-1", "5.0", "05", " 5", "5 ", "9007199254740992"];
+const ADMITTED = ["0", "300000", "9007199254740991"];
+
+test("a policy maximum admits only a plain whole number", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(budgetPolicies())),
+  );
+  render(<BudgetPoliciesPanel scope={scope} session={session} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Edit backend-cpu" }));
+  const maximum = screen.getByRole("textbox", { name: "Maximum (microseconds)" });
+  for (const [values, admitted] of [
+    [ADMITTED, true],
+    [MALFORMED, false],
+  ] as const)
+    for (const value of values) {
+      fireEvent.change(maximum, { target: { value } });
+      expect(maximum, JSON.stringify(value)).toHaveAttribute("aria-invalid", String(!admitted));
+      const save = screen.getByRole("button", { name: "Save policy" });
+      expect(save.hasAttribute("disabled"), JSON.stringify(value)).toBe(!admitted);
+    }
+});
+
+test("a one-report budget evaluates only a plain whole number", async () => {
+  const maximums: (string | null)[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      maximums.push(new URL(request.url).searchParams.get("maximumUs"));
+      return Response.json({}, { status: 503 });
+    }),
+  );
+  render(<ReportBudgetControl report={economicsReport()} />);
+  const maximum = screen.getByRole("textbox", { name: "Maximum (microseconds)" });
+  const evaluate = screen.getByRole("button", { name: "Evaluate" });
+  expect(evaluate).toBeDisabled();
+  for (const value of MALFORMED) {
+    fireEvent.change(maximum, { target: { value } });
+    expect(evaluate.hasAttribute("disabled"), JSON.stringify(value)).toBe(true);
+    fireEvent.submit(maximum);
+  }
+  expect(maximums).toEqual([]);
+  for (const value of ADMITTED) {
+    fireEvent.change(maximum, { target: { value } });
+    await userEvent.click(evaluate);
+    await screen.findByRole("alert");
+  }
+  expect(maximums).toEqual(ADMITTED);
 });
 
 test("unmount cancels an unfinished budget write", async () => {

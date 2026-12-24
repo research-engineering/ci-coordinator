@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import type { PurposeSettingsCommand } from "../src/api/ciEconomics/purposeSettingsSchema";
@@ -284,6 +284,21 @@ test("read-only administrator cannot save and duplicate mapping remains invalid"
   );
   expect(screen.getByRole("button", { name: "Save analytics settings" })).toBeDisabled();
   expect(screen.getByRole("alert")).toHaveTextContent("Duplicate workflow/job pairs");
+});
+
+test("a mapping admits only a plain positive workflow ID", async () => {
+  await editSettings();
+  const workflow = screen.getByLabelText("Workflow ID 1");
+  const save = screen.getByRole("button", { name: "Save analytics settings" });
+  for (const [admitted, values] of [
+    [true, ["17", "9007199254740991"]],
+    [false, ["", " ", "0", "1e3", "0x11", "+17", "-17", "17.0", "017", " 17", "9007199254740992"]],
+  ] as const)
+    for (const value of values) {
+      fireEvent.change(workflow, { target: { value } });
+      expect(save.hasAttribute("disabled"), JSON.stringify(value)).toBe(!admitted);
+      expect(screen.queryAllByText(/needs a positive workflow ID/)).toHaveLength(admitted ? 0 : 1);
+    }
 });
 
 test("scope and session changes discard the old unknown command", async () => {
