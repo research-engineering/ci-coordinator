@@ -285,9 +285,12 @@ Current activation/v2 supplies required reviewOperationId. Activation loads
 that exact unexpired receipt, never a manifest-only or latest match, and compares its complete expected
 active pointer with current durable state before any provider call. It then
 uses the GitHub App to recheck the recorded reviewer's current repository
-permission. A changed proposal, revision, installation, reviewer, permission,
-profile, baseline, or expiry rejects activation. Provider unavailability
-cannot become approval. The same active-pointer comparison is repeated under
+permission. A built-in role is matched by its name. A custom organization role
+counts as `maintain` or `admin` only when the response states that base
+permission explicitly and its legacy permission agrees; a missing or
+contradictory base permission proves nothing. A changed proposal, revision,
+installation, reviewer, permission, profile, baseline, or expiry rejects
+activation. Provider unavailability cannot become approval. The same active-pointer comparison is repeated under
 the final repository lock before mutation.
 
 ## 7. State Machines
