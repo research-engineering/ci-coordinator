@@ -9,9 +9,11 @@ from scripts import proofkit_requirements
 from scripts.bounded_git import BoundedGitCommandError, BoundedGitError
 from scripts.proofkit_requirements import (
     _parse_json_report,
+    assert_blocking_requirements_have_executable_tests,
     assert_required_tuple_relation_preserved,
     validate_required_binding_tuples,
 )
+from scripts.proofkit_route_sources import RouteAuthority
 
 
 def _bindings() -> list[dict[str, object]]:
@@ -168,3 +170,81 @@ def test_requirement_commands_reject_duplicate_report_state(command: str) -> Non
 
     with pytest.raises(ValueError, match="duplicate key"):
         _parse_json_report(command, "test-input", source)
+
+
+def _requirement_bindings(*rows: tuple[str, str]) -> dict[str, object]:
+    return {
+        "requirements": [
+            {"requirementId": "REQ-CI-CORE-001", "claimLevel": "blocking"},
+            {"requirementId": "REQ-CI-CORE-002", "claimLevel": "deferred"},
+        ],
+        "bindings": [
+            {
+                "requirementId": "REQ-CI-CORE-001",
+                "witnessKind": witness_kind,
+                "witnessPath": witness_path,
+            }
+            for witness_kind, witness_path in rows
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("witness_kind", "witness_path"),
+    (
+        ("contract", "docs/architecture/owner.md"),
+        ("contract", "scripts/tests/test_owner.py"),
+        ("technical", "backend/src/ci_coordinator/owner.py"),
+        ("falsification", "scripts/owner_check.py"),
+        ("falsification", "backend/tests/unit/conftest.py"),
+        ("falsification", "backend/tests/unit/owner_support.py"),
+        ("falsification", "scripts/tests/test_owner.json"),
+        ("falsification", "frontend/tests/ownerFixture.ts"),
+    ),
+)
+def test_blocking_requirement_without_an_executable_test_is_rejected(
+    witness_kind: str, witness_path: str
+) -> None:
+    bindings = _requirement_bindings(
+        ("contract", "docs/architecture/other.md"), (witness_kind, witness_path)
+    )
+
+    with pytest.raises(ValueError, match=r"executable test: REQ-CI-CORE-001$"):
+        assert_blocking_requirements_have_executable_tests(bindings)
+
+
+@pytest.mark.parametrize(
+    "witness_path",
+    (
+        "scripts/tests/test_owner.py",
+        "scripts/conformance/owner_test.py",
+        "frontend/tests/owner.test.ts",
+        "frontend/tests/owner.test.tsx",
+        "frontend/tests/browser/owner.spec.ts",
+        "tooling/owner/main_test.go",
+    ),
+)
+def test_blocking_requirement_with_one_executable_test_is_admitted(witness_path: str) -> None:
+    assert_blocking_requirements_have_executable_tests(
+        _requirement_bindings(
+            ("contract", "docs/architecture/owner.md"), ("falsification", witness_path)
+        )
+    )
+
+
+def test_requirements_report_rejects_a_document_only_blocking_requirement(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    authority = RouteAuthority(
+        binding_projection=_requirement_bindings(("contract", "docs/architecture/owner.md")),
+        compact=True,
+        source_count=1,
+    )
+    monkeypatch.setattr(
+        proofkit_requirements, "load_route_authority", lambda *, repo_root: authority
+    )
+
+    with pytest.raises(ValueError, match=r"executable test: REQ-CI-CORE-001$"):
+        proofkit_requirements.requirements_report(
+            repo_root=tmp_path, env={}, proofkit_executable="unused"
+        )

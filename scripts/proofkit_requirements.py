@@ -28,7 +28,10 @@ from scripts.proofkit_retirements import (
     requirement_replacement_pairs,
     retired_proof_owner_paths,
 )
-from scripts.proofkit_route_contract import assert_legacy_relation_preserved
+from scripts.proofkit_route_contract import (
+    assert_legacy_relation_preserved,
+    binds_executable_test,
+)
 from scripts.proofkit_route_sources import RouteAuthority, load_route_authority
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -75,6 +78,7 @@ def requirements_report(
     executable = resolve_proofkit_executable(proofkit_executable)
     route_authority = load_route_authority(repo_root=repo_root)
     bindings = route_authority.binding_projection
+    assert_blocking_requirements_have_executable_tests(bindings)
     feedback_summary = validate_proofkit_feedback_ledger(
         read_json_object(repo_root / "proofkit/adoption-feedback.v1.json"),
         PACKAGE_SPEC,
@@ -292,6 +296,24 @@ def assert_witness_command_catalogs_agree(
                 f"witness command {command_id} environment class is not admitted by its plan"
             )
     return len(binding_ids)
+
+
+def assert_blocking_requirements_have_executable_tests(bindings: Mapping[str, object]) -> None:
+    tested = {
+        _required_string(binding, "requirementId")
+        for binding in _rows(bindings, "bindings")
+        if binds_executable_test(binding)
+    }
+    untested = sorted(
+        requirement_id
+        for requirement in _rows(bindings, "requirements")
+        if requirement.get("claimLevel") == "blocking"
+        and (requirement_id := _required_string(requirement, "requirementId")) not in tested
+    )
+    if untested:
+        raise ValueError(
+            "blocking requirements lack a bound executable test: " + ", ".join(untested)
+        )
 
 
 def assert_required_binding_tuples(

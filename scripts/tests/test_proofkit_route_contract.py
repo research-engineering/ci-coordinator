@@ -126,9 +126,14 @@ def _unsorted_commands(source: JsonObject) -> None:
     cast(list[object], cast(list[object], source["bindings"])[0])[5] = ["verify", "verify"]
 
 
+def _requirement_without_admitted_source(source: JsonObject) -> None:
+    cast(list[object], cast(list[object], source["bindings"])[0])[0] = "002"
+
+
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [
+        (_requirement_without_admitted_source, "references unknown requirement: REQ-CI-CORE-002"),
         (_unknown_command, "references unknown command"),
         (_missing_environment, "omits command environment"),
         (_complete_identity, "must be a suffix"),

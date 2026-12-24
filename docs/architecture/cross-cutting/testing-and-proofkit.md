@@ -74,6 +74,13 @@ in-memory projection is submitted to Proofkit and is never tracked. Proofkit
 owns final structural admission and selective command routing. It MUST fail
 closed when a governed path is unbound, a binding references an absent path or
 command, a requirement has no witness, or a proof-like change cannot be routed.
+Repository requirement admission additionally rejects a blocking requirement
+whose head bindings contain no executable test. An executable test is a
+non-`contract` binding to a file that a native runner collects: `test_*.py`,
+`*_test.py`, `*.test.ts`, `*.test.tsx`, `*.spec.ts`, or `*_test.go`. A document,
+implementation file, fixture, or support module does not satisfy this rule under
+any witness kind. The rule applies only to the head: a historical base remains
+readable even when it predates the rule.
 It MUST NOT claim witness freshness, provider execution, credential authority,
 safe CI omission, merge admission, rollout approval, or production readiness.
 

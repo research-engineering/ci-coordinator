@@ -54,7 +54,7 @@
     {
       "requirementId": "REQ-CI-PROOFKIT-003",
       "ownerId": "ci-coordinator.proofkit-adoption",
-      "invariant": "Every blocking requirement has a proof-binding route that names a scenario, witness id, witness kind, witness path, command id, and environment class before the requirement can be used as implementation or enforcement authority, and every caller-designated critical requirement-path-command tuple is present exactly as declared even when unrelated bindings retain the same path.",
+      "invariant": "Every blocking requirement has a proof-binding route that names a scenario, witness id, witness kind, witness path, command id, and environment class before the requirement can be used as implementation or enforcement authority, every blocking requirement in the admitted head retains at least one non-contract route to a test file that a native test runner collects, so documents, implementation files, fixtures and support modules cannot by themselves make it witness-backed, and every caller-designated critical requirement-path-command tuple is present exactly as declared even when unrelated bindings retain the same path.",
       "claimLevel": "blocking",
       "riskClass": "critical",
       "proofBindingRefs": ["proofkit/requirement-bindings.json"],

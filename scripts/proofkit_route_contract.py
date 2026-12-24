@@ -4,6 +4,7 @@ import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 
 from scripts.proofkit_common import (
     JsonObject,
@@ -29,6 +30,9 @@ ROUTE_SOURCE_BINDING_COLUMNS = (
 SCENARIO_ID_PREFIX = "ci-coordinator.binding.scenario."
 WITNESS_ID_PREFIX = "ci-coordinator.binding.witness."
 
+_EXECUTABLE_TEST_NAME = re.compile(
+    r"(?:test_.+|.+_test)\.py|.+\.test\.tsx?|.+\.spec\.ts|.+_test\.go"
+)
 _REQUIREMENT_PREFIX = re.compile(r"REQ-CI-[A-Z0-9]+(?:-[A-Z0-9]+)*-")
 _LEGACY_ROOT_NON_CLAIMS = (
     "Requirement proof bindings do not execute native witnesses.",
@@ -134,6 +138,19 @@ def assert_legacy_relation_preserved(
         command_count=len(candidate_commands),
         extra_binding_count=len(extras),
         requirement_count=len(candidate_requirements),
+    )
+
+
+def binds_executable_test(binding: Mapping[str, object]) -> bool:
+    """Recognize a falsifier by a name that a native test runner collects.
+
+    The witness kind alone is insufficient: technical and falsification routes also
+    name implementations, fixtures and support modules that cannot reject anything.
+    """
+    name = PurePosixPath(safe_repo_path(binding.get("witnessPath"))).name
+    return (
+        binding.get("witnessKind") != "contract"
+        and _EXECUTABLE_TEST_NAME.fullmatch(name) is not None
     )
 
 
