@@ -137,6 +137,7 @@ def test_irrelevant_file_secret_is_rejected_before_file_access(
     [
         "relative",
         "writable",
+        "group_writable",
         "non_regular",
         "oversized",
         "invalid_utf8",
@@ -167,6 +168,10 @@ def test_runtime_secret_file_rejects_unsafe_or_unbounded_inputs(
     elif case == "nul":
         path.write_bytes(b"database\x00dsn")
         path_text = str(path)
+    elif case == "group_writable":
+        path.write_text("database-dsn", encoding="utf-8")
+        path.chmod(0o620)
+        path_text = str(path)
     else:
         path.write_text("database-dsn", encoding="utf-8")
         path.chmod(0o666)
@@ -192,6 +197,60 @@ def test_runtime_secret_file_allows_one_framing_lf_beyond_the_value_bound(
         load_runtime_settings_from_environment(environment),
         NonEnforcingRuntimeSettings,
     )
+
+
+@pytest.mark.parametrize(
+    ("framing", "retained"), [("", ""), ("\n", ""), ("\n\n", "\n"), ("\r\n", "\r")]
+)
+def test_runtime_secret_file_removes_only_one_framing_lf(
+    tmp_path: Path, framing: str, retained: str
+) -> None:
+    environment = _environment("non_enforcing")
+    value = environment.pop("CI_COORDINATOR_WEBHOOK_SECRET")
+    path = tmp_path / "webhook-secret"
+    path.write_bytes((value + framing).encode("utf-8"))
+    environment["CI_COORDINATOR_WEBHOOK_SECRET_FILE"] = str(path)
+
+    result = load_runtime_settings_from_environment(environment)
+
+    assert isinstance(result, NonEnforcingRuntimeSettings)
+    assert result.webhook_secret.reveal_for_composition() == value + retained
+
+
+@pytest.mark.parametrize("change", ["none", "same_size", "longer", "shorter"])
+def test_runtime_secret_file_rejects_a_change_during_the_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    environment = _environment("non_enforcing")
+    del environment["CI_COORDINATOR_DATABASE_DSN"]
+    path = tmp_path / "database-dsn"
+    path.write_bytes(b"old-value")
+    environment["CI_COORDINATOR_DATABASE_DSN_FILE"] = str(path)
+    written_at = path.stat().st_mtime_ns
+    replacements = {"same_size": b"new-value", "longer": b"new-value-2", "shorter": b"new"}
+    read_descriptor = os.read
+    reads = 0
+
+    def change_after_first_read(descriptor: int, size: int) -> bytes:
+        nonlocal reads
+        content = read_descriptor(descriptor, size)
+        reads += 1
+        if reads == 1 and change in replacements:
+            path.write_bytes(replacements[change])
+            os.utime(path, ns=(written_at + 1_000_000_000, written_at + 1_000_000_000))
+        return content
+
+    monkeypatch.setattr(os, "read", change_after_first_read)
+    result = load_runtime_settings_from_environment(environment)
+
+    assert reads >= 2
+    if change == "none":
+        assert isinstance(result, NonEnforcingRuntimeSettings)
+        assert result.database_dsn.reveal_for_composition() == "old-value"
+    else:
+        assert result == RuntimeSettingsRejection(
+            "invalid_setting_value", "CI_COORDINATOR_DATABASE_DSN_FILE"
+        )
 
 
 def test_runtime_secret_file_maps_descriptor_close_failure_to_typed_rejection(

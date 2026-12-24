@@ -1083,6 +1083,28 @@ def test_structured_log_redaction_admits_closed_compound_credential_aliases(
 @pytest.mark.parametrize(
     "key",
     [
+        "authorizationHeader",
+        "browserCookie",
+        "clientSecret",
+        "databaseDsn",
+        "databasePassword",
+        "keyfilePassphrase",
+        "oauthCode",
+        "pkceVerifier",
+        "providerCredential",
+        "refreshToken",
+        "reviewerSession",
+        "webhookSignature",
+        "wrappingKey",
+    ],
+)
+def test_structured_log_redaction_covers_each_secret_class_in_a_compound_name(key: str) -> None:
+    assert redacted_log_event({key: "raw-credential"}) == {key: "[REDACTED]"}
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
         "authorizations",
         "bearer",
         "bearerToken",
