@@ -25,6 +25,7 @@ type WriteState =
   | { readonly kind: "idle"; readonly savedRevision?: number }
   | { readonly kind: "pending" | "uncertain"; readonly command: HistoryCommand }
   | { readonly kind: "rejected"; readonly message: string };
+export type HistoryWriteKind = WriteState["kind"];
 
 export function HistoryEditor({
   scope,
@@ -33,6 +34,7 @@ export function HistoryEditor({
   session,
   stale,
   onSaved,
+  onWriteChange,
 }: {
   readonly scope: WorkbenchScope;
   readonly repositoryCreatedAt?: string | undefined;
@@ -40,6 +42,8 @@ export function HistoryEditor({
   readonly session: ControlPlaneSession | undefined;
   readonly stale: boolean;
   readonly onSaved: () => void;
+  /** Lets the panel announce a write whose form is not on screen. */
+  readonly onWriteChange?: (kind: HistoryWriteKind) => void;
 }) {
   const snapshot = status.snapshot;
   const [base, setBase] = useState(snapshot);
@@ -48,7 +52,11 @@ export function HistoryEditor({
   const [expandedDate, setExpandedDate] = useState("");
   const [rescan, setRescan] = useState(false);
   const [operationId, setOperationId] = useState(() => crypto.randomUUID());
-  const [write, setWrite] = useState<WriteState>({ kind: "idle" });
+  const [write, setWriteState] = useState<WriteState>({ kind: "idle" });
+  function setWrite(next: WriteState) {
+    setWriteState(next);
+    onWriteChange?.(next.kind);
+  }
   const controller = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => controller.current?.abort(), []);
   const authorized = session?.roles.includes("configure") === true;

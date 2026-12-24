@@ -5,9 +5,15 @@ import type { WorkbenchScope } from "../../api/workbench/client";
 import { ApplicationErrorBoundary } from "../../components/ApplicationErrorBoundary";
 import { LoadingState } from "../../components/LoadingState";
 import { EconomicsError, EconomicsRefresh } from "./EconomicsControls";
-import { HistoryEditor } from "./HistoryEditor";
+import { HistoryEditor, type HistoryWriteKind } from "./HistoryEditor";
 import { HistoryProgress } from "./HistoryProgress";
 import { useHistoryStatus } from "./useHistoryStatus";
+
+const UNSAVED: Partial<Record<HistoryWriteKind, string>> = {
+  rejected: "Collection settings were not saved. Open Collection settings to see why.",
+  uncertain:
+    "It is unknown whether the collection settings were saved. Open Collection settings to retry.",
+};
 
 const ArchiveBrowser = lazy(() =>
   import("./ArchiveBrowser").then((module) => ({ default: module.ArchiveBrowser })),
@@ -31,6 +37,9 @@ export function HistoryPanel({
     if (selection === undefined && state.value)
       setView(state.value.snapshot === null ? "settings" : "records");
   }, [selection, state.value]);
+  const [write, setWrite] = useState<HistoryWriteKind>("idle");
+  const settingsVisible = view === "settings" || state.value?.snapshot === null;
+  const unsaved = settingsVisible ? undefined : UNSAVED[write];
   return (
     <section className="economics-subsection" aria-label="Historical Actions archive">
       <div className="economics-subheading">
@@ -53,6 +62,7 @@ export function HistoryPanel({
           <EconomicsRefresh onClick={refresh} />
         </div>
       </div>
+      <div role="status">{unsaved ? <p className="economics-prompt">{unsaved}</p> : null}</div>
       {state.failure ? <EconomicsError failure={state.failure} onRetry={refresh} /> : null}
       {state.value ? (
         <>
@@ -109,17 +119,15 @@ export function HistoryPanel({
               </Suspense>
             </ApplicationErrorBoundary>
           </div>
-          <div hidden={state.value.snapshot !== null && view !== "settings"}>
+          <div hidden={!settingsVisible}>
             <HistoryEditor
               scope={scope}
               repositoryCreatedAt={repositoryCreatedAt}
               status={state.value}
               session={session}
               stale={state.failure !== undefined}
-              onSaved={() => {
-                setView("settings");
-                refresh();
-              }}
+              onSaved={refresh}
+              onWriteChange={setWrite}
             />
           </div>
         </>

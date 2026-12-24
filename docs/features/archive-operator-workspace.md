@@ -50,6 +50,8 @@ History chooses its initial subview from the first admitted status: settings
 when unconfigured, records otherwise. That choice persists when a later refresh
 discovers a configuration committed behind a lost response. Status refresh must
 not hide the editor's uncertain operation or silently change the selected task.
+Neither does a save response: a refused or unknown save is announced above
+another subview and explained in the settings.
 
 The server owns archive population, retention, forecast eligibility, category
 mapping and compatibility. The browser must not reproduce those decisions.
