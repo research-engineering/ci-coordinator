@@ -24,6 +24,8 @@ from ci_coordinator.config_epochs import (
     ConfigEpochActivationCommand,
     ConfigEpochActivationDuplicate,
     ConfigEpochActivationOperationConflict,
+    ConfigEpochInadmissible,
+    InadmissibleActiveConfigEpoch,
     prepare_config_epoch_activation,
 )
 from ci_coordinator.control_plane_identity import (
@@ -50,6 +52,7 @@ from ci_coordinator.persistence.proposal_review_schema_attestation import (
 from ci_coordinator.persistence.proposal_review_unit_of_work import (
     PostgresProposalReviewUnitOfWork,
 )
+from ci_coordinator.persistence.runtime_adapters import TransactionalConfigEpochStore
 from ci_coordinator.persistence.schema import (
     audit_events,
     config_epochs,
@@ -64,6 +67,7 @@ from ci_coordinator.proposal_review import (
     ProposalReviewCreated,
     ProposalReviewDraft,
     ProposalReviewDuplicate,
+    ProposalReviewEpochConflict,
     ProposalReviewOperationConflict,
     ProposalReviewRecord,
     RepositoryActivationAuthority,
@@ -74,6 +78,7 @@ from ci_coordinator.proposal_review import (
     RepositoryAttestationRegistrationRejected,
     RepositoryAttestationTransaction,
     compare_policy_drafts,
+    replace_inadmissible_policy,
 )
 from ci_coordinator.proposal_review import (
     prepare_proposal_review as _prepare_proposal_review,
@@ -698,6 +703,133 @@ def test_activation_receipt_cannot_authorize_a_changed_baseline(
                 4 if reenter_reviewed_base else 3,
                 3,
             )
+        finally:
+            await admin_engine.dispose()
+            await runtime_engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_reviewed_policy_replaces_an_active_epoch_that_admission_now_rejects(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        retired = _draft("retired")
+        target = _draft("replacement")
+        retired_pointer = ActiveConfigEpoch(SCOPE, retired.epoch_id, 1)
+        review = ProposalReviewDraft(
+            command=replace(_review(target=target).command, expected_active=retired_pointer),
+            provider_revision="b" * 40,
+            inventory_digest="c" * 64,
+            proposal_digest="d" * 64,
+            target=target,
+            semantic_diff=replace_inadmissible_policy(retired_pointer, target),
+        )
+        runtime_engine = create_postgres_engine(runtime_postgres_database_url)
+        admin_engine = create_postgres_engine(postgres_database_url)
+
+        async def accept(draft: ProposalReviewDraft) -> object:
+            attestation = await _register_attestation(runtime_engine, draft)
+            async with PostgresProposalReviewUnitOfWork(runtime_engine) as transaction:
+                result = await transaction.proposal_reviews.accept(
+                    _prepare(
+                        draft,
+                        attestation=attestation,
+                        occurred_at="2026-07-19T10:02:00.000Z",
+                    )
+                )
+                await transaction.commit()
+                return result
+
+        try:
+            async with PostgresConfigEpochUnitOfWork(runtime_engine) as epochs:
+                await epochs.config_epochs.register(retired)
+                applied = await epochs.config_epochs.activate(
+                    prepare_config_epoch_activation(
+                        _activation(retired.epoch_id, None, "activate-retired")
+                    )
+                )
+                assert isinstance(applied, ConfigEpochActivationApplied)
+                await epochs.commit()
+            async with admin_engine.begin() as connection:
+                await connection.execute(text("SET LOCAL session_replication_role = replica"))
+                await connection.execute(
+                    text(
+                        "UPDATE ci_coordinator.config_epochs "
+                        "SET document_profile_id = 'superseded-profile/v0'"
+                    )
+                )
+
+            store = TransactionalConfigEpochStore(
+                lambda: PostgresConfigEpochUnitOfWork(runtime_engine)
+            )
+            with pytest.raises(ConfigEpochInadmissible):
+                await store.load_active(SCOPE)
+            with pytest.raises(ConfigEpochInadmissible):
+                await store.load_epoch(SCOPE, retired.epoch_id)
+
+            same_content = await accept(
+                replace(
+                    review,
+                    command=replace(review.command, operation_id="review-same-content"),
+                    target=retired,
+                    semantic_diff=replace_inadmissible_policy(retired_pointer, retired),
+                )
+            )
+            assert same_content == ProposalReviewEpochConflict(retired.epoch_id)
+            moved_pointer = replace(retired_pointer, revision=2)
+            moved = await accept(
+                replace(
+                    review,
+                    command=replace(
+                        review.command,
+                        operation_id="review-moved-pointer",
+                        expected_active=moved_pointer,
+                    ),
+                )
+            )
+            assert moved == ProposalReviewBaselineConflict(retired_pointer)
+
+            accepted = await accept(review)
+            assert isinstance(accepted, ProposalReviewCreated)
+            assert accepted.record.semantic_diff.changed_pointers == ("",)
+            assert accepted.record.semantic_diff.base_epoch_id == retired.epoch_id
+
+            async with PostgresProposalReviewUnitOfWork(runtime_engine) as transaction:
+                assert await transaction.proposal_reviews.load_active(
+                    SCOPE
+                ) == InadmissibleActiveConfigEpoch(retired_pointer)
+                observed_at = await transaction.proposal_reviews.current_time()
+                authority = RepositoryActivationAuthority(
+                    review=accepted.record,
+                    rechecked=accepted.record.attestation.reviewer.evidence,
+                    rechecked_at=observed_at,
+                )
+                replaced = await transaction.proposal_reviews.activate_config(
+                    prepare_config_epoch_activation(
+                        replace(
+                            _activation(target.epoch_id, 1, "activate-replacement"),
+                            proposal_manifest_id=review.command.expected_manifest_id,
+                            activation_version=2,
+                            review_operation_id=review.command.operation_id,
+                            authority_evidence_hash=authority.evidence_hash,
+                            authority_observed_at=(
+                                observed_at.isoformat(timespec="milliseconds").replace(
+                                    "+00:00", "Z"
+                                )
+                            ),
+                        )
+                    ),
+                    authority,
+                )
+                assert isinstance(replaced, ConfigEpochActivationApplied)
+                await transaction.commit()
+
+            snapshot = await store.load_active(SCOPE)
+            assert snapshot is not None
+            assert snapshot.active == ActiveConfigEpoch(SCOPE, target.epoch_id, 2)
+            assert snapshot.draft == target
         finally:
             await admin_engine.dispose()
             await runtime_engine.dispose()

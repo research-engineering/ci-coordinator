@@ -8,6 +8,7 @@ from typing import Final, Self, cast
 
 from ci_coordinator.config_control import RepositoryScope, ValidatedEpochDraft
 from ci_coordinator.config_control.epoch_integrity import assert_admitted_epoch_draft
+from ci_coordinator.config_epochs import ActiveConfigEpoch
 from ci_coordinator.kernel import canonical_json, sha256_hex, utf16_sort_key
 
 SEMANTIC_DIFF_VERSION: Final = "policy-semantic-diff/v1"
@@ -128,6 +129,22 @@ def compare_policy_drafts(
         base_epoch_id=None if admitted_base is None else admitted_base.epoch_id,
         target_epoch_id=admitted_target.epoch_id,
         changed_pointers=changed,
+    )
+
+
+def replace_inadmissible_policy(
+    base: ActiveConfigEpoch,
+    target: ValidatedEpochDraft,
+) -> PolicySemanticDiff:
+    """Report a complete replacement, because the retained base cannot be interpreted."""
+    admitted_target = assert_admitted_epoch_draft(target)
+    if base.scope != admitted_target.scope:
+        raise ValueError("semantic diff drafts must belong to one repository scope")
+    return PolicySemanticDiff.create(
+        scope=admitted_target.scope,
+        base_epoch_id=base.epoch_id,
+        target_epoch_id=admitted_target.epoch_id,
+        changed_pointers=("",),
     )
 
 

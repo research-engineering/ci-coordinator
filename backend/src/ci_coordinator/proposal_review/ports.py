@@ -6,7 +6,11 @@ from datetime import datetime
 from typing import Protocol
 
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.config_epochs import ActiveConfigEpochSnapshot, PreparedConfigEpochActivation
+from ci_coordinator.config_epochs import (
+    ActiveConfigEpochSnapshot,
+    InadmissibleActiveConfigEpoch,
+    PreparedConfigEpochActivation,
+)
 from ci_coordinator.control_plane_identity import GitHubReviewerEvidence
 from ci_coordinator.proposal_review.acceptance import PreparedProposalReview
 from ci_coordinator.proposal_review.activation import (
@@ -60,7 +64,10 @@ class ProposalReviewStore(Protocol):
         command: ProposalReviewCommand,
     ) -> ProposalReviewResolution: ...
 
-    async def load_active(self, scope: RepositoryScope) -> ActiveConfigEpochSnapshot | None: ...
+    async def load_active(
+        self,
+        scope: RepositoryScope,
+    ) -> ActiveConfigEpochSnapshot | InadmissibleActiveConfigEpoch | None: ...
 
     async def accept(self, prepared: PreparedProposalReview) -> ProposalReviewWriteResult: ...
 
@@ -92,7 +99,10 @@ class RepositoryActivationStore(Protocol):
         review_operation_id: str,
     ) -> ProposalReviewRecord | None: ...
 
-    async def load_active(self, scope: RepositoryScope) -> ActiveConfigEpochSnapshot | None: ...
+    async def load_active(
+        self,
+        scope: RepositoryScope,
+    ) -> ActiveConfigEpochSnapshot | InadmissibleActiveConfigEpoch | None: ...
 
     async def activate_config(
         self,

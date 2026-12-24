@@ -29,6 +29,7 @@ from ci_coordinator.config_epochs import (
     ConfigEpochActivationResult,
     ConfigEpochActivationRevisionConflict,
     ConfigEpochActivationTargetUnavailable,
+    ConfigEpochInadmissible,
     ConfigEpochOperationResolution,
     ConfigEpochRegistrationCommand,
     ConfigEpochRegistrationCommitted,
@@ -355,10 +356,16 @@ class ConfigManagementService:
             )
             if replay is not None:
                 return self._activation_outcome(replay)
-            active = await self._store.load_active(command.scope)
+            try:
+                active = await self._store.load_active(command.scope)
+            except ConfigEpochInadmissible:
+                return self._observe_activation(ConfigActivationOutcome("coverage_unproven"))
             if active is None:
                 return self._observe_activation(ConfigActivationOutcome("revision_conflict"))
-            target = await self._store.load_epoch(command.scope, command.target_epoch_id)
+            try:
+                target = await self._store.load_epoch(command.scope, command.target_epoch_id)
+            except ConfigEpochInadmissible:
+                return self._observe_activation(ConfigActivationOutcome("target_unavailable"))
             if (
                 target is None
                 or target.scope != command.scope

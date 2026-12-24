@@ -272,7 +272,9 @@ This narrows the former admission language. Diagnostics retain
 parameters and the existing whitespace-diagnostic precedence. Historical bytes
 and hashes are never rewritten. Durable loads repeat source admission, so an
 old invalid pattern now requires explicit replacement instead of silent
-reinterpretation; the application takes its missing-active-candidate path.
+reinterpretation; the application takes its missing-active-candidate path. A
+reviewed proposal can
+[replace such an active epoch](config-epoch-lifecycle.md#41-inadmissible-active-epoch).
 Repeated loads of an unchanged epoch reuse the process-local proof defined in
 section 8.
 Direct callers bypassing re-admission are not thereby given a total recovery

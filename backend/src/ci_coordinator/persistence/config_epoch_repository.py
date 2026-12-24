@@ -49,6 +49,7 @@ from ci_coordinator.config_epochs import (
     ConfigEpochReplayCommand,
     ConfigEpochStatus,
     ConfigEpochSummary,
+    InadmissibleActiveConfigEpoch,
     PreparedConfigEpochActivation,
     PreparedConfigEpochRegistration,
     prepare_config_epoch_activation,
@@ -58,7 +59,11 @@ from ci_coordinator.persistence.audit_codec import row_to_record
 from ci_coordinator.persistence.audit_repository import _PostgresAuditEventRepository
 from ci_coordinator.persistence.compatibility_admission import admit_schema_dependent_operation
 from ci_coordinator.persistence.compatibility_profile import CompatibilityProfile
-from ci_coordinator.persistence.errors import PersistenceInvariantViolation, StoreUnavailable
+from ci_coordinator.persistence.errors import (
+    PersistenceInvariantViolation,
+    StoredConfigEpochInadmissible,
+    StoreUnavailable,
+)
 from ci_coordinator.persistence.repository_scope_lock import lock_repository_scope
 from ci_coordinator.persistence.scalar_rows import optional_int as _optional_int
 from ci_coordinator.persistence.scalar_rows import optional_string as _optional_string
@@ -169,6 +174,34 @@ class _PostgresConfigEpochRepository:
             raise StoreUnavailable("config epoch operation registration failed") from error
 
     async def load_active(self, scope: RepositoryScope) -> ActiveConfigEpochSnapshot | None:
+        stored = await self._load_active_row(scope)
+        if stored is None:
+            return None
+        active, row = stored
+        try:
+            return _active_snapshot(active, row)
+        except PersistenceInvariantViolation:
+            self._mark_rollback_required()
+            raise
+
+    async def load_replaceable_active(
+        self,
+        scope: RepositoryScope,
+    ) -> ActiveConfigEpochSnapshot | InadmissibleActiveConfigEpoch | None:
+        """Keep the active pointer when current admission rejects the retained policy."""
+        stored = await self._load_active_row(scope)
+        if stored is None:
+            return None
+        active, row = stored
+        try:
+            return _active_snapshot(active, row)
+        except StoredConfigEpochInadmissible:
+            return InadmissibleActiveConfigEpoch(active)
+
+    async def _load_active_row(
+        self,
+        scope: RepositoryScope,
+    ) -> tuple[ActiveConfigEpoch, Mapping[str, object]] | None:
         self._ensure_active()
         _require_scope(scope)
         try:
@@ -189,20 +222,19 @@ class _PostgresConfigEpochRepository:
                     active_config_epochs.c.repository_id == scope.repository_id,
                 )
             )
-            row = result.mappings().one_or_none()
-            if row is None:
+            mapping = result.mappings().one_or_none()
+            if mapping is None:
                 return None
-            active = ActiveConfigEpoch(
-                scope=scope,
-                epoch_id=_required_string(dict(row), "active_epoch_id"),
-                revision=_required_int(dict(row), "revision"),
+            row = dict(mapping)
+            return (
+                ActiveConfigEpoch(
+                    scope=scope,
+                    epoch_id=_required_string(row, "active_epoch_id"),
+                    revision=_required_int(row, "revision"),
+                ),
+                row,
             )
-            draft = _draft_from_row(dict(row))
-            return ActiveConfigEpochSnapshot(active=active, draft=draft)
         except asyncio.CancelledError:
-            self._mark_rollback_required()
-            raise
-        except (PersistenceInvariantViolation, EpochDraftIntegrityError):
             self._mark_rollback_required()
             raise
         except SQLAlchemyError as error:
@@ -411,7 +443,10 @@ class _PostgresConfigEpochRepository:
         )
         if inserted == admitted.epoch_id:
             return ConfigEpochRegistrationCreated(epoch_id=admitted.epoch_id)
-        stored = await self._load_draft(admitted.epoch_id)
+        try:
+            stored = await self._load_draft(admitted.epoch_id)
+        except StoredConfigEpochInadmissible:
+            return ConfigEpochRegistrationConflict(epoch_id=admitted.epoch_id)
         if stored is None:
             raise PersistenceInvariantViolation("config epoch insert outcome is indeterminate")
         if stored == admitted:
@@ -699,7 +734,14 @@ def _draft_from_row(row: Mapping[str, object]) -> ValidatedEpochDraft:
         )
         return assert_admitted_epoch_draft(draft)
     except (EpochDraftIntegrityError, ValueError, TypeError) as error:
-        raise PersistenceInvariantViolation("stored config epoch is invalid") from error
+        raise StoredConfigEpochInadmissible("stored config epoch is invalid") from error
+
+
+def _active_snapshot(
+    active: ActiveConfigEpoch,
+    row: Mapping[str, object],
+) -> ActiveConfigEpochSnapshot:
+    return ActiveConfigEpochSnapshot(active=active, draft=_draft_from_row(row))
 
 
 def _summary_from_row(row: Mapping[str, object]) -> ConfigEpochSummary:

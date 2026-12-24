@@ -52,6 +52,13 @@ class ActiveConfigEpochSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class InadmissibleActiveConfigEpoch:
+    """The active pointer of a retained policy that current admission rejects."""
+
+    active: ActiveConfigEpoch
+
+
+@dataclass(frozen=True, slots=True)
 class ConfigEpochActivationCommand:
     scope: RepositoryScope
     target_epoch_id: str

@@ -269,6 +269,12 @@ jq . "${policy_dir}/rollback.response.json"
 Rollback fails closed when target coverage is lower, incomparable, unknown, or
 unavailable.
 
+After an upgrade the service may no longer accept the active policy. Plans then
+stay FullCI, and rollback answers `409` with `coverage_unproven`. Replace the
+policy with
+[Review And Activate A Workflow Proposal](review-workflow-proposal.md); that path
+needs only the active epoch id and revision from the status response.
+
 ## Inspect Current State
 
 Read the active pointer and one authenticated, repository-scoped epoch page:

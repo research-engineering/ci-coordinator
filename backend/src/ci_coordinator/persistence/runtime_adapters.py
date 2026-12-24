@@ -8,6 +8,7 @@ from ci_coordinator.config_control import RepositoryScope, ValidatedEpochDraft
 from ci_coordinator.config_epochs import (
     ActiveConfigEpochSnapshot,
     ConfigEpochActivationResult,
+    ConfigEpochInadmissible,
     ConfigEpochOperationResolution,
     ConfigEpochRegistrationOperationResult,
     ConfigEpochRegistrationResult,
@@ -25,7 +26,11 @@ from ci_coordinator.github_ingestion import (
 )
 from ci_coordinator.kernel import Clock
 from ci_coordinator.persistence.config_epoch_unit_of_work import PostgresConfigEpochUnitOfWork
-from ci_coordinator.persistence.errors import PersistenceError, PersistenceInvariantViolation
+from ci_coordinator.persistence.errors import (
+    PersistenceError,
+    PersistenceInvariantViolation,
+    StoredConfigEpochInadmissible,
+)
 from ci_coordinator.persistence.runtime_state_unit_of_work import (
     PostgresIngressIssuanceUnitOfWork,
 )
@@ -116,6 +121,8 @@ class TransactionalConfigEpochStore:
         try:
             async with self._unit_of_work() as transaction:
                 return await transaction.config_epochs.load_active(scope)
+        except StoredConfigEpochInadmissible as error:
+            raise ConfigEpochInadmissible("retained config epoch is not admitted") from error
         except PersistenceError as error:
             raise ConfigEpochStoreUnavailable("config epoch store is unavailable") from error
 
@@ -127,6 +134,8 @@ class TransactionalConfigEpochStore:
         try:
             async with self._unit_of_work() as transaction:
                 return await transaction.config_epochs.load_epoch(scope, epoch_id)
+        except StoredConfigEpochInadmissible as error:
+            raise ConfigEpochInadmissible("retained config epoch is not admitted") from error
         except PersistenceError as error:
             raise ConfigEpochStoreUnavailable("config epoch store is unavailable") from error
 

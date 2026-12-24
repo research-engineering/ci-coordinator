@@ -171,6 +171,30 @@ atomicity then makes partial visibility impossible to admitted readers.
   authorizer proves repository scope before this module binds that identity into
   audit evidence; transport authentication remains owned by `api/http`.
 
+### 4.1 Inadmissible Active Epoch
+
+A later release may reject a policy that it once activated, or may return other
+contract identities for the same source. Such a retained epoch is inadmissible.
+No caller interprets it: planning takes its FullCI path, and export reports
+unavailability.
+
+```text
+Replaceable(S) needs only the pointer (epochId, revision) in Active[S]
+Review(S, target), inadmissible active => diff = whole-document replacement
+Activate(S, target) => the usual pointer comparison, review and target admission
+Rollback(S, target), inadmissible active => coverage_unproven
+Rollback(S, target), inadmissible target => target_unavailable
+```
+
+A reviewed proposal can therefore replace the epoch. Rollback cannot, because
+the coverage relation has no readable left side. Both rollback answers are final
+for that input, unlike `unavailable`, which permits a retry.
+
+`epochId` does not bind the contract identities. After an identity change, equal
+source keeps its `epochId` and conflicts with the retained row, so it cannot
+replace itself. A release that changes a contract identity needs a versioned
+reader or a migration first.
+
 ## 5. Lock Order And Reconciliation
 
 ```text
@@ -193,6 +217,10 @@ as `ExactDuplicate` or no effect; it never creates a second transition.
 - same epoch identity with changed bytes is an identity conflict;
 - a stored epoch with any changed field is rejected even after its exact draft
   was proved in the same process;
+- a reviewed proposal replaces an active epoch that current admission rejects,
+  while a changed active revision still stops it;
+- rollback from an inadmissible active epoch reports unproven coverage rather
+  than an unavailable store;
 - same scoped registration operation with any changed client fact conflicts;
 - two operation identifiers for equal source reuse one content epoch;
 - registration failure cannot retain only an epoch, receipt, or audit event;
