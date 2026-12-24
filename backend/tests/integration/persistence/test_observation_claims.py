@@ -1,17 +1,21 @@
 import asyncio
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
+from tests.integration.persistence._ci_economics_support import database_now, provider_source
 from tests.integration.persistence._observation_support import (
     SCOPE,
     observation_command,
     observation_store,
+    observed_page,
+    seed_configuration,
 )
 
 from ci_coordinator.ci_economics.discovery import ProviderObservationPage, ProviderRunDiscoveryPage
 from ci_coordinator.ci_economics.observation_commands import ObservationCommitted
-from ci_coordinator.ci_economics.observation_scan import ObservationClaim
+from ci_coordinator.ci_economics.observation_gaps import ObservationGap
+from ci_coordinator.ci_economics.observation_scan import ObservationClaim, ObservationLane
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.persistence.connection import create_postgres_engine
 
@@ -140,6 +144,93 @@ def test_holder_operations_reject_each_substituted_claim_operand_without_changin
             assert scan.last_outcome == "provider_unavailable"
             assert await adapter.defer_observation(claim, "provider_unavailable") == "claim_lost"
         finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_outage_recovery_stores_one_exact_gap_with_the_replacement_claim(
+    runtime_postgres_database_url: str, postgres_database_url: str
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        adapter = observation_store(engine)
+        try:
+            configured_at = await database_now(admin) - timedelta(days=9)
+            async with admin.begin() as connection:
+                snapshot = await seed_configuration(connection, SCOPE, configured_at)
+            lost_from: dict[ObservationLane, datetime] = {
+                "recent": configured_at.replace(microsecond=0),
+                "backfill": configured_at.replace(microsecond=0) - timedelta(days=1),
+            }
+            expected: set[ObservationGap] = set()
+            for lane, created_from in lost_from.items():
+                claimed = await adapter.claim_observation(worker_id="a" * 64)
+                assert claimed is not None and claimed.claim.lane == lane
+                cursor = claimed.claim.cursor
+                assert cursor.interval.created_through == cursor.cycle_started_at.replace(
+                    microsecond=0
+                )
+                assert cursor.interval.created_from == cursor.interval.created_through - timedelta(
+                    days=7
+                )
+                expected.add(
+                    ObservationGap(
+                        SCOPE,
+                        1,
+                        snapshot.configuration.selector_digest,
+                        lane,
+                        cursor.cycle_started_at,
+                        created_from,
+                        cursor.interval.created_from,
+                        "outage_window_lost",
+                    )
+                )
+                stored = (await adapter.observation_gaps(SCOPE, after_cursor=None, limit=50)).gaps
+                assert len(stored) == len(expected) and set(stored) == expected
+        finally:
+            await admin.dispose()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_endless_backlog_cannot_delay_another_repository(
+    runtime_postgres_database_url: str, postgres_database_url: str
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        adapter = observation_store(engine)
+        busy, quiet = SCOPE, RepositoryScope(101, 203)
+        try:
+            configured_at = await database_now(admin)
+            async with admin.begin() as connection:
+                for scope in (busy, quiet):
+                    await seed_configuration(connection, scope, configured_at)
+            order: list[tuple[RepositoryScope, str]] = []
+            for turn in range(1, 9):
+                claimed = await adapter.claim_observation(worker_id="a" * 64)
+                assert claimed is not None
+                claim = claimed.claim
+                order.append((claim.scope, claim.lane))
+                if claim.scope == busy and claim.lane == "backfill":
+                    sources = tuple(
+                        provider_source(turn * 1_000 + run, claim.cursor.window.created_through)
+                        for run in range(100)
+                    )
+                    page = observed_page(claim, 1_000, sources, "next_page")
+                else:
+                    page = observed_page(claim, 0, (), "exhausted")
+                assert await adapter.record_observation_page(claim, page) == "applied"
+            assert set(order[:4]) == {
+                (scope, lane) for scope in (busy, quiet) for lane in ("recent", "backfill")
+            }
+            for pair in (order[4:6], order[6:8]):
+                assert {scope for scope, _lane in pair} == {busy, quiet}
+        finally:
+            await admin.dispose()
             await engine.dispose()
 
     asyncio.run(scenario())
