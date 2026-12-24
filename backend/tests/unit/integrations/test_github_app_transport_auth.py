@@ -456,6 +456,67 @@ def test_cancelled_refresh_is_not_cached_and_a_retry_refreshes_again() -> None:
     asyncio.run(scenario())
 
 
+def test_refresh_being_cancelled_is_not_joined_and_cannot_evict_its_replacement() -> None:
+    async def scenario() -> None:
+        mints = 0
+        first_started = asyncio.Event()
+        first_closing = asyncio.Event()
+        release_first = asyncio.Event()
+        second_started = asyncio.Event()
+        release_second = asyncio.Event()
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal mints
+            if not request.url.path.endswith("/access_tokens"):
+                return _api_response()
+            mints += 1
+            if mints == 1:
+                first_started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    first_closing.set()
+                    await release_first.wait()
+            second_started.set()
+            await release_second.wait()
+            return _token_response()
+
+        factory = _factory(_private_key(), httpx.MockTransport(handler))
+        bound = factory.for_installation(77, repository_id=11)
+        tasks = [asyncio.create_task(bound.send(_request()))]
+        try:
+            async with asyncio.timeout(5):
+                await first_started.wait()
+                (superseded,) = factory._credentials._refresh_tasks.values()
+                tasks[0].cancel()
+                await first_closing.wait()
+
+                tasks.append(asyncio.create_task(bound.send(_request())))
+                await second_started.wait()
+                assert not superseded.done()
+
+                release_first.set()
+                await asyncio.wait({superseded})
+                tasks.append(asyncio.create_task(bound.send(_request())))
+                await asyncio.sleep(0)
+                assert sum(factory._credentials._refresh_waiters.values()) == 2
+
+                release_second.set()
+                cancelled, *results = await asyncio.gather(*tasks, return_exceptions=True)
+            assert isinstance(cancelled, asyncio.CancelledError)
+            assert all(isinstance(result, GitHubResponse) for result in results), results
+            assert mints == 2
+            assert not factory._credentials._refresh_tasks
+            assert not factory._credentials._refresh_waiters
+        finally:
+            release_first.set()
+            release_second.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await factory.aclose()
+
+    asyncio.run(scenario())
+
+
 def _org_groups_request(repository: str) -> GitHubRequest:
     return GitHubRequest(
         "runner.list_visible_self_hosted_runner_groups",
@@ -816,6 +877,65 @@ def test_global_refresh_slots_and_logical_deadline_span_distinct_grants(
         finally:
             release.set()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await factory.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_identical_grants_queued_for_a_refresh_slot_share_one_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two slots must be freed together; with one, the second caller finds the cached token.
+    monkeypatch.setattr(credential_module, "GITHUB_MAXIMUM_CONCURRENT_REFRESHES", 2)
+
+    async def scenario() -> None:
+        minted: list[int] = []
+        holders_started = asyncio.Event()
+        release_holders = asyncio.Event()
+        release_shared = asyncio.Event()
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if not request.url.path.endswith("/access_tokens"):
+                return _api_response()
+            (repository_id,) = json.loads(request.content)["repository_ids"]
+            minted.append(repository_id)
+            if len(minted) == 2:
+                holders_started.set()
+            await (release_shared if repository_id == 13 else release_holders).wait()
+            return _token_response()
+
+        factory = _factory(_private_key(), httpx.MockTransport(handler))
+
+        def send(repository_id: int) -> asyncio.Task[GitHubResponse | GitHubTransportFailure]:
+            return asyncio.create_task(
+                factory.for_installation(77, repository_id=repository_id).send(
+                    _request(path=f"/repositories/{repository_id}")
+                )
+            )
+
+        holders = [send(11), send(12)]
+        queued: list[asyncio.Task[GitHubResponse | GitHubTransportFailure]] = []
+        try:
+            async with asyncio.timeout(5):
+                await holders_started.wait()
+                queued += [send(13), send(13)]
+                await asyncio.sleep(0)
+                assert len(factory._credentials._refresh_waiters) == 2
+
+                release_holders.set()
+                await asyncio.gather(*holders)
+                assert sum(factory._credentials._refresh_waiters.values()) == 2
+
+                release_shared.set()
+                results = await asyncio.gather(*holders, *queued)
+            assert all(isinstance(result, GitHubResponse) for result in results), results
+            assert sorted(minted) == [11, 12, 13]
+            assert not factory._credentials._refresh_tasks
+            assert not factory._credentials._refresh_waiters
+        finally:
+            release_holders.set()
+            release_shared.set()
+            await asyncio.gather(*holders, *queued, return_exceptions=True)
             await factory.aclose()
 
     asyncio.run(scenario())
