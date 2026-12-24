@@ -37,6 +37,8 @@ _ELLIPTIC_KEY_PEM = (
     .public_key()
     .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
 )
+# The valid key with the algorithm identifier 1.2.3.4, which names no key algorithm.
+_UNSUPPORTED_KEY_PEM = CAPACITY_PUBLIC_KEY_PEM.replace(b"K2Vw", b"KgME", 1)
 
 
 @pytest.fixture
@@ -144,8 +146,14 @@ def test_command_rejects_an_invalid_expectation(
 
 @pytest.mark.parametrize(
     "public_key",
-    [b"", b"not a key", _ELLIPTIC_KEY_PEM, CAPACITY_PUBLIC_KEY_PEM + b"\n" * 262_144],
-    ids=["empty", "text", "other-algorithm", "oversized"],
+    [
+        b"",
+        b"not a key",
+        _ELLIPTIC_KEY_PEM,
+        _UNSUPPORTED_KEY_PEM,
+        CAPACITY_PUBLIC_KEY_PEM + b"\n" * 262_144,
+    ],
+    ids=["empty", "text", "other-algorithm", "unsupported-algorithm", "oversized"],
 )
 def test_command_rejects_an_unusable_public_key(
     arguments: dict[str, str], capsysbinary: pytest.CaptureFixture[bytes], public_key: bytes
