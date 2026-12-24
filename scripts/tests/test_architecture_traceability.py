@@ -7,6 +7,8 @@ from pathlib import Path, PurePosixPath
 import pytest
 from scripts import architecture_traceability
 from scripts.architecture_traceability import (
+    LAW_AUTHORITY_PATH,
+    PREMISE_AUTHORITY_PATH,
     PROFILE_PATH,
     REPO_ROOT,
     validate_architecture_traceability,
@@ -124,6 +126,58 @@ def test_architecture_traceability_rejects_stale_source_inventory() -> None:
 
     with pytest.raises(ValueError, match="complete sorted inventory"):
         validate_architecture_traceability(profile=profile)
+
+
+def _append(monkeypatch: pytest.MonkeyPatch, path: Path, addition: str) -> None:
+    def appended(root: Path, relative: PurePosixPath, *, maximum_bytes: int) -> str:
+        text = read_bounded_repository_text(root, relative, maximum_bytes=maximum_bytes)
+        return f"{text}\n{addition}\n" if relative == PurePosixPath(path) else text
+
+    monkeypatch.setattr(architecture_traceability, "read_bounded_repository_text", appended)
+
+
+_LAW = "| {id} | New law. | PA-4 | REQ-CI-CORE-001 | A falsifier. |"
+
+
+@pytest.mark.parametrize(
+    ("path", "row", "message"),
+    [
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13"), "lack requirement traces: MS-13"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13a"), "invalid id: MS-13a"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="**MS-13**"), r"invalid id: \*\*MS-13\*\*"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="ms-13"), "invalid id: ms-13"),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13").replace("New", "a \\| b"), "five cells"),
+        (
+            LAW_AUTHORITY_PATH,
+            _LAW.format(id="MS-13").replace("CORE-001", "CORE-001, REQ-CI-CORE-4"),
+            "MS-13 cites invalid ids: 'REQ-CI-CORE-4'",
+        ),
+        (
+            LAW_AUTHORITY_PATH,
+            _LAW.format(id="MS-13").replace("PA-4", "PA-4, PA-x"),
+            "MS-13 cites invalid ids: 'PA-x'",
+        ),
+        (LAW_AUTHORITY_PATH, _LAW.format(id="MS-13").replace("PA-4", ""), "must cite premises"),
+        (PREMISE_AUTHORITY_PATH, "| CA-5 | New premise. |", "context route: CA-5"),
+        (PREMISE_AUTHORITY_PATH, "| CA-5  | New premise. |", "context route: CA-5"),
+        (PREMISE_AUTHORITY_PATH, "|CA-5|New premise.|", "context route: CA-5"),
+        (PREMISE_AUTHORITY_PATH, "| `CA-5` | New premise. |", "invalid id: `CA-5`"),
+    ],
+)
+def test_added_authority_row_is_parsed_completely_or_rejected(
+    monkeypatch: pytest.MonkeyPatch, path: Path, row: str, message: str
+) -> None:
+    _append(monkeypatch, path, row)
+    with pytest.raises(ValueError, match=message):
+        validate_architecture_traceability()
+
+
+def test_authority_prose_and_unrelated_tables_do_not_define_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _append(monkeypatch, LAW_AUTHORITY_PATH, "MS-13 is not adopted.\n| Term | MS-13 |")
+    summary = validate_architecture_traceability()["summary"]
+    assert (summary["lawCount"], summary["premiseCount"]) == (12, 21)
 
 
 def test_architecture_traceability_rejects_unrouted_premise() -> None:

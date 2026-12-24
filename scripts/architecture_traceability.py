@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Final
@@ -228,11 +228,7 @@ def _premise_ids(repo_root: Path, path: Path) -> frozenset[str]:
         PurePosixPath(path.as_posix()),
         maximum_bytes=_MAX_AUTHORITY_BYTES,
     )
-    ids = [
-        match.group(1)
-        for line in source.splitlines()
-        if (match := re.match(r"^\| ((?:PA|GA|TF|CA)-[1-9][0-9]*) \|", line))
-    ]
+    ids = [cells[0] for cells in _defining_rows(source, "PA|GA|TF|CA", _PREMISE_ID)]
     if not ids or len(ids) != len(set(ids)):
         raise ValueError("premise authority must define unique premise ids")
     return frozenset(ids)
@@ -250,20 +246,19 @@ def _law_rows(
         PurePosixPath(path.as_posix()),
         maximum_bytes=_MAX_AUTHORITY_BYTES,
     )
-    for line in source.splitlines():
-        cells = tuple(cell.strip() for cell in line.strip().strip("|").split("|"))
-        if len(cells) != 5 or _LAW_ID.fullmatch(cells[0]) is None:
-            continue
+    for cells in _defining_rows(source, "MS", _LAW_ID):
         law_id = cells[0]
+        if len(cells) != 5:
+            raise ValueError(f"system law {law_id} must have exactly five cells")
         if law_id in rows:
             raise ValueError(f"duplicate system law: {law_id}")
-        dependencies = tuple(sorted(set(_PREMISE_ID.findall(cells[2]))))
+        dependencies = _cited_ids(cells[2], _PREMISE_ID, law_id)
         if not dependencies:
             raise ValueError(f"system law {law_id} must cite premises")
         unknown = sorted(set(dependencies) - premise_ids)
         if unknown:
             raise ValueError(f"system law {law_id} cites unknown premises: {', '.join(unknown)}")
-        requirement_floor = tuple(sorted(set(_REQUIREMENT_ID.findall(cells[3]))))
+        requirement_floor = _cited_ids(cells[3], _REQUIREMENT_ID, law_id)
         if not requirement_floor:
             raise ValueError(f"system law {law_id} must define a direct requirement floor")
         rows[law_id] = LawRow(
@@ -273,6 +268,28 @@ def _law_rows(
     if not rows:
         raise ValueError("law authority must define system laws")
     return rows
+
+
+def _defining_rows(
+    source: str, prefixes: str, identifier: re.Pattern[str]
+) -> Iterator[tuple[str, ...]]:
+    """Yield the table rows that define an id; a row that only resembles one is an error."""
+    resembles = re.compile(rf"\b(?:{prefixes})-[0-9]", re.IGNORECASE)
+    for number, line in enumerate(source.splitlines(), start=1):
+        cells = tuple(cell.strip() for cell in line.strip().strip("|").split("|"))
+        if "|" not in line or resembles.search(cells[0]) is None:
+            continue
+        if identifier.fullmatch(cells[0]) is None:
+            raise ValueError(f"architecture authority line {number} has an invalid id: {cells[0]}")
+        yield cells
+
+
+def _cited_ids(cell: str, identifier: re.Pattern[str], law_id: str) -> tuple[str, ...]:
+    values = {value.strip() for value in cell.split(",")} if cell else set()
+    invalid = sorted(repr(value) for value in values if identifier.fullmatch(value) is None)
+    if invalid:
+        raise ValueError(f"system law {law_id} cites invalid ids: {', '.join(invalid)}")
+    return tuple(sorted(values))
 
 
 def _requirement_ids(repo_root: Path, paths: Sequence[str]) -> frozenset[str]:
