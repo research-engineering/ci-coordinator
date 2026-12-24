@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import signal
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
 
 from ci_coordinator.runtime import __main__ as runtime_main
 from ci_coordinator.runtime import application as runtime_application
@@ -153,3 +157,70 @@ def test_executable_uses_one_hardened_bounded_server_profile(
         "timeout_graceful_shutdown": 15,
     }
     assert {name: getattr(server.config, name) for name in expected} == expected
+
+
+@pytest.fixture
+def returned_signals() -> Iterator[list[int]]:
+    """Record a returned SIGTERM instead of ending pytest; keep Python's own SIGINT behaviour."""
+    returned: list[int] = []
+    previous = {
+        signal.SIGTERM: signal.signal(signal.SIGTERM, lambda number, _: returned.append(number)),
+        signal.SIGINT: signal.signal(signal.SIGINT, signal.default_int_handler),
+    }
+    try:
+        yield returned
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+@pytest.mark.parametrize("phase", ["startup", "serving"])
+@pytest.mark.parametrize(
+    ("number", "expected"),
+    [(signal.SIGTERM, [signal.SIGTERM]), (signal.SIGINT, [])],
+    ids=["terminate", "interrupt"],
+)
+def test_executable_returns_a_termination_to_the_process_and_absorbs_an_interrupt(
+    phase: str,
+    number: signal.Signals,
+    expected: list[int],
+    returned_signals: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    serve = RuntimeServer.main_loop
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if phase == "startup":
+            signal.raise_signal(number)
+        events.append("started")
+        yield
+        events.append("drained")
+
+    async def main_loop(server: RuntimeServer) -> None:
+        events.append("serving")
+        signal.raise_signal(number)
+        await serve(server)
+
+    projection = SimpleNamespace(bind_host="127.0.0.1", bind_port=0, shutdown_timeout_seconds=5)
+    monkeypatch.setattr(runtime_main, "admit_python_runtime", lambda: None)
+    monkeypatch.setattr(runtime_main, "load_runtime_settings_from_environment", object)
+    monkeypatch.setattr(runtime_main, "configure_runtime_server_logging", lambda: None)
+    monkeypatch.setattr(
+        runtime_application,
+        "compose_runtime_application",
+        lambda _: SimpleNamespace(
+            app=FastAPI(lifespan=lifespan), settings=projection, withdraw_startup=None
+        ),
+    )
+    monkeypatch.setattr(RuntimeServer, "main_loop", main_loop)
+
+    try:
+        status = runtime_main.main()
+    except KeyboardInterrupt:
+        pytest.fail("the interrupt escaped the executable")
+
+    assert status == 0
+    assert returned_signals == expected
+    assert events == ["started", *(["serving"] if phase == "serving" else []), "drained"]

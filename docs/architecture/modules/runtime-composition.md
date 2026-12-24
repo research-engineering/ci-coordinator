@@ -138,8 +138,11 @@ cleanup partition, and no listener opens. This includes a signal that arrives
 after the startup outcome is published, up to the last check before Uvicorn
 creates the listener. A signal after that check takes the normal stop: a
 listener that is just being opened closes again without entering the serving
-loop. In both cases the process then ends by that signal. A startup that fails
-on its own still exits with status 3.
+loop. In both cases, as after any graceful stop, a process stopped by `SIGTERM`
+then ends by that signal, and one stopped by `SIGINT` exits with status 0. PID 1
+of a container ignores a signal without a handler, so a runtime that is PID 1
+exits with status 0 after `SIGTERM` too. A startup that fails on its own still
+exits with status 3.
 A later failed round makes readiness false until a successful recovery round.
 Readiness samples background health after its asynchronous dependency probes,
 which defines one final-observation linearization point. Periodic cadence begins
@@ -308,7 +311,7 @@ RuntimeDependencyConfigurationError -> redacted runtime_dependencies_unavailable
 InvalidEntrypointEvidence -> process exits 2 with a resource category only
 DisabledRuntime -> liveness 200; readiness 503; no mutable or planning route
 InitialReconciliationFailureOrTimeout -> ASGI startup rejected; no route served; exit 3
-TerminationSignalDuringStartup -> drained without a listener; ends by that signal
+TerminationSignalDuringStartup -> drained without a listener; ends by SIGTERM; exit 0 after SIGINT
 NonEnforcingDependencyFailure -> readiness false or typed unavailable/FullCI-safe response
 InvalidProductionAdmission -> process exits 2 with production_admission_unavailable
 ```
