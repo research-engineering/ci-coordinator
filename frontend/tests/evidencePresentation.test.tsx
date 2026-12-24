@@ -1,13 +1,22 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import type { GovernanceBaselineApprovalResult } from "../src/api/governanceBaseline/client";
+import type { WorkbenchSnapshot } from "../src/api/workbench/schema";
 import { IdentityDisclosure } from "../src/components/IdentityDisclosure";
 import { StatePanel } from "../src/components/StatePanel";
 import { shortIdentity } from "../src/domain/format";
 import { EconomicsError } from "../src/features/ciEconomics/EconomicsControls";
+import { ReportComparisonPanel } from "../src/features/ciEconomics/ReportComparisonPanel";
+import { EvidenceTabs } from "../src/features/workbench/EvidenceTabs";
+import { GovernanceBaselineApprovalControl } from "../src/features/workbench/GovernanceBaselineApprovalControl";
 import { WorkbenchEvidence } from "../src/features/workbench/WorkbenchEvidence";
 import { WorkbenchSummary } from "../src/features/workbench/WorkbenchSummary";
+import { economicsReport, economicsSource } from "./economicsConsoleFixture";
 import { workbenchFixture } from "./fixture";
+import { governanceBaselineApprovalFixture } from "./governanceBaselineFixture";
+
+afterEach(() => vi.unstubAllGlobals());
 
 test.each(["ready", "denied"] as const)("copies the full identity: %s", async (outcome) => {
   const user = userEvent.setup();
@@ -64,6 +73,314 @@ test.each(["plans", "runs", "overrides", "configEpochs", "auditEvents"] as const
     }
   },
 );
+
+const evidenceRows: Pick<
+  WorkbenchSnapshot,
+  "auditEvents" | "configEpochs" | "overrides" | "plans" | "runs"
+> = {
+  auditEvents: [
+    {
+      actor: "auditor",
+      auditEventId: "audit-event",
+      createdAt: "2026-07-18T08:00:00Z",
+      eventHash: "event-hash",
+      eventType: "config-epoch-registration/v1",
+      payload: null,
+      payloadHash: "payload-hash",
+      previousEventHash: null,
+      sequence: 7,
+      subjectId: "audit-subject",
+      subjectType: "config_epoch",
+    },
+  ],
+  configEpochs: [
+    {
+      active: false,
+      activeRevision: null,
+      compiledSchemaId: "compiled",
+      documentHash: "document-hash",
+      documentProfileId: "document",
+      documentSchemaId: "document-schema",
+      epochHash: "epoch-hash",
+      epochId: "epoch",
+      semanticProfileId: "semantic",
+      sourceFormat: "yaml-1.2",
+      sourceHash: "source-hash",
+    },
+  ],
+  overrides: [
+    {
+      active: true,
+      actor: "operator",
+      appliedAt: "2026-07-18T08:00:00Z",
+      auditEventId: "override-event",
+      expiresAt: "2026-07-18T09:00:00Z",
+      kind: "force_full_ci",
+      operationId: "operation",
+      overrideId: "override",
+      reason: "incident containment",
+      subjectId: "override-subject",
+    },
+  ],
+  plans: [
+    {
+      baseSha: "a".repeat(40),
+      catalogHash: null,
+      eventName: "pull_request",
+      executionMode: "full-ci",
+      expiresAt: "2026-07-18T09:00:00Z",
+      fallbackReason: "unknown surface",
+      headSha: "plan-head",
+      issuedAt: "2026-07-18T08:00:00Z",
+      omittedObligationIds: [],
+      planId: "plan",
+      productionAdmissionReceiptId: null,
+      profiles: [],
+      recordId: "record",
+      ref: "refs/pull/1/head",
+      requestId: "request",
+      runAttempt: 1,
+      selectedObligationIds: [],
+      selectedWitnessIds: ["one", "two"],
+      targetRegistryHash: null,
+      testManifestId: null,
+      verifiedPlanId: null,
+      workflowRunId: 1,
+    },
+  ],
+  runs: [
+    {
+      attemptCount: 2,
+      baseSha: "a".repeat(40),
+      claimGeneration: 1,
+      contractHash: "contract",
+      createdAt: "2026-07-18T08:00:00Z",
+      deadlineAt: "2026-07-18T09:00:00Z",
+      eventName: "push",
+      findings: [{ kind: "warning", message: "bounded", signalId: null }],
+      headSha: "b".repeat(40),
+      leaseActive: false,
+      leaseExpiresAt: null,
+      maxAttempts: 8,
+      nextAttemptAt: "2026-07-18T08:05:00Z",
+      ref: "refs/heads/master",
+      revision: 5,
+      runAttempt: 1,
+      state: "conflict",
+      subjectId: "run-subject",
+      workflowRunId: 1,
+    },
+  ],
+};
+
+test.each([
+  [
+    "plans",
+    {
+      Fallback: "unknown surface",
+      Head: "plan-head",
+      Issued: "18 Jul 2026, 08:00:00 UTC",
+      Mode: "full-ci",
+      Plan: "plan",
+      Ref: "refs/pull/1/head",
+      Witnesses: "2",
+    },
+  ],
+  [
+    "runs",
+    {
+      Attempt: "2/8",
+      Deadline: "18 Jul 2026, 09:00:00 UTC",
+      Event: "push",
+      Findings: "1",
+      Revision: "5",
+      State: "conflict",
+      Subject: "run-subject",
+    },
+  ],
+  [
+    "overrides",
+    {
+      Actor: "operator",
+      Applied: "18 Jul 2026, 08:00:00 UTC",
+      Kind: "force full ci",
+      Override: "override",
+      Reason: "incident containment",
+      State: "active",
+    },
+  ],
+  [
+    "configEpochs",
+    {
+      Epoch: "epoch",
+      Format: "yaml-1.2",
+      Revision: "-",
+      "Source hash": "source-hash",
+      State: "inactive",
+    },
+  ],
+  [
+    "auditEvents",
+    {
+      Actor: "auditor",
+      Created: "18 Jul 2026, 08:00:00 UTC",
+      Event: "config-epoch-registration/v1",
+      Hash: "event-hash",
+      Sequence: "7",
+      Subject: "audit-subject",
+    },
+  ],
+] as const)("%s evidence shows each retained value under its own heading", (section, expected) => {
+  render(<WorkbenchEvidence snapshot={workbenchFixture(evidenceRows)} section={section} />);
+  const headings = screen.getAllByRole("columnheader").map((heading) => heading.textContent);
+  const cells = screen.getAllByRole("cell").map((cell) => cell.textContent);
+  expect(Object.fromEntries(headings.map((heading, index) => [heading, cells[index]]))).toEqual(
+    expected,
+  );
+});
+
+test("evidence tabs move selection and focus with the keyboard", async () => {
+  const user = userEvent.setup();
+  const onSelect = vi.fn();
+  const view = render(<EvidenceTabs selected="plans" onSelect={onSelect} />);
+  const press = async (key: string, tab: Parameters<typeof onSelect>[0], name: string) => {
+    await user.keyboard(key);
+    expect(onSelect).toHaveBeenLastCalledWith(tab);
+    view.rerender(<EvidenceTabs selected={tab} onSelect={onSelect} />);
+    const selected = screen.getByRole("tab", { name });
+    expect(selected).toHaveFocus();
+    expect(selected).toHaveAttribute("aria-selected", "true");
+    expect(selected).toHaveAttribute("tabindex", "0");
+  };
+  screen.getByRole("tab", { name: "Plans" }).focus();
+  await press("{ArrowLeft}", "overrides", "Overrides");
+  await press("{ArrowRight}", "plans", "Plans");
+  await press("{ArrowRight}", "runs", "Runs");
+  await press("{End}", "overrides", "Overrides");
+  await press("{Home}", "plans", "Plans");
+  await user.keyboard("{ArrowDown}");
+  expect(onSelect).toHaveBeenCalledTimes(5);
+});
+
+test.each([
+  ["comparable", []],
+  ["incomparable", ["source_sha", "producer"]],
+] as const)("%s reports keep their identities and never claim a cause", async (_name, reasons) => {
+  const baseline = economicsReport();
+  const slower = economicsReport(economicsSource(4202));
+  const [system, user, elapsed] = slower.payload.measurements;
+  if (!system || !user || !elapsed) throw new Error("fixture counters missing");
+  const treatment = {
+    ...slower,
+    payload: { ...slower.payload, measurements: [{ ...system, value: 4 }, user, elapsed] },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        schemaVersion: "ci-economics-report-comparison/v1",
+        ok: true,
+        baseline,
+        treatment,
+        pairDigest: "a".repeat(64),
+        mismatches: reasons,
+        coverageStatus: "not_verified",
+        causalStatus: "not_established",
+        differences:
+          reasons.length > 0
+            ? []
+            : baseline.payload.measurements.map(({ counter, scope, value }) => ({
+                counter,
+                unit: "microsecond",
+                scope,
+                reduction: counter === "cpu_system" ? 6 : 0,
+                relativeReduction: {
+                  numerator: counter === "cpu_system" ? 6 : 0,
+                  denominator: value,
+                },
+              })),
+      }),
+    ),
+  );
+  render(<ReportComparisonPanel baseline={baseline} treatment={treatment} />);
+  expect(
+    await screen.findByText("Coverage: not verified / Causal effect: not established"),
+  ).toBeVisible();
+  expect(screen.getByText(/^Run 4201, attempt/)).toBeVisible();
+  expect(screen.getByText(/^Run 4202, attempt/)).toBeVisible();
+  if (reasons.length === 0) {
+    expect(screen.getByText("6 us reduction")).toBeVisible();
+    expect(screen.getByText("6 / 10 relative reduction")).toBeVisible();
+    expect(screen.queryByText("Reports are not comparable")).not.toBeInTheDocument();
+  } else {
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("Reports are not comparable");
+    expect(within(status).getAllByRole("listitem")).toHaveLength(reasons.length);
+    expect(screen.queryByText(/relative reduction/)).not.toBeInTheDocument();
+  }
+});
+
+function renderApproval(result: GovernanceBaselineApprovalResult) {
+  const onRetry = vi.fn();
+  const onSubmit = vi.fn();
+  const reason = "Adopt repository governance";
+  render(
+    <GovernanceBaselineApprovalControl
+      baseline={null}
+      csrfToken={"c".repeat(43)}
+      disabled={false}
+      onReasonChange={vi.fn()}
+      onRetry={onRetry}
+      onSubmit={onSubmit}
+      reason={reason}
+      submission={{
+        kind: "settled",
+        binding: "binding",
+        command: {
+          expectedActive: null,
+          expectedStateDigest: "a".repeat(64),
+          operationId: "00000000-0000-4000-8000-000000000000",
+          reason,
+          scope: { installationId: 1, repositoryId: 1 },
+        },
+        receiptContext: "receipt",
+        result,
+      }}
+    />,
+  );
+  return { onRetry, onSubmit };
+}
+
+test.each([
+  ["accepted", "Expected governance state approved"],
+  ["duplicate", "Approval already retained"],
+  ["unchanged", "Expected governance state unchanged"],
+] as const)("a retained %s approval is named without another command", (state, label) => {
+  renderApproval({ kind: "complete", approval: governanceBaselineApprovalFixture({ state }) });
+  expect(screen.getByRole("status")).toHaveTextContent(label);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Retry baseline approval" })).toBeNull();
+});
+
+test.each([
+  ["unauthenticated", "Session expired", false],
+  ["forbidden", "Repository manager access required", false],
+  ["stale", "Observed governance changed", false],
+  ["baseline_conflict", "Approved baseline changed", false],
+  ["operation_conflict", "conflicts with retained evidence", false],
+  ["invalid-response", "Baseline response rejected", false],
+  ["overloaded", "Baseline service is busy", true],
+  ["unavailable", "Baseline service unavailable", true],
+  ["network-failure", "could not be reached", true],
+] as const)("a failed approval explains %s as %s with retry=%s", async (kind, label, retryable) => {
+  const { onRetry, onSubmit } = renderApproval({ kind });
+  expect(screen.getByRole("alert")).toHaveTextContent(label);
+  const retry = screen.queryByRole("button", { name: "Retry baseline approval" });
+  expect(retry !== null).toBe(retryable);
+  if (retry) await userEvent.click(retry);
+  expect(onRetry).toHaveBeenCalledTimes(retryable ? 1 : 0);
+  expect(onSubmit).not.toHaveBeenCalled();
+});
 
 test("unvalidated repository data offers recovery without claiming success", async () => {
   const retry = vi.fn();
