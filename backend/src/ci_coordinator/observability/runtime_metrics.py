@@ -345,6 +345,7 @@ _INSTRUMENTATION_SURFACES: Final = (
     "counter",
     "dependency_readiness",
     "http",
+    "logging",
     "readiness",
 )
 
@@ -636,6 +637,9 @@ class RuntimeMetrics:
 
     def invalid_oidc(self, reason: str) -> None:
         self._safe_increment(self._invalid_oidc, _oidc_reason(reason))
+
+    def structured_log_failed(self) -> None:
+        self._record_instrumentation_failure("logging")
 
     def webhook_refused(self, reason: str) -> None:
         self._safe_increment(self._webhook_refusals, _member(reason, set(_WEBHOOK_REFUSAL_REASONS)))

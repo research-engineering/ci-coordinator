@@ -321,7 +321,7 @@ def _compose_connected_dependencies(
         raise ProductionAdmissionConfigurationError("production bootstrap and verifier must agree")
     runtime_metrics = RuntimeMetrics()
     runtime_worker_id = secrets.token_hex(32)
-    structured_logger = runtime_event_logger()
+    structured_logger = runtime_event_logger(runtime_metrics.structured_log_failed)
     diagnostics = RuntimeDiagnosticObserver(structured_logger)
     shutdown = partition_shutdown_budget(settings.shutdown_timeout_seconds)
     engine: AsyncEngine | None = None

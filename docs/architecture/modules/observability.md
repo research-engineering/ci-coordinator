@@ -216,7 +216,7 @@ The bounded rationale and alternatives are in
 | Metric exposition fails              | Return 503; never fabricate a successful empty registry.                                                                          |
 | Required dependency unavailable      | Readiness false and dependency gauge zero.                                                                                        |
 | Required dependency unresolved       | Readiness false; remove only its named dependency sample.                                                                         |
-| Structured logging fails             | Preserve the product outcome; no raw fallback print.                                                                              |
+| Structured logging fails             | Preserve the product outcome; count the lost record; no raw fallback print.                                                       |
 | Secret-like field reaches logger     | Recursively replace the value with `[REDACTED]`.                                                                                  |
 | Final record exceeds its byte budget | Replace deterministic largest caller fields with `[RECORD_LIMIT]`, consider `event` last, and record `record_limit` sanitization. |
 | Unknown route or method              | Project to `unmatched` or `OTHER`; never use caller text as a label.                                                              |
@@ -233,10 +233,14 @@ exception from an ordinary failed `reconciliation_round`.
 
 The dedicated runtime's stream handler reports formatting/write/flush failure
 back to the structured boundary without stdlib's raw `handleError` output.
-The boundary increments its existing private failure counter and attempts at
-most one fixed ERROR fallback. Fallback failure is contained without recursion
-or raw printing; failure to construct safe metadata is also contained. This is
-loss-tolerant telemetry, not delivery acknowledgement or a new alert/SLO.
+The boundary counts each failed record and attempts at most one fixed ERROR
+fallback. In a composed runtime, a failed request or diagnostic record also increments
+`ci_coordinator_instrumentation_failures_total{surface="logging"}`, so a dead log
+stream stays visible to the scraper. The logger of server lifecycle messages exists
+before the metrics and has no such series. A failed fallback or failed counter
+is contained without recursion or raw printing; failure to construct safe metadata
+is also contained. This is loss-tolerant telemetry, not delivery acknowledgement or a
+new alert/SLO.
 A completed record is bounded canonical JSON; an interrupted stream write can
 leave partial safe bytes and does not prove an atomic or durable record.
 Foreign handlers on the dedicated event logger are not silently adopted.

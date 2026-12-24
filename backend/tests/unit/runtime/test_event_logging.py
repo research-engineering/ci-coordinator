@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from io import StringIO
 from typing import Any, cast
 
@@ -67,21 +68,31 @@ def test_runtime_loads_identity_without_making_diagnostics_an_authority(
         )
 
     def factory(
-        *, source_commit: str | None = None, release_identity: str | None = None
+        *,
+        source_commit: str | None = None,
+        release_identity: str | None = None,
+        observe_failure: Callable[[], None] | None = None,
     ) -> StructuredEventLogger:
         return StructuredEventLogger(
-            sink, source_commit=source_commit, release_identity=release_identity
+            sink,
+            source_commit=source_commit,
+            release_identity=release_identity,
+            observe_failure=observe_failure,
         )
 
     monkeypatch.setattr(event_logging, "load_bundled_build_identity", load)
     monkeypatch.setattr(event_logging, "default_structured_event_logger", factory)
-    logger = event_logging.runtime_event_logger()
+    failures: list[str] = []
+    logger = event_logging.runtime_event_logger(lambda: failures.append("lost"))
     logger.emit({"event": "ready"})
     rows = [json.loads(line) for line in output.getvalue().splitlines()]
     assert rows[-1]["sourceCommit"] == ("a" * 40 if identity_kind == "release" else None)
     assert rows[-1]["releaseIdentity"] == ("b" * 64 if identity_kind == "release" else None)
     assert len(rows) == (2 if identity_kind == "unavailable" else 1)
     assert "private parse message" not in output.getvalue()
+    assert failures == []
+    logger.emit(cast(Any, None))
+    assert failures == ["lost"]
 
 
 @pytest.fixture

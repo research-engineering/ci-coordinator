@@ -1298,6 +1298,22 @@ def test_owned_handler_failure_is_contained_without_raw_stderr(
     )
 
 
+def test_failed_loss_observer_changes_neither_the_caller_nor_the_fallback() -> None:
+    output = StringIO()
+    logger = logging.Logger("failing-loss-observer")
+    logger.addHandler(logging.StreamHandler(output))
+
+    def fail() -> None:
+        raise RuntimeError("private observer diagnostic")
+
+    structured = StructuredEventLogger(logger, observe_failure=fail)
+    structured.emit(_ExplodingMapping())
+
+    assert structured.failure_count == 1
+    assert json.loads(output.getvalue())["event"] == "structured_log_failure"
+    assert "private" not in output.getvalue()
+
+
 def test_fallback_metadata_failure_does_not_escape(monkeypatch: pytest.MonkeyPatch) -> None:
     class BrokenClock:
         @staticmethod

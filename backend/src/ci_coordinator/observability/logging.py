@@ -7,7 +7,8 @@ import logging
 import math
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from threading import Lock
@@ -112,6 +113,7 @@ class StructuredEventLogger:
         *,
         source_commit: str | None = None,
         release_identity: str | None = None,
+        observe_failure: Callable[[], None] | None = None,
     ) -> None:
         if not isinstance(logger, logging.Logger):
             raise TypeError("structured event logger requires a logging.Logger")
@@ -125,6 +127,7 @@ class StructuredEventLogger:
             raise ValueError("log build identity must contain canonical digests")
         self._source_commit = source_commit
         self._release_identity = release_identity
+        self._observe_failure = observe_failure
         self._failure_count = 0
         self._failure_lock = Lock()
 
@@ -169,6 +172,9 @@ class StructuredEventLogger:
     def _record_failure(self) -> None:
         with self._failure_lock:
             self._failure_count += 1
+        if self._observe_failure is not None:
+            with suppress(Exception):
+                self._observe_failure()
 
     def _emit_fallback(self, correlation_id: str) -> None:
         try:
@@ -194,7 +200,10 @@ class _ContainedStreamHandler(logging.StreamHandler[TextIO]):
 
 
 def default_structured_event_logger(
-    *, source_commit: str | None = None, release_identity: str | None = None
+    *,
+    source_commit: str | None = None,
+    release_identity: str | None = None,
+    observe_failure: Callable[[], None] | None = None,
 ) -> StructuredEventLogger:
     logger = logging.getLogger(_LOGGER_NAME)
     if logger.filters or logger.disabled:
@@ -219,7 +228,10 @@ def default_structured_event_logger(
     logger.setLevel(logging.INFO)
     logger.propagate = False
     return StructuredEventLogger(
-        logger, source_commit=source_commit, release_identity=release_identity
+        logger,
+        source_commit=source_commit,
+        release_identity=release_identity,
+        observe_failure=observe_failure,
     )
 
 

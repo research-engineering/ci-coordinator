@@ -107,7 +107,7 @@ def compose_runtime_application(
             withdraw_startup=resources.withdraw_startup,
         )
     runtime_metrics = RuntimeMetrics()
-    structured_logger = runtime_event_logger()
+    structured_logger = runtime_event_logger(runtime_metrics.structured_log_failed)
     diagnostics = RuntimeDiagnosticObserver(structured_logger)
     return RuntimeApplication(
         app=create_app(
