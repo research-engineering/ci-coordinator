@@ -137,6 +137,15 @@ def test_preflight_binds_exact_repository_source_event_and_full_check() -> None:
         "REPOSITORY_ID": "${{ steps.publisher.outputs.repository_id }}",
         "SOURCE_COMMIT": "${{ github.sha }}",
     }
+    assert len(steps) == 6
+    assert steps[5]["name"] == "Require the source to be the current master tip"
+    assert "if" not in steps[5]
+    assert "continue-on-error" not in steps[5]
+    assert steps[5]["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "REPOSITORY": "${{ steps.publisher.outputs.repository }}",
+        "SOURCE_COMMIT": "${{ github.sha }}",
+    }
 
 
 def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> None:

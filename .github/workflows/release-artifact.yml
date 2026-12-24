@@ -105,6 +105,22 @@ jobs:
             --release-run-id "${RELEASE_RUN_ID}" \
             --release-run-attempt "${RELEASE_RUN_ATTEMPT}" \
             >> "${GITHUB_OUTPUT}"
+      - name: Require the source to be the current master tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ steps.publisher.outputs.repository }}
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          master_tip="$(gh api --method GET \
+            --header "X-GitHub-Api-Version: 2026-03-10" \
+            "/repos/${REPOSITORY}/git/ref/heads/master" \
+            --jq .object.sha)"
+          [[ "${master_tip}" =~ ^[0-9a-f]{40}$ ]]
+          if test "${master_tip}" != "${SOURCE_COMMIT}"; then
+            echo "::error title=Superseded release source refused::master has moved past the commit of this run. Qualify the new commit and dispatch a new release."
+            exit 1
+          fi
 
   build:
     name: Build and publish immutable image
