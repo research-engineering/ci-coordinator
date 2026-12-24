@@ -1066,10 +1066,10 @@ export interface components {
             readonly runs: components["schemas"]["Count"];
             /**
              * Schemaversion
-             * @default ci-history-analytics/v1
+             * @default ci-history-analytics/v2
              * @constant
              */
-            readonly schemaVersion: "ci-history-analytics/v1";
+            readonly schemaVersion: "ci-history-analytics/v2";
             /**
              * Unit
              * @default milliseconds
@@ -2223,7 +2223,6 @@ export interface components {
             readonly backtestBasis: "current_archive_reconstructed_chronology";
             readonly backtestMaeMs?: components["schemas"]["Count"] | null;
             readonly cutoff: components["schemas"]["ArchiveInstant"];
-            /** @default 0 */
             readonly durationSamples: components["schemas"]["Count"];
             /** Empiricalcoveragebps */
             readonly empiricalCoverageBps?: number | null;
@@ -2251,7 +2250,7 @@ export interface components {
              * Reason
              * @enum {string}
              */
-            readonly reason: "incomplete_daily_coverage" | "insufficient_backtest" | "poor_calibration" | "incompatible_cohort" | "conditional_on_unchanged_collection_and_workload";
+            readonly reason: "incomplete_daily_coverage" | "insufficient_daily_samples" | "insufficient_backtest" | "poor_calibration" | "incompatible_cohort" | "conditional_on_unchanged_collection_and_workload";
             /**
              * Status
              * @enum {string}
@@ -2264,7 +2263,6 @@ export interface components {
              */
             readonly target: "retained_run_creation_occupancy";
             readonly upperRunnerMs?: components["schemas"]["Count"] | null;
-            /** @default 0 */
             readonly usableDays: components["schemas"]["Count"];
         };
         /** ForeverDetailRetentionPayload */

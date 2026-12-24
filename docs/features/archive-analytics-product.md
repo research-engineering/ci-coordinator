@@ -60,6 +60,17 @@ is 1..30 days. A whole-day series must have complete nonconflicting attempts,
 at least the configured selected job samples per day and no excluded duration
 samples. Empty/partial days suppress the forecast. No missing values are filled.
 
+A refused forecast still reports its support. `usableDays` counts the days that
+meet every condition above, including the daily minimum, and `durationSamples` is
+the number of measured selected jobs in the whole window. Neither is a
+placeholder: zero means that no day qualifies or that nothing was measured. The
+reason separates two different remedies.
+`incomplete_daily_coverage` means that some day lacks evidence. Only when every
+day is complete and some day has fewer samples than `minimumDailySamples` is the
+reason `insufficient_daily_samples`: collecting again cannot help, a smaller
+minimum or a wider selection can. This reason was added in
+`ci-history-analytics/v2`; the rest of the report equals v1.
+
 Chronological nonoverlapping horizon-sized folds follow an initial training
 prefix. Four calibration folds precede four evaluation folds. Each fold trains
 only on its preceding prefix. Each evaluated interval uses only earlier fold

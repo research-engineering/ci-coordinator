@@ -59,6 +59,67 @@ def test_incomplete_day_never_becomes_a_zero_forecast(population: str) -> None:
         assert result.buckets[0].observed_runner_ms is None
 
 
+def _with_day(snapshot: AnalyticsSnapshot, index: int, **selected: int) -> AnalyticsSnapshot:
+    """Return the snapshot with one still complete day whose job aggregate differs."""
+    bucket = snapshot.buckets[index]
+    aggregate = JobAggregate.model_validate(bucket.selected.model_copy(update=selected))
+    changed = bucket.model_copy(
+        update={
+            "selected": aggregate,
+            "observed_runner_ms": aggregate.runner_ms if aggregate.duration_samples else None,
+            "observed_queue_ms": aggregate.queue_ms if aggregate.queue_samples else None,
+        }
+    )
+    buckets = (*snapshot.buckets[:index], changed, *snapshot.buckets[index + 1 :])
+    return AnalyticsSnapshot.model_validate(snapshot.model_copy(update={"buckets": buckets}))
+
+
+_ONE_JOB = {"jobs": 1, "duration_samples": 1, "queue_samples": 1, "unknown_purpose_jobs": 1}
+_NO_JOB = dict.fromkeys(JobAggregate.model_fields, 0)
+_ONE_UNMEASURED = {"jobs": 4, "missing_duration": 1, "missing_queue": 1}
+
+
+@pytest.mark.parametrize(
+    "snapshot,reason,usable_days,samples",
+    [
+        (_with_day(analytics_snapshot(), 29, **_ONE_JOB), "insufficient_daily_samples", 29, 88),
+        (_with_day(analytics_snapshot(), 0, **_NO_JOB), "insufficient_daily_samples", 29, 87),
+        (
+            _with_day(analytics_snapshot(), 29, **_ONE_UNMEASURED),
+            "incomplete_daily_coverage",
+            29,
+            90,
+        ),
+        (
+            _with_day(_with_day(analytics_snapshot(), 0, **_ONE_JOB), 29, **_ONE_UNMEASURED),
+            "incomplete_daily_coverage",
+            28,
+            88,
+        ),
+        (
+            analytics_snapshot(query=analytics_query(minimum_daily_samples=4)),
+            "insufficient_daily_samples",
+            0,
+            90,
+        ),
+        (analytics_snapshot((10000,) * 21), "insufficient_backtest", 21, 63),
+        (
+            analytics_snapshot((10000,) * 18 + (20000, 40000, 80000, 160000)),
+            "poor_calibration",
+            22,
+            66,
+        ),
+    ],
+    ids=["sparse", "no-job", "unmeasured", "both", "none-usable", "short", "uncalibrated"],
+)
+def test_refused_forecast_reports_its_reason_and_its_real_support(
+    snapshot: AnalyticsSnapshot, reason: str, usable_days: int, samples: int
+) -> None:
+    forecast = summarize_archive(snapshot).forecast
+    assert (forecast.status, forecast.reason) == ("unavailable", reason)
+    assert (forecast.usable_days, forecast.duration_samples) == (usable_days, samples)
+
+
 def test_constant_series_has_real_chronological_calibration_and_evaluation() -> None:
     result = summarize_archive(analytics_snapshot()).forecast
     assert result.status == "available"
@@ -157,11 +218,13 @@ def test_mapping_has_exact_scope_version_provenance_and_no_overlapping_key_rows(
 
 def test_sparse_duration_samples_and_observed_definition_change_are_not_forecast_support() -> None:
     sparse = analytics_snapshot(query=analytics_query(minimum_daily_samples=4))
-    assert summarize_archive(sparse).forecast.reason == "incomplete_daily_coverage"
+    assert summarize_archive(sparse).forecast.reason == "insufficient_daily_samples"
     source = analytics_snapshot()
     changed = source.model_copy(
         update={
             "cohort": source.cohort.model_copy(update={"observed_definition_changes": True}),
         }
     )
-    assert summarize_archive(changed).forecast.reason == "incompatible_cohort"
+    refused = summarize_archive(changed).forecast
+    assert refused.reason == "incompatible_cohort"
+    assert (refused.usable_days, refused.duration_samples) == (30, 90)

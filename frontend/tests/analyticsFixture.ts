@@ -49,7 +49,7 @@ export function analyticsReport(query = analyticsQuery()): AnalyticsReport {
     };
   });
   return {
-    schemaVersion: "ci-history-analytics/v1",
+    schemaVersion: "ci-history-analytics/v2",
     query,
     observedAt: query.createdUntil,
     dataRevision: 5,
@@ -86,7 +86,7 @@ export function analyticsReport(query = analyticsQuery()): AnalyticsReport {
       backtestMaeMs: null,
       empiricalCoverageBps: null,
       usableDays: 0,
-      durationSamples: 0,
+      durationSamples: Math.min(days, 2),
       folds: [],
       monetaryEstimate: null,
       monetaryUnavailableReason: "no_explicit_versioned_tariff",

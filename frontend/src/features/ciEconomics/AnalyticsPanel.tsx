@@ -290,6 +290,7 @@ function AnalyticsEvidence({
   const forecast = report.forecast;
   const unavailable = {
     incomplete_daily_coverage: "Daily measurements are incomplete; no forecast is shown.",
+    insufficient_daily_samples: `A forecast needs at least ${report.query.minimumDailySamples} measured jobs on every day; ${forecast.usableDays} of ${report.buckets.length} days have them.`,
     insufficient_backtest: "More historical observations are needed for out-of-sample validation.",
     poor_calibration: "Historical prediction errors are too large for a supported forecast.",
     incompatible_cohort: "The selected workload changed; a comparable forecast is unavailable.",
