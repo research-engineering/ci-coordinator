@@ -6,6 +6,7 @@ import {
 } from "../src/api/ciEconomics/archiveReadClient";
 import {
   type ArchiveDetailRead,
+  archiveDetailReadSchema,
   archiveReadSchema,
 } from "../src/api/ciEconomics/archiveReadSchema";
 import {
@@ -16,7 +17,12 @@ import {
   applyArchiveRetention,
   previewArchiveRetention,
 } from "../src/api/ciEconomics/archiveRetentionClient";
-import { retentionPreviewSchema } from "../src/api/ciEconomics/archiveRetentionSchema";
+import {
+  type RetentionPreview,
+  type RetentionResult,
+  retentionPreviewSchema,
+  retentionResultSchema,
+} from "../src/api/ciEconomics/archiveRetentionSchema";
 import { economicsProxyRequestIsAdmitted } from "../src/api/development/economicsProxyPolicy";
 import {
   archiveDetailPage,
@@ -70,6 +76,32 @@ test.each([
     vi.fn(async () => Response.json({ ...archiveDetailPage(query), ...changes })),
   );
   expect((await fetchArchiveDetail(query)).kind).toBe("invalid-response");
+});
+
+test.each([
+  ["generation", { generation: 4 }],
+  ["workflow run", { workflowRunId: 102 }],
+  ["run attempt", { runAttempt: 2 }],
+] as const)("rejects a coherent detail response for another %s", async (_name, change) => {
+  const selected = archiveDetailPage().query;
+  const query = { ...selected, ...change };
+  const page = archiveDetailPage(query);
+  const attempt = {
+    ...page.record.header.attempt,
+    installationId: query.installationId,
+    repositoryId: query.repositoryId,
+    workflowRunId: query.workflowRunId,
+    runAttempt: query.runAttempt,
+  };
+  page.record.header.attempt = attempt;
+  if (page.detailPayload) page.detailPayload.attempt = attempt;
+  expect(archiveDetailReadSchema.safeParse(page).success).toBe(true);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(page)),
+  );
+  expect((await fetchArchiveDetail(query)).kind).toBe("ready");
+  expect((await fetchArchiveDetail(selected)).kind).toBe("invalid-response");
 });
 
 test.each(["not_imported", "retained", "expired"] as const)(
@@ -302,6 +334,114 @@ test.each([
   expect(
     retentionPreviewSchema.safeParse({ ...value, preview: { ...value.preview, ...changes } })
       .success,
+  ).toBe(false);
+});
+
+function deletionPreview(workflowRunId = 101): RetentionPreview {
+  const value = retentionPreview();
+  const key = { workflowRunId, runAttempt: 1 };
+  const { detail } = archiveDetailPage();
+  const selection = { ...value.preview.selection, keys: [key] };
+  return {
+    ...value,
+    preview: {
+      ...value.preview,
+      selection,
+      effects: [
+        {
+          key,
+          before: detail,
+          after: { ...detail, state: "expired", content: "expired" },
+          payloadBytes: 7,
+          deletePayload: true,
+        },
+      ],
+      releasedBytes: 7,
+      deletedDetails: 1,
+    },
+  };
+}
+
+function deletionReceipt(changes: Partial<RetentionResult> = {}): RetentionResult {
+  return {
+    outcome: "committed",
+    operationId: "operation",
+    preview: deletionPreview().preview,
+    dataRevision: 6,
+    ...changes,
+  };
+}
+
+function applyDeletion(selection = deletionPreview().preview.selection) {
+  const reviewed = deletionPreview();
+  return applyArchiveRetention(
+    { selection, reviewedDigest: reviewed.reviewedDigest, operationId: "operation" },
+    reviewed,
+    "c".repeat(43),
+  );
+}
+
+const refusedDeletion = {
+  outcome: "revision_conflict",
+  preview: null,
+  dataRevision: null,
+} as const;
+
+test.each([
+  ["committed deletion", deletionReceipt(), 200],
+  ["replayed deletion", deletionReceipt({ outcome: "replayed" }), 200],
+  ["revision refusal", deletionReceipt(refusedDeletion), 409],
+] as const)("admits the exact %s receipt", async (_name, receipt, status) => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(receipt, { status })),
+  );
+  expect(await applyDeletion()).toEqual({ kind: "ready", value: receipt });
+});
+
+test.each([
+  ["another operation", deletionReceipt({ operationId: "other" }), 200],
+  ["another operation refusal", deletionReceipt({ ...refusedDeletion, operationId: "other" }), 409],
+  ["another reviewed effect", deletionReceipt({ preview: deletionPreview(102).preview }), 200],
+  ["an unchanged data revision", deletionReceipt({ dataRevision: 5 }), 200],
+  ["a skipped data revision", deletionReceipt({ dataRevision: 7 }), 200],
+  ["a conflict status", deletionReceipt(), 409],
+  ["a refusal with a success status", deletionReceipt(refusedDeletion), 200],
+] as const)("rejects a coherent retention receipt with %s", async (_name, receipt, status) => {
+  expect(retentionResultSchema.safeParse(receipt).success).toBe(true);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(receipt, { status })),
+  );
+  expect(await applyDeletion()).toEqual({ kind: "invalid-response" });
+});
+
+test("does not send a selection that differs from the reviewed preview", async () => {
+  const fetch = vi.fn(async () => Response.json(deletionReceipt()));
+  vi.stubGlobal("fetch", fetch);
+  expect(await applyDeletion(deletionPreview(102).preview.selection)).toEqual({
+    kind: "invalid-response",
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("retention preview binds the requested selection and one effect per selected key", async () => {
+  const requested = deletionPreview();
+  const foreign = deletionPreview(102);
+  expect(retentionPreviewSchema.safeParse(foreign).success).toBe(true);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(foreign)),
+  );
+  expect((await previewArchiveRetention(foreign.preview.selection)).kind).toBe("ready");
+  expect((await previewArchiveRetention(requested.preview.selection)).kind).toBe(
+    "invalid-response",
+  );
+  expect(
+    retentionPreviewSchema.safeParse({
+      ...requested,
+      preview: { ...requested.preview, effects: foreign.preview.effects },
+    }).success,
   ).toBe(false);
 });
 
