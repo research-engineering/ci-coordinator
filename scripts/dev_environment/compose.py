@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -57,9 +56,7 @@ _PROVIDER_ENVIRONMENT_KEYS: Final = frozenset(
 _OBSERVATION_TIMEOUT_SECONDS: Final = 30.0
 _START_TIMEOUT_SECONDS: Final = 300.0
 _STOP_TIMEOUT_SECONDS: Final = 120.0
-_COMPOSE_OPERATIONS: Final = frozenset(
-    {"config", "down", "logs", "port", "ps", "stop", "up", "version", "watch"}
-)
+_COMPOSE_OPERATIONS: Final = frozenset({"config", "down", "port", "ps", "stop", "up", "version"})
 _DOCKER_OPERATIONS: Final = frozenset({"exec", "inspect", "network", "ps", "volume"})
 _FILE_PRESENCE_COMMAND: Final = (
     'if [ -f "$1" ]; then printf "present\\n"; '
@@ -117,9 +114,8 @@ class CommandRunner(Protocol):
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
-        timeout_seconds: float | None,
+        timeout_seconds: float,
     ) -> CommandResult: ...
 
 
@@ -236,11 +232,6 @@ class ComposeProject:
             (*self._compose_prefix(), "down", "--volumes", "--remove-orphans"),
             timeout_seconds=_STOP_TIMEOUT_SECONDS,
         )
-
-    def status(self) -> tuple[ServiceStatus, ...]:
-        self._assert_owned_resources()
-        result = self._checked((*self._compose_prefix(), "ps", "--format", "json"))
-        return _parse_service_status(result.stdout)
 
     def diagnostic_status(self) -> tuple[ServiceStatus, ...]:
         """Return bounded status for running and stopped project services."""
@@ -367,20 +358,6 @@ class ComposeProject:
             postgres=f"postgresql://127.0.0.1:{self._published_port('postgres', 5432)}",
         )
 
-    def logs(self) -> None:
-        self._assert_owned_resources()
-        self._stream(
-            (*self._compose_prefix(), "logs", "--follow", "--tail", "200"),
-            failure="Compose log streaming failed",
-        )
-
-    def watch(self) -> None:
-        self._assert_owned_resources()
-        self._stream(
-            (*self._compose_prefix(), "watch", "--no-up"),
-            failure="Compose source watch failed",
-        )
-
     @property
     def repo_root(self) -> Path:
         return self._identity.repo_root
@@ -463,14 +440,6 @@ class ComposeProject:
         ).stdout.strip()
         if metadata != f"{expected_uid}:{expected_uid}:400:regular file":
             raise ComposeError(f"{service} runtime secret boundary is invalid")
-
-    def _stream(self, argv: Sequence[str], *, failure: str) -> None:
-        try:
-            result = self._run_provider(argv, capture=False, timeout_seconds=None)
-        except KeyboardInterrupt:
-            return
-        if result.status != 0:
-            raise ComposeError(failure, reason=Reason.PROVIDER_COMMAND_FAILED)
 
     def _published_port(self, service: str, container_port: int) -> int:
         try:
@@ -586,9 +555,7 @@ class ComposeProject:
             raise ProviderCommandFailed(_provider_operation(argv), result.status)
         return result
 
-    def _run_provider(
-        self, argv: Sequence[str], *, capture: bool = True, timeout_seconds: float | None
-    ) -> CommandResult:
+    def _run_provider(self, argv: Sequence[str], *, timeout_seconds: float) -> CommandResult:
         # A provider child outlives an abruptly killed controller. It holds the
         # operation lock itself, so no other mutation starts while it still runs.
         inherited_fds = () if self._lease is None else self._lease.inherited_fds
@@ -596,14 +563,12 @@ class ComposeProject:
             return self._runner(
                 argv,
                 cwd=self._identity.repo_root,
-                capture=capture,
                 env=self._provider_environment,
                 timeout_seconds=timeout_seconds,
             )
         return _run(
             argv,
             cwd=self._identity.repo_root,
-            capture=capture,
             env=self._provider_environment,
             timeout_seconds=timeout_seconds,
             inherited_fds=inherited_fds,
@@ -614,49 +579,31 @@ def _run(
     argv: Sequence[str],
     *,
     cwd: Path,
-    capture: bool = True,
     env: Mapping[str, str],
-    timeout_seconds: float | None,
+    timeout_seconds: float,
     inherited_fds: Sequence[int] = (),
 ) -> CommandResult:
-    if capture:
-        if timeout_seconds is None:
-            raise ComposeError("captured development command requires a timeout")
-        result = spawn(
-            argv[0],
-            argv[1:],
-            cwd=cwd,
-            env=env,
-            max_buffer=_MAX_CAPTURE_BYTES,
-            timeout_seconds=timeout_seconds,
-            inherited_fds=inherited_fds,
-        )
-        if result.error is not None:
-            message = "Docker Compose is unavailable, unbounded, or timed out"
-            if result.timed_out:
-                raise ComposeError(message, reason=Reason.PROVIDER_TIMEOUT)
-            if result.failure_kind == "spawn":
-                raise ComposeError(message, reason=Reason.PROVIDER_UNAVAILABLE)
-            raise ComposeError(
-                message,
-                reason=Reason.PROVIDER_COMMAND_FAILED,
-                failed_command=FailedCommand(_provider_operation(argv)),
-            )
-        return CommandResult(-1 if result.status is None else result.status, result.stdout)
-    try:
-        completed = subprocess.run(  # noqa: S603 - admitted Compose provider argv
-            list(argv),
-            cwd=cwd,
-            check=False,
-            env=dict(env),
-            timeout=timeout_seconds,
-            pass_fds=tuple(inherited_fds),
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
+    result = spawn(
+        argv[0],
+        argv[1:],
+        cwd=cwd,
+        env=env,
+        max_buffer=_MAX_CAPTURE_BYTES,
+        timeout_seconds=timeout_seconds,
+        inherited_fds=inherited_fds,
+    )
+    if result.error is not None:
+        message = "Docker Compose is unavailable, unbounded, or timed out"
+        if result.timed_out:
+            raise ComposeError(message, reason=Reason.PROVIDER_TIMEOUT)
+        if result.failure_kind == "spawn":
+            raise ComposeError(message, reason=Reason.PROVIDER_UNAVAILABLE)
         raise ComposeError(
-            "Docker Compose is unavailable or timed out", reason=Reason.PROVIDER_UNAVAILABLE
-        ) from error
-    return CommandResult(completed.returncode)
+            message,
+            reason=Reason.PROVIDER_COMMAND_FAILED,
+            failed_command=FailedCommand(_provider_operation(argv)),
+        )
+    return CommandResult(-1 if result.status is None else result.status, result.stdout)
 
 
 def _project_provider_environment(source: Mapping[str, str]) -> dict[str, str]:

@@ -460,11 +460,10 @@ class DebugRunner:
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
         timeout_seconds: float | None,
     ) -> CommandResult:
-        assert cwd == self.project.repo_root and capture
+        assert cwd == self.project.repo_root
         assert env["PATH"] == "/bin"
         assert timeout_seconds is not None and 0 < timeout_seconds <= 300
         args = tuple(argv)
@@ -872,7 +871,6 @@ def test_debug_failures_identify_the_actual_operation_without_provider_data(
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
         timeout_seconds: float | None,
     ) -> CommandResult:
@@ -883,7 +881,7 @@ def test_debug_failures_identify_the_actual_operation_without_provider_data(
             if timeout:
                 raise debug_adapter.DebugProviderFailure("process", None, "timeout")
             return CommandResult(17, "secret-provider-output")
-        return runner(argv, cwd=cwd, capture=capture, env=env, timeout_seconds=timeout_seconds)
+        return runner(argv, cwd=cwd, env=env, timeout_seconds=timeout_seconds)
 
     debugger._runner = failing
     clock = iter(range(0, 100_000_000, 1_000_000))

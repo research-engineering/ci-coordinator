@@ -298,11 +298,10 @@ def test_rebuild_baseline_observes_typed_absence_through_the_compose_boundary(
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
         timeout_seconds: float | None,
     ) -> ComposeCommandResult:
-        del cwd, capture, env
+        del cwd, env
         assert timeout_seconds is not None and 0 < timeout_seconds <= 30 - now[0]
         budgets.append(timeout_seconds)
         calls.append(tuple(argv))

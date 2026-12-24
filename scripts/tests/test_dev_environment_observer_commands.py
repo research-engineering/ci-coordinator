@@ -42,7 +42,6 @@ class ObserverRunner:
         argv: Sequence[str],
         *,
         cwd: Path,
-        capture: bool = True,
         env: Mapping[str, str],
         timeout_seconds: float | None,
     ) -> CommandResult:
