@@ -1075,7 +1075,7 @@ test("a selected repository label does not survive the authority that disclosed 
       return Response.json(controlPlaneSessionFixture());
     return admittedResponse(request);
   });
-  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
   const navigation = screen.getByRole("navigation", { name: "Primary navigation" });
   expect(within(navigation).getByText("example-org/ci-coordinator")).toBeVisible();
 
@@ -1103,7 +1103,7 @@ test("selected repository metadata does not follow navigation to another reposit
       );
       dispatchEvent(new PopStateEvent("popstate"));
     });
-  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
   const navigation = screen.getByRole("navigation", { name: "Primary navigation" });
 
   await openHistory(1);

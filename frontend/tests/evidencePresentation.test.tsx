@@ -491,13 +491,14 @@ test.each([
   }
 });
 
-function renderApproval(result: GovernanceBaselineApprovalResult) {
+function renderApproval(result: GovernanceBaselineApprovalResult, uncertain = false) {
   const onRetry = vi.fn();
   const onSubmit = vi.fn();
   const reason = "Adopt repository governance";
   render(
     <GovernanceBaselineApprovalControl
       baseline={null}
+      canApprove
       csrfToken={"c".repeat(43)}
       disabled={false}
       onReasonChange={vi.fn()}
@@ -516,6 +517,7 @@ function renderApproval(result: GovernanceBaselineApprovalResult) {
         },
         receiptContext: "receipt",
         result,
+        uncertain,
       }}
     />,
   );
@@ -535,16 +537,16 @@ test.each([
 
 test.each([
   ["unauthenticated", "Session expired", false],
-  ["forbidden", "Repository manager access required", false],
+  ["forbidden", "Configure role and access to this repository are required", false],
   ["stale", "Observed governance changed", false],
   ["baseline_conflict", "Approved baseline changed", false],
   ["operation_conflict", "conflicts with retained evidence", false],
   ["invalid-response", "Baseline response rejected", false],
   ["overloaded", "Baseline service is busy", true],
   ["unavailable", "Baseline service unavailable", true],
-  ["network-failure", "could not be reached", true],
+  ["network-failure", "No baseline response received", true],
 ] as const)("a failed approval explains %s as %s with retry=%s", async (kind, label, retryable) => {
-  const { onRetry, onSubmit } = renderApproval({ kind });
+  const { onRetry, onSubmit } = renderApproval({ kind }, retryable && kind !== "overloaded");
   expect(screen.getByRole("alert")).toHaveTextContent(label);
   const retry = screen.queryByRole("button", { name: "Retry baseline approval" });
   expect(retry !== null).toBe(retryable);
