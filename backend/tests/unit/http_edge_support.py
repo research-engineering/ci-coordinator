@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import fields
+from collections.abc import Mapping
+from dataclasses import MISSING, fields
 from typing import Any, get_args, get_type_hints
 
 from control_plane_http_support import StaticControlPlaneAuthenticator, StaticRoleAdmission
@@ -26,8 +27,17 @@ _TRANSACTION_COOKIES = {
 }
 
 
-def every_http_route_dependency() -> HttpRouteDependencies:
-    """Mount every declared family; a new family is included without editing its callers."""
+def every_http_route_dependency(
+    settings: Mapping[str, object] | None = None,
+    *,
+    capability: object = None,
+) -> HttpRouteDependencies:
+    """Mount every declared family; a new family is included without editing its callers.
+
+    `settings` replaces inert values by field name; `capability` stands for every other
+    required dependency.
+    """
+    values = {**_SETTINGS, **(settings or {})}
     families: dict[str, Any] = {}
     for family, annotation in get_type_hints(HttpRouteDependencies).items():
         dependency_type = next(item for item in get_args(annotation) if item is not type(None))
@@ -37,7 +47,7 @@ def every_http_route_dependency() -> HttpRouteDependencies:
                 if item.name == "transaction_cookie_name"
                 else RuntimeMetrics()
                 if item.name == "metrics"
-                else _SETTINGS.get(item.name)
+                else values.get(item.name, capability if item.default is MISSING else None)
                 for item in fields(dependency_type)
             }
         )

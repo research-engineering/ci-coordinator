@@ -511,6 +511,9 @@ ci_coordinator/api/http/errors.py
 - composed-application tests for the login rate, retained-body budget, readiness,
   configuration-mutation and operator-read bulkheads, and body reception under
   the deadline.
+- composed-application tests that every operation declares its exact caller roles
+  or its other authority, that no single other role reaches it, and that every
+  browser mutation needs its exact Origin and CSRF token.
 - composed-application tests that every operation is bounded or a named exception
   and that every edge-owned `503` body satisfies its published schema.
 - redacted error response tests.
