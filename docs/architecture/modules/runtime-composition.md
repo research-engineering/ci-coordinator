@@ -125,6 +125,15 @@ The ASGI lifespan yields only after one reconciliation round succeeds within
 the admitted startup timeout. First-round failure, scheduler failure, stop, or
 timeout raises a redacted startup error and drains before any route is served.
 A later failed round makes readiness false until a successful recovery round.
+Each transaction of a round, from pool checkout to commit, has a client-side
+bound of 90 seconds. The bound is longer than the server-side transaction timeout,
+so a responsive server reports its own failure first; a connection that accepts
+bytes but never answers fails the round, and the next round uses another
+connection. The bound applies to each transaction and not to the round, because a
+full claim batch can legitimately run for hours. A running round that completes no
+transaction within the stall bound, which is the provider poll bound plus two
+transaction bounds, makes background health false until it makes progress. Waiting
+between rounds is not a stall.
 Readiness samples background health after its asynchronous dependency probes,
 which defines one final-observation linearization point. Periodic cadence begins
 after terminal completion, not after a round is merely started.

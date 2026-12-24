@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+from contextlib import AbstractAsyncContextManager
 from functools import partial
 
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
@@ -226,7 +227,11 @@ from ci_coordinator.runtime.planning_preparation import PlanningPreparationQueue
 from ci_coordinator.runtime.policy_admission import ProcessPolicyAdmission
 from ci_coordinator.runtime.production_evidence_admission import ProcessProductionEvidenceAdmission
 from ci_coordinator.runtime.readiness import DatabaseReadinessTelemetry, RuntimeReadiness
-from ci_coordinator.runtime.reconciliation_service import PeriodicReconciliationService
+from ci_coordinator.runtime.reconciliation_service import (
+    ROUND_TRANSACTION_TIMEOUT_SECONDS,
+    PeriodicReconciliationService,
+    ReconciliationRoundProgress,
+)
 from ci_coordinator.runtime.resources import RuntimeResources
 from ci_coordinator.runtime.shutdown_budget import partition_shutdown_budget
 from ci_coordinator.runtime.webhook_admission import ProcessWebhookAdmission
@@ -428,18 +433,32 @@ def _compose_connected_dependencies(
                 max_jobs=ci_economics_profile.maximum_jobs_per_attempt
             ),
         )
+        round_progress = ReconciliationRoundProgress(
+            transaction_seconds=ROUND_TRANSACTION_TIMEOUT_SECONDS,
+            # The longest step is one provider poll and the transaction after it. The second
+            # transaction allowance covers cleanup and the maintenance that the round awaits.
+            stall_seconds=(
+                convergence_policy.poll_timeout_seconds + 2 * ROUND_TRANSACTION_TIMEOUT_SECONDS
+            ),
+            clock=SystemMonotonicClock(),
+        )
+
+        def round_uow() -> AbstractAsyncContextManager[PostgresShadowReconciliationUnitOfWork]:
+            return round_progress.transaction(shadow_uow())
+
+        round_store = TransactionalReconciliationStore(round_uow, clock, convergence_policy)
         reconciliation_round = ReconciliationRoundService(
             source=TransactionalReconciliationClaimSource(
-                shadow_uow,
+                round_uow,
                 worker_id=runtime_worker_id,
                 convergence_policy=convergence_policy,
             ),
-            persistence=reconciliation_store,
+            persistence=round_store,
             poller=provider_observer,
             clock=clock,
             convergence_policy=convergence_policy,
             max_claims=settings.reconciliation_scan_limit,
-            terminal_persistence=reconciliation_store,
+            terminal_persistence=round_store,
             shadow_projector=ShadowReconciliationProjector(clock, runtime_metrics),
         )
         ci_economics_store = TransactionalCiEconomicsStore(ci_economics_uow)
@@ -532,6 +551,7 @@ def _compose_connected_dependencies(
                 interval_seconds=settings.reconciliation_interval_seconds,
                 startup_timeout_seconds=settings.reconciliation_startup_timeout_seconds,
                 drain_timeout_seconds=shutdown.background_drain_seconds,
+                progress=round_progress,
                 metrics=runtime_metrics,
                 diagnostics=diagnostics,
             ),

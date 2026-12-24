@@ -19,6 +19,7 @@ from ci_coordinator.reconciliation import ReconciliationScheduler
 from ci_coordinator.runtime.reconciliation_service import (
     InitialReconciliationError,
     PeriodicReconciliationService,
+    ReconciliationRoundProgress,
 )
 
 
@@ -55,6 +56,7 @@ def _service(
     interval_seconds: float = 60,
     startup_timeout_seconds: float = 1,
     drain_timeout_seconds: float = 1,
+    progress: ReconciliationRoundProgress | None = None,
     metrics: RuntimeMetrics | None = None,
     diagnostics: RuntimeDiagnosticObserver | None = None,
 ) -> PeriodicReconciliationService:
@@ -63,6 +65,7 @@ def _service(
         interval_seconds=interval_seconds,
         startup_timeout_seconds=startup_timeout_seconds,
         drain_timeout_seconds=drain_timeout_seconds,
+        progress=progress,
         metrics=metrics,
         diagnostics=diagnostics,
     )
@@ -156,6 +159,101 @@ def test_failed_post_start_round_degrades_until_a_successful_round_recovers() ->
         BackgroundHealthState.HEALTHY,
         1,
     )
+
+
+class _Transaction:
+    """One transaction whose entry, body and exit can each stop answering."""
+
+    def __init__(self, silent: str = "") -> None:
+        self._silent = silent
+        self.exited_with: type[BaseException] | None = None
+
+    async def reach(self, phase: str) -> None:
+        if phase == self._silent:
+            await asyncio.Event().wait()
+
+    async def __aenter__(self) -> _Transaction:
+        await self.reach("entry")
+        return self
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, _value: object, _traceback: object
+    ) -> None:
+        self.exited_with = exc_type
+        await self.reach("exit")
+
+
+class _ManualClock:
+    def __init__(self) -> None:
+        self.value = 100.0
+
+    def now(self) -> float:
+        return self.value
+
+
+@pytest.mark.parametrize("silent", ["entry", "body", "exit"])
+def test_silent_round_transaction_ends_at_its_bound_in_every_phase(silent: str) -> None:
+    async def scenario() -> None:
+        progress = ReconciliationRoundProgress(
+            transaction_seconds=0.01, stall_seconds=60, clock=_ManualClock()
+        )
+        transaction = _Transaction(silent)
+        async with asyncio.timeout(5):
+            with pytest.raises(TimeoutError):
+                async with progress.transaction(transaction) as opened:
+                    await opened.reach("body")
+        assert transaction.exited_with is (asyncio.CancelledError if silent == "body" else None)
+        assert not asyncio.current_task().cancelling()  # type: ignore[union-attr]
+
+    asyncio.run(scenario())
+
+
+def test_round_without_a_completed_transaction_degrades_until_it_makes_progress() -> None:
+    async def scenario() -> None:
+        clock = _ManualClock()
+        progress = ReconciliationRoundProgress(transaction_seconds=1, stall_seconds=60, clock=clock)
+        long_round = asyncio.Event()
+        service = _service(
+            _ScriptedRound([None, long_round]), interval_seconds=0.1, progress=progress
+        )
+
+        def state() -> BackgroundHealthState:
+            return service.background_health().state
+
+        await service.start()
+        try:
+            clock.value += 1_000
+            assert state() is BackgroundHealthState.HEALTHY, "waiting between rounds is not a stall"
+            await _wait_until(lambda: progress._advanced_at is not None)
+            for _ in range(3):
+                clock.value += 60
+                assert state() is BackgroundHealthState.HEALTHY
+                async with progress.transaction(_Transaction()):
+                    pass
+            clock.value += 61
+            assert state() is BackgroundHealthState.DEGRADED
+            with pytest.raises(RuntimeError, match="failed step"):
+                async with progress.transaction(_Transaction()):
+                    raise RuntimeError("failed step")
+            assert state() is BackgroundHealthState.DEGRADED
+            async with progress.transaction(_Transaction()):
+                pass
+            assert state() is BackgroundHealthState.HEALTHY
+        finally:
+            long_round.set()
+            assert await service.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("bounds", [(0, 1), (2, 2), (3, 2)])
+def test_round_progress_rejects_bounds_that_cannot_detect_a_stall(
+    bounds: tuple[float, float],
+) -> None:
+    with pytest.raises(ValueError, match="stall bound"):
+        ReconciliationRoundProgress(
+            transaction_seconds=bounds[0], stall_seconds=bounds[1], clock=_ManualClock()
+        )
 
 
 def test_interval_starts_after_the_previous_round_reaches_terminal_state() -> None:

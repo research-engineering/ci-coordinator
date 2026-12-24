@@ -29,7 +29,12 @@ from production_admission_support import (
 from ci_coordinator.api.http.app import create_app
 from ci_coordinator.api.http.dependencies import ForbiddenIdentity, HttpRouteDependencies
 from ci_coordinator.api.http.plan_authentication import RequestBoundActionsOidcAuthenticator
-from ci_coordinator.app import DurablePlanningOverrideResolver, DynamicPlanService
+from ci_coordinator.app import (
+    DurablePlanningOverrideResolver,
+    DurableReconciliationRegistrar,
+    DynamicPlanService,
+    ReconciliationRoundService,
+)
 from ci_coordinator.app.ci_economics import (
     CiEconomicsCollectionService,
     CiEconomicsRetentionService,
@@ -67,6 +72,7 @@ from ci_coordinator.operator_controls import OperatorOverrideService
 from ci_coordinator.operator_controls.auth import RepositoryAccessReader
 from ci_coordinator.persistence import (
     DatabaseReadinessProbe,
+    PostgresShadowReconciliationUnitOfWork,
     PostgresUnitOfWork,
     TransactionalCiEconomicsStore,
 )
@@ -115,7 +121,11 @@ from ci_coordinator.runtime.maintenance_round import (
     MaintenanceOperation,
 )
 from ci_coordinator.runtime.readiness import RuntimeReadiness
-from ci_coordinator.runtime.reconciliation_service import PeriodicReconciliationService
+from ci_coordinator.runtime.reconciliation_service import (
+    ROUND_TRANSACTION_TIMEOUT_SECONDS,
+    PeriodicReconciliationService,
+    ReconciliationRoundProgress,
+)
 from ci_coordinator.runtime_settings import (
     BuildIdentity,
     EnforcingRuntimeSettings,
@@ -318,6 +328,42 @@ def test_observation_composes_background_membership_and_independent_bounds(
     assert routes.activity.service._observer is cleanup._store
     assert routes.activity.authenticator is routes.ci_history.authenticator
     assert routes.activity.role_admission is routes.ci_history.role_admission
+
+
+def test_only_round_transactions_carry_the_round_bound_and_its_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    round_service = Mock(wraps=ReconciliationRoundService)
+    registrar = Mock(wraps=DurableReconciliationRegistrar)
+    bounded = Mock(wraps=BoundedMaintenanceOperation)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "ReconciliationRoundService", round_service)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "DurableReconciliationRegistrar", registrar)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "BoundedMaintenanceOperation", bounded)
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(_non_enforcing_settings())
+    asyncio.run(resources.aclose())
+
+    assert type(resources.background) is RuntimeBackgroundGroup
+    primary = resources.background._primary
+    assert type(primary) is PeriodicReconciliationService
+    progress = primary._progress
+    assert type(progress) is ReconciliationRoundProgress
+    assert progress._transaction_seconds == ROUND_TRANSACTION_TIMEOUT_SECONDS
+    server_bound = load_bundled_profile().participant_timeouts.transaction_timeout_ms / 1_000
+    assert progress._transaction_seconds > server_bound
+    policy = round_service.call_args.kwargs["convergence_policy"]
+    longest_step = policy.poll_timeout_seconds + progress._transaction_seconds
+    longest_maintenance = max(call.args[1] for call in bounded.call_args_list)
+    assert progress._stall_seconds > max(longest_step, longest_maintenance) + 60
+
+    monkeypatch.setattr(progress, "transaction", lambda unit: ("bounded", type(unit)))
+    parts = round_service.call_args.kwargs
+    for part in (parts["source"], parts["persistence"], parts["terminal_persistence"]):
+        assert part._unit_of_work() == ("bounded", PostgresShadowReconciliationUnitOfWork)
+    registration = registrar.call_args.args[0]._unit_of_work()
+    assert type(registration) is PostgresShadowReconciliationUnitOfWork
 
 
 def test_each_maintenance_name_schedules_its_own_operation(

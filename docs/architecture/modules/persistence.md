@@ -277,6 +277,15 @@ MissingRuntimeCapability => readiness fails; a verified ledger stays reported as
 StoreUnavailable => readiness fails; bootstrap uses FullCI fallback
 ```
 
+Every engine asks the operating system and libpq to detect a peer that vanished
+without closing the connection: a new connection has 10 seconds, an idle peer is
+probed after 30 seconds, and unacknowledged data ends the connection after 30
+seconds. Linux enforces the last limit; other systems use only the keepalive
+probes. A value in the DSN query, for example
+`?connect_timeout=5&tcp_user_timeout=60000`, replaces the default with the same
+name. These limits do not cover a peer that acknowledges packets but never
+answers. Such an operation ends at its caller's deadline.
+
 ### 4.1 Schema compatibility
 
 Mutating and ordinary schema-dependent transactions use capability admission rather than assuming

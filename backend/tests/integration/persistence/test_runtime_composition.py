@@ -94,6 +94,7 @@ from ci_coordinator.runtime.application import (
     compose_runtime_application,
 )
 from ci_coordinator.runtime.control_plane_composition import ControlPlaneRuntimeDependencies
+from ci_coordinator.runtime.maintenance_round import BoundedMaintenanceOperation
 from ci_coordinator.runtime.readiness import RuntimeReadiness
 from ci_coordinator.runtime_settings import (
     BuildIdentity,
@@ -506,6 +507,13 @@ class _DatabaseProxy:
             hide_password=False
         )
 
+    def freeze_established(self) -> int:
+        """Keep every open socket acknowledged but move no more bytes on it."""
+        self._flowing.clear()
+        self._flowing = asyncio.Event()
+        self._flowing.set()
+        return len(self._links)
+
     async def interrupt(self) -> None:
         """Reset every open connection and refuse new ones until the next start."""
         if self._server is not None:
@@ -573,6 +581,7 @@ async def _metrics_until(
 
 _HEALTHY = "ci_coordinator_reconciliation_background_healthy"
 _FAILED_ROUNDS = 'ci_coordinator_reconciliation_rounds_total{result="failed"}'
+_SUCCEEDED_ROUNDS = 'ci_coordinator_reconciliation_rounds_total{result="succeeded"}'
 
 
 def test_composed_reconciliation_health_follows_database_loss_without_readiness_requests(
@@ -607,6 +616,50 @@ def test_composed_reconciliation_health_follows_database_loss_without_readiness_
                 await proxy.start()
                 restored = await _metrics_until(client, lambda now: now[_HEALTHY] == 1, seconds=15)
                 assert restored[_HEALTHY] == 1
+        finally:
+            await proxy.interrupt()
+
+    asyncio.run(scenario())
+
+
+def test_composed_reconciliation_recovers_from_connections_that_stop_answering(
+    runtime_postgres_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+    monkeypatch.setattr(runtime_composition, "ROUND_TRANSACTION_TIMEOUT_SECONDS", 1)
+    # A round also awaits its maintenance, whose own bounds are up to four minutes.
+    monkeypatch.setattr(
+        runtime_composition,
+        "BoundedMaintenanceOperation",
+        lambda name, _deadline, operation: BoundedMaintenanceOperation(name, 1, operation),
+    )
+
+    async def scenario() -> None:
+        proxy = _DatabaseProxy(runtime_postgres_database_url)
+        settings = replace(_settings(await proxy.start()), reconciliation_interval_seconds=1)
+        app, resources = await asyncio.to_thread(
+            runtime_composition.compose_non_enforcing_dependencies, settings
+        )
+        try:
+            async with (
+                resources.lifespan(app),
+                AsyncClient(
+                    transport=ASGITransport(app=app), base_url="https://example.test"
+                ) as client,
+            ):
+                running = await _metrics_until(
+                    client, lambda now: now[_SUCCEEDED_ROUNDS] >= 3, seconds=20
+                )
+                assert (running[_HEALTHY], running[_FAILED_ROUNDS]) == (1, 0)
+
+                assert proxy.freeze_established() > 0
+                silent = await _metrics_until(client, lambda now: now[_HEALTHY] == 0, seconds=30)
+                assert silent[_HEALTHY] == 0 and silent[_FAILED_ROUNDS] >= 1
+                recovered = await _metrics_until(client, lambda now: now[_HEALTHY] == 1, seconds=60)
+                assert recovered[_HEALTHY] == 1
+                assert recovered[_SUCCEEDED_ROUNDS] > silent[_SUCCEEDED_ROUNDS]
+                await proxy.interrupt()
         finally:
             await proxy.interrupt()
 

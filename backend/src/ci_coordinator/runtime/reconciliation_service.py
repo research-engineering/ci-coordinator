@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from typing import Final
 
+from ci_coordinator.kernel import MonotonicClock
 from ci_coordinator.observability import (
     BackgroundHealth,
     BackgroundHealthState,
@@ -13,9 +17,49 @@ from ci_coordinator.observability import (
 from ci_coordinator.reconciliation import ReconciliationScheduler, RoundCompletion
 from ci_coordinator.reconciliation.scheduler import TickResult
 
+# The server ends a responsive transaction after 60 seconds; this bound covers a silent one.
+ROUND_TRANSACTION_TIMEOUT_SECONDS: Final = 90
+
 
 class InitialReconciliationError(RuntimeError):
     """The runtime did not establish its initial reconciliation invariant."""
+
+
+class ReconciliationRoundProgress:
+    """Bound every transaction of a round and detect a round that completes none of them."""
+
+    def __init__(
+        self, *, transaction_seconds: float, stall_seconds: float, clock: MonotonicClock
+    ) -> None:
+        if not 0 < transaction_seconds < stall_seconds:
+            raise ValueError("round transaction bound must be positive and below the stall bound")
+        self._transaction_seconds = transaction_seconds
+        self._stall_seconds = stall_seconds
+        self._clock = clock
+        self._advanced_at: float | None = None
+
+    @asynccontextmanager
+    async def transaction[T](
+        self, unit_of_work: AbstractAsyncContextManager[T]
+    ) -> AsyncIterator[T]:
+        """Run one complete transaction, including its commit, inside the client-side bound."""
+        async with asyncio.timeout(self._transaction_seconds), unit_of_work as transaction:
+            yield transaction
+        if self._advanced_at is not None:
+            self._advanced_at = self._clock.now()
+
+    def begin_round(self) -> None:
+        self._advanced_at = self._clock.now()
+
+    def end_round(self) -> None:
+        self._advanced_at = None
+
+    @property
+    def stalled(self) -> bool:
+        return (
+            self._advanced_at is not None
+            and self._clock.now() - self._advanced_at > self._stall_seconds
+        )
 
 
 class PeriodicReconciliationService:
@@ -28,6 +72,7 @@ class PeriodicReconciliationService:
         interval_seconds: float,
         startup_timeout_seconds: float,
         drain_timeout_seconds: float,
+        progress: ReconciliationRoundProgress | None = None,
         metrics: RuntimeMetrics | None = None,
         diagnostics: RuntimeDiagnosticObserver | None = None,
     ) -> None:
@@ -42,6 +87,7 @@ class PeriodicReconciliationService:
         self._interval_seconds = float(interval_seconds)
         self._startup_timeout_seconds = float(startup_timeout_seconds)
         self._drain_timeout_seconds = float(drain_timeout_seconds)
+        self._progress = progress
         self._metrics = metrics
         self._diagnostics = diagnostics
         self._stop_signal = asyncio.Event()
@@ -80,10 +126,12 @@ class PeriodicReconciliationService:
             return BackgroundHealth(BackgroundHealthState.STARTING)
         if self._stop_signal.is_set() or self._loop_task.done():
             return BackgroundHealth(BackgroundHealthState.STOPPED)
-        state = (
-            BackgroundHealthState.HEALTHY if self._round_healthy else BackgroundHealthState.DEGRADED
+        stalled = self._progress is not None and self._progress.stalled
+        return BackgroundHealth(
+            BackgroundHealthState.HEALTHY
+            if self._round_healthy and not stalled
+            else BackgroundHealthState.DEGRADED
         )
-        return BackgroundHealth(state)
 
     async def _run(self) -> None:
         first_round = True
@@ -92,7 +140,11 @@ class PeriodicReconciliationService:
                 result = await self._scheduler.tick()
                 if result is TickResult.STOPPED:
                     break
+                if self._progress is not None:
+                    self._progress.begin_round()
                 completion = await self._scheduler.wait_for_active()
+                if self._progress is not None:
+                    self._progress.end_round()
                 if first_round and self._stop_signal.is_set():
                     self._round_healthy = False
                     self._startup_complete.set()

@@ -381,8 +381,15 @@ one closed-cardinality outcome:
 
 ```text
 MaintenanceOutcome = succeeded | failed | timed_out
-RoundBound <= primaryBound + max(nonAuthoritativeBounds)
+RoundBound <= max(primaryBound, max(nonAuthoritativeBounds)) + cleanupBounds
+primaryBound <= maximumClaims * (providerPollBound + claimTransactions * transactionBound)
 ```
+
+`transactionBound` is the client-side bound of each reconciliation transaction,
+and it includes the commit. The primary bound is finite but can be hours for a
+full claim batch, so health does not use it: a running round is unhealthy when it
+completes no transaction within its
+[stall bound](../architecture/modules/runtime-composition.md).
 
 Operation completion and collection-item outcome are different predicates:
 

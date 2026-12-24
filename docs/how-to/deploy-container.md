@@ -146,7 +146,9 @@ must never receive it.
 Inject the variables listed in [`.env.example`](../../.env.example) from the
 deployment secret and configuration owners. The resolved
 `CI_COORDINATOR_DATABASE_DSN` must identify the restricted runtime principal,
-not the migration principal.
+not the migration principal. The runtime adds default limits that detect a
+vanished database peer. To change one, set the libpq parameter in the DSN query;
+[Persistence](../architecture/modules/persistence.md#4-failure-behavior) lists them.
 
 If the deployment requires a corporate egress proxy, set the one canonical
 credential-free `CI_COORDINATOR_OUTBOUND_PROXY_URL` shown in `.env.example`.
