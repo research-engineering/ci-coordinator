@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { attemptSummaryCursor } from "../src/api/ciEconomics/schema";
@@ -250,6 +250,46 @@ test("advances one bounded attempt page only after an operator action", async ()
   expect(await screen.findByText("4000 / 2")).toBeVisible();
   expect(screen.queryByText("4201 / 2")).not.toBeInTheDocument();
   expect(requestedCursors).toEqual([null, attemptSummaryCursor(newest)]);
+});
+
+test("attempt pages go from newest to older, job pages from first to next", async () => {
+  const all = ciEconomicsAttemptJobsFixture();
+  const requested: Array<string | null> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      if (!url.pathname.endsWith("/jobs")) return Response.json(ciEconomicsAttemptPageFixture());
+      const after = url.searchParams.get("afterJobId");
+      requested.push(after);
+      return Response.json(
+        ciEconomicsAttemptJobsFixture(
+          after === null
+            ? { jobs: all.jobs.slice(0, 1), nextJobId: 101 }
+            : { jobs: all.jobs.slice(1) },
+        ),
+      );
+    }),
+  );
+  render(
+    <CiEconomicsPanel
+      authorityRevision={1}
+      scope={{ installationId: 1, limit: 10, repositoryId: 1 }}
+    />,
+  );
+  await userEvent.click(await screen.findByRole("button", { name: /View jobs for run 4201/ }));
+  await screen.findByText("Backend tests");
+  const controls = (name: string) =>
+    within(screen.getByRole("navigation", { name }))
+      .getAllByRole("button")
+      .map((button) => button.textContent);
+  expect(controls("Attempt page navigation")).toEqual(["Latest", "Older"]);
+  expect(controls("Job page navigation")).toEqual(["First", "Next"]);
+  await userEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(await screen.findByText("Frontend checks")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "First" }));
+  expect(await screen.findByText("Backend tests")).toBeVisible();
+  expect(requested).toEqual([null, "101", null]);
 });
 
 function exactDuration(knownValueMs: number) {
