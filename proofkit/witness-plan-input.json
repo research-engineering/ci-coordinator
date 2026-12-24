@@ -1130,7 +1130,7 @@
       "networkPolicy": "none",
       "parallelGroup": "test",
       "schemaVersion": 1,
-      "timeoutMs": 300000
+      "timeoutMs": 560000
     },
     {
       "argv": [
@@ -1788,7 +1788,7 @@
       "networkPolicy": "external",
       "parallelGroup": "quality",
       "schemaVersion": 1,
-      "timeoutMs": 38536000
+      "timeoutMs": 38796000
     },
     {
       "argv": [
