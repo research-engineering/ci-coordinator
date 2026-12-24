@@ -64,8 +64,9 @@ Fresh generated development state selects App-wide inventory but does not
 create an external Keycloak identity or a real App credential. Authentication
 still stops catalog reads before provider I/O. Existing state retains its
 previous explicit or default inventory policy. End-to-end authenticated UI use
-requires [Keycloak and GitHub App onboarding](configure-provider-identity.md); `dev:up`
-does not silently create or impersonate those external authorities.
+requires [Keycloak and GitHub App onboarding](configure-provider-identity.md) in a
+[container deployment](deploy-container.md); `dev:up` accepts no identity settings
+and does not silently create or impersonate those external authorities.
 See [installation discovery](discover-installed-organizations.md) for explicit
 connected configuration.
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import cast
@@ -9,6 +10,7 @@ from typing import cast
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from ruamel.yaml import YAML
 from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
 from scripts.dev_environment.secrets import (
     InstanceStateError,
@@ -16,6 +18,7 @@ from scripts.dev_environment.secrets import (
     ensure_instance_state,
 )
 
+_COMPOSE_PATH = Path(__file__).parents[2] / "compose.yaml"
 _V1_FIXTURE_PATH = (
     Path(__file__).parents[2]
     / "fixtures"
@@ -314,6 +317,29 @@ def test_environment_contains_paths_but_no_secret_literals(tmp_path: Path) -> No
     )
 
 
+def test_the_backend_receives_every_generated_process_setting(tmp_path: Path) -> None:
+    environment = dict(ensure_instance_state(_identity(tmp_path)))
+    process_settings = {
+        key: value
+        for key, value in environment.items()
+        if key.startswith("CI_COORDINATOR_") and not key.startswith("CI_COORDINATOR_DEV_")
+    }
+
+    received = _backend_environment(environment)
+
+    assert process_settings["CI_COORDINATOR_CONTROL_PLANE_INVENTORY_MODE"] == "app"
+    assert {key: received.get(key) for key in process_settings} == process_settings
+
+
+def test_state_without_an_inventory_mode_stays_restricted(tmp_path: Path) -> None:
+    environment = dict(ensure_instance_state(_identity(tmp_path)))
+    environment.pop("CI_COORDINATOR_CONTROL_PLANE_INVENTORY_MODE")
+
+    received = _backend_environment(environment)
+
+    assert received["CI_COORDINATOR_CONTROL_PLANE_INVENTORY_MODE"] == "restricted"
+
+
 def test_instance_state_persists_one_canonical_optional_proxy(tmp_path: Path) -> None:
     identity = _identity(tmp_path)
 
@@ -396,6 +422,20 @@ def test_instance_state_rejects_partial_secret_set(tmp_path: Path) -> None:
 
     with pytest.raises(InstanceStateError, match="file set"):
         ensure_instance_state(identity)
+
+
+def _backend_environment(environment: dict[str, str]) -> dict[str, str]:
+    """Interpolate the declared backend environment as Compose does."""
+    model = YAML(typ="safe").load(_COMPOSE_PATH)
+    declared = cast(dict[str, str], model["services"]["backend"]["environment"])
+    return {
+        key: re.sub(
+            r"\$\{(\w+)(?::-([^}]*))?\}",
+            lambda match: environment.get(match[1]) or match[2] or "",
+            value,
+        )
+        for key, value in declared.items()
+    }
 
 
 def _materialize_v1_state(
