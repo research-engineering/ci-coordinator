@@ -51,6 +51,7 @@ _TARGET_ARTIFACT_EXECUTABLE_RESOURCES = frozenset(
     }
 )
 _PRODUCTION_ADMISSION_RESOURCES = frozenset({"production-admission-envelope.schema.v2.json"})
+_TYPING_MARKER = PurePosixPath("ci_coordinator/py.typed")
 _NESTED_PACKAGE_DATA_WITNESS = PurePosixPath(
     "ci_coordinator/api/http/static/assets/package-witness/nested.js"
 )
@@ -75,6 +76,7 @@ def inspect_installed_package(
     distribution_files = installed.files
     if distribution_files is None:
         raise RuntimeError("wheel distribution RECORD is unavailable")
+    _admit_typing_marker(distribution_files)
 
     groups = {
         "capacityQualificationResourceCount": (
@@ -161,6 +163,11 @@ def inspect_installed_package(
     )
     _admit_installed_semantics()
     return {**counts, "sitePackages": str(package_root.parent)}
+
+
+def _admit_typing_marker(distribution_files: Sequence[PackagePath]) -> None:
+    if _TYPING_MARKER not in {PurePosixPath(str(entry)) for entry in distribution_files}:
+        raise RuntimeError("wheel omitted the Python typing marker")
 
 
 def _admit_nested_operator_ui_asset(

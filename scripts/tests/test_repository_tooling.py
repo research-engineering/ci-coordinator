@@ -313,8 +313,8 @@ def test_coverage_witness_preserves_complete_selection_and_process_bound(
             assert writer not in (*scope.inherited_fds, stop_fd)
             read_stat, write_stat = os.fstat(stop_fd), os.fstat(writer)
             assert stat.S_ISFIFO(read_stat.st_mode) and stat.S_ISFIFO(write_stat.st_mode)
-            assert (read_stat.st_dev, read_stat.st_ino) == (write_stat.st_dev, write_stat.st_ino)
             assert not os.get_blocking(stop_fd) and not os.get_blocking(writer)
+            assert os.write(writer, b"p") == 1 and os.read(stop_fd, 2) == b"p"
             assert isinstance(payload["leases"], list)
             assert tuple(lease["fd"] for lease in payload["leases"]) == scope.inherited_fds
             assert payload["leases"][-1]["root"] == str(identity.repo_root)

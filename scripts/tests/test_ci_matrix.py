@@ -4,11 +4,14 @@ import json
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 from ruamel.yaml import YAML
+from scripts import ci_matrix
 from scripts.bounded_git import BoundedGitResult
+from scripts.bounded_process import CommandResult
 from scripts.ci_matrix_contract import (
     MatrixProfile,
     admit_execution_results,
@@ -19,6 +22,7 @@ from scripts.ci_matrix_inventory import classify_paths
 from scripts.ci_utility_checks import UtilityCommand
 from scripts.ci_utility_inventory import repository_paths
 from scripts.proofkit_common import read_json_object
+from scripts.quality_plan import load_quality_plan
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -86,6 +90,31 @@ def test_current_input_universe_has_predicate_specific_native_or_owned_dispositi
     assert rows["docs/images/repository-overview.png"].predicate.endswith(
         "image pixels are not analyzed"
     )
+
+
+def test_resource_dispositions_name_the_program_that_reads_the_input() -> None:
+    rows = input_dispositions(
+        ROOT, MatrixProfile.model_validate(_profile()), repository_paths(ROOT)
+    )
+    text_policy = load_quality_plan().commands["text.policy"].argv
+    for path in (
+        "LICENSE",
+        "NOTICE",
+        "docs/specs/ci-coordinator-release/SPDX-LICENSE.txt",
+        "backend/alembic/script.py.mako",
+    ):
+        assert rows[path].command_id == "text.policy"
+        assert rows[path].owner_path == f"{text_policy[2].replace('.', '/')}.py"
+    for path, command, owner in (
+        (".env.example", "python.test", "scripts/tests/test_operational_documentation.py"),
+        (
+            "backend/src/ci_coordinator/py.typed",
+            "python.package-check",
+            "scripts/package_resource_inspection.py",
+        ),
+    ):
+        assert (rows[path].command_id, rows[path].owner_path) == (command, owner)
+        assert Path(path).name in (ROOT / owner).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -465,3 +494,88 @@ def test_each_native_utility_gate_operand_is_required_independently(
         jobs[group.jobId]["if"] = "false"
     with pytest.raises(ValueError):
         admit_utility_workflow(profile, workflow)
+
+
+_PASSED = CommandResult(0, "", "")
+_FAILED_PROCESSES = [
+    CommandResult(1, "", ""),
+    CommandResult(None, "", "", "timeout", "timeout"),
+    CommandResult(None, "", ""),
+    CommandResult(0, "", "", "output limit exceeded"),
+]
+_FAILED_PROCESS_IDS = ["nonzero", "timeout", "no-exit-status", "process-error"]
+
+
+def _run_utility_group(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    results: list[CommandResult],
+    *,
+    after: dict[str, object] | None = None,
+) -> tuple[int, list[str]]:
+    """Run the real group driver; only the matrix source, Git and processes are substituted."""
+    names = [f"utility.{index}" for index in range(len(results))]
+    commands = {name: SimpleNamespace(argv=(name,), cwd=root, timeout_ms=1_000) for name in names}
+    profile = SimpleNamespace(utilityGroups=[SimpleNamespace(id="config", commandIds=names)])
+    before: dict[str, object] = {"inputs": 1}
+    snapshots = iter((before, before if after is None else after))
+    pending = iter(results)
+    started: list[str] = []
+
+    def spawn(binary: str, *_args: object, **_kwargs: object) -> CommandResult:
+        started.append(binary)
+        return next(pending)
+
+    monkeypatch.setattr(ci_matrix, "REPO_ROOT", root)
+    monkeypatch.setattr(
+        ci_matrix, "load_matrix", lambda _root: (profile, SimpleNamespace(commands=commands))
+    )
+    monkeypatch.setattr(ci_matrix, "snapshot", lambda *_args: next(snapshots))
+    monkeypatch.setattr(ci_matrix, "capture_git_text", lambda *_args, **_kwargs: "a" * 40)
+    monkeypatch.setattr(ci_matrix, "project_command_environment", lambda *_args: {})
+    monkeypatch.setattr(ci_matrix, "spawn", spawn)
+    return ci_matrix.main(["run", "--group", "config"]), started
+
+
+def _group_status(root: Path) -> object:
+    return read_json_object(root / ".ci-evidence/config.json")["status"]
+
+
+def test_utility_group_succeeds_only_after_every_command_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    status, started = _run_utility_group(monkeypatch, tmp_path, [_PASSED, _PASSED])
+    assert status == 0
+    assert started == ["utility.0", "utility.1"]
+    assert _group_status(tmp_path) == "passed"
+
+
+@pytest.mark.parametrize("position", [0, 1])
+@pytest.mark.parametrize("failure", _FAILED_PROCESSES, ids=_FAILED_PROCESS_IDS)
+def test_failed_utility_command_fails_the_group_exit_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: CommandResult, position: int
+) -> None:
+    results = [_PASSED, _PASSED]
+    results[position] = failure
+    status, started = _run_utility_group(monkeypatch, tmp_path, results)
+    assert status == 1
+    assert started == ["utility.0", "utility.1"]
+    assert _group_status(tmp_path) == "failed"
+
+
+def test_changed_inputs_fail_an_otherwise_successful_utility_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    status, _ = _run_utility_group(monkeypatch, tmp_path, [_PASSED], after={"inputs": 2})
+    assert status == 1
+    assert _group_status(tmp_path) == "failed"
+
+
+@pytest.mark.parametrize(
+    "arguments", [["run", "--group", "unknown"], ["run"], ["check", "--group", "config"]]
+)
+def test_refused_matrix_operation_has_a_failing_exit_status(
+    capsys: pytest.CaptureFixture[str], arguments: list[str]
+) -> None:
+    assert ci_matrix.main(arguments) == 1
+    assert "CI matrix admission failed" in capsys.readouterr().err

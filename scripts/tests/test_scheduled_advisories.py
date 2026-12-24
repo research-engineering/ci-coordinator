@@ -8,6 +8,7 @@ from typing import cast
 import pytest
 from scripts import scheduled_advisories as audit
 from scripts import scheduled_release_scan as image_scan
+from scripts.bounded_git import run_git
 from scripts.bounded_process import CommandResult, spawn
 from scripts.ci_utility_checks import UtilityCommand
 from scripts.dependency_audit import audit_inventory
@@ -31,6 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SHA = "a" * 40
 OBSERVED = "2026-09-20T12:00:00Z"
 REPOSITORY_ID = 1001
+RUN_ID = "4200"
 IMAGE = "ghcr.io/research-engineering/ci-coordinator"
 SUBJECT = f"{IMAGE}@sha256:{'b' * 64}"
 
@@ -697,6 +699,76 @@ def test_input_parse_failure_retains_failed_receipt(
     assert retained["observedAt"]
 
 
+def _advisory_repository(root: Path) -> str:
+    for path in (
+        "backend/pyproject.toml",
+        "backend/uv.lock",
+        "tooling/quality/pyproject.toml",
+        "tooling/quality/uv.lock",
+        "package.json",
+        "frontend/package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        ".npmrc",
+    ):
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((REPO_ROOT / path).read_bytes())
+    run_git(root, ("init", "--quiet", "--initial-branch=master"))
+    run_git(root, ("add", "--all"))
+    identity = ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid")
+    run_git(root, (*identity, "commit", "--quiet", "--message", "fixture"))
+    return run_git(root, ("rev-parse", "HEAD")).stdout.strip()
+
+
+@pytest.mark.parametrize(
+    "scope,path,content",
+    [
+        pytest.param(
+            "python",
+            "backend/uv.lock",
+            'version = 1\nrevision = 3\npackage = ["not-a-table"]\n',
+            id="python-package-shape",
+        ),
+        pytest.param(
+            "npm",
+            "pnpm-lock.yaml",
+            "lockfileVersion: '9.0'\n"
+            "importers: {.: {dependencies: {fixture: {version: 1.0.0}}}}\n"
+            "packages: {fixture@1.0.0: not-a-mapping}\n"
+            "snapshots: {fixture@1.0.0: {}}\n",
+            id="npm-package-shape",
+        ),
+        pytest.param("npm", "pnpm-workspace.yaml", "packages: [\n", id="npm-workspace-syntax"),
+        *(
+            pytest.param("npm", path, f"{key}: !!{value}\n", id=f"{name}-{value.split()[0]}-tag")
+            for name, path, key in (
+                ("npm-workspace", "pnpm-workspace.yaml", "packages"),
+                ("npm-lock", "pnpm-lock.yaml", "lockfileVersion"),
+            )
+            for value in ("bool x", "int ''")
+        ),
+        pytest.param("npm", ".git/index", "not an index", id="git-inventory"),
+    ],
+)
+def test_malformed_dependency_intake_retains_a_failed_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: str, path: str, content: str
+) -> None:
+    root = tmp_path / "repository"
+    source_commit = _advisory_repository(root)
+    (root / path).write_text(content, encoding="utf-8")
+    monkeypatch.setattr(audit, "__file__", str(root / "scripts/scheduled_advisories.py"))
+    monkeypatch.setattr(audit, "execute", lambda *_args: pytest.fail("audit ran on bad input"))
+    output = tmp_path / f"{scope}.json"
+    assert audit.main([scope, "--source-commit", source_commit, "--output", str(output)]) == 1
+    retained = json.loads(output.read_bytes())
+    assert retained["state"] == "failed"
+    assert retained["reason"] == "native-or-subject-admission-failed"
+    assert retained["sourceCommit"] == source_commit
+    assert retained["commands"] == []
+    assert retained["observedAt"]
+
+
 def test_unconfigured_release_scan_fails_before_provider_access(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -715,6 +787,86 @@ def test_unconfigured_release_scan_fails_before_provider_access(
     assert retained["state"] == "failed"
     assert retained["commands"] == []
     assert retained["reason"] == "native-or-subject-admission-failed"
+
+
+def _uploaded_receipt(
+    receipts: Path, scope: str, *, attempt: int, value: dict[str, object]
+) -> None:
+    directory = receipts / f"advisory-{scope}-{RUN_ID}-{attempt}"
+    directory.mkdir(parents=True)
+    (directory / f"{scope}.json").write_text(json.dumps(value), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("complete", 0),
+        ("missing", 1),
+        ("foreign-run", 1),
+        ("rejected", 1),
+        ("no-directory", 1),
+        ("no-run", 1),
+    ],
+)
+def test_advisory_summary_exit_status_requires_every_admitted_receipt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    expected: int,
+) -> None:
+    receipts = tmp_path / "receipts"
+    for scope in audit.SCOPES:
+        _uploaded_receipt(receipts, scope, attempt=1, value={"scope": scope})
+    last = receipts / f"advisory-{audit.SCOPES[-1]}-{RUN_ID}-1"
+    if case == "missing":
+        (last / f"{audit.SCOPES[-1]}.json").unlink()
+    elif case == "foreign-run":
+        last.rename(receipts / f"advisory-{audit.SCOPES[-1]}-{RUN_ID}0-1")
+    admitted: list[object] = []
+
+    def admit(value: object, *, scope: str, source_commit: str, **_bindings: object) -> None:
+        assert value == {"scope": scope}
+        assert source_commit == SHA
+        if case == "rejected" and scope == audit.SCOPES[-1]:
+            raise ValueError("advisory-receipt-subject-or-result")
+        admitted.append(scope)
+
+    monkeypatch.setattr(audit, "admit_fresh_receipt", admit)
+    output = tmp_path / "summary.json"
+    arguments = ["summarize", "--source-commit", SHA, "--output", str(output)]
+    if case != "no-directory":
+        arguments += ["--receipts", str(receipts)]
+    if case != "no-run":
+        arguments += ["--run-id", RUN_ID]
+    assert audit.main(arguments) == expected
+    assert output.exists() is (expected == 0)
+    if expected == 0:
+        assert admitted == list(audit.SCOPES)
+        assert json.loads(output.read_bytes())["state"] == "passed"
+    else:
+        assert "advisory coverage is failed" in capsys.readouterr().err
+
+
+def test_advisory_summary_admits_the_newest_attempt_of_each_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receipts = tmp_path / "receipts"
+    expected = dict.fromkeys(audit.SCOPES, 1) | {"npm": 10, "released-image": 2}
+    for scope, newest in expected.items():
+        for attempt in range(1, newest + 1):
+            value: dict[str, object] = {"scope": scope, "attempt": attempt}
+            _uploaded_receipt(receipts, scope, attempt=attempt, value=value)
+    admitted: dict[str, object] = {}
+
+    def admit(value: object, *, scope: str, evidence_directory: Path, **_bindings: object) -> None:
+        admitted[scope] = cast(dict[str, object], value)["attempt"]
+        assert evidence_directory.name == f"advisory-{scope}-{RUN_ID}-{expected[scope]}"
+
+    monkeypatch.setattr(audit, "admit_fresh_receipt", admit)
+    arguments = ["summarize", "--source-commit", SHA, "--output", str(tmp_path / "summary.json")]
+    assert audit.main([*arguments, "--receipts", str(receipts), "--run-id", RUN_ID]) == 0
+    assert admitted == expected
 
 
 @pytest.mark.parametrize("timestamp", ["2026-09-18T23:59:59Z", "2026-09-20T12:00:01Z"])
@@ -751,6 +903,29 @@ def test_python_audits_continue_independent_locks_after_a_finding(
     assert seen == [command.argv for command in commands]
     assert observed["state"] == "failed"
     assert len(cast(list[object], observed["commands"])) == 2
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "CVE-2026-12345",
+        "GHSA-abcd-1234-efgh",
+        "GO-2026-4321",
+        "PYSEC-2026-7",
+        "PYSEC-2026-12345",
+        "MAL-2026-1",
+    ],
+)
+def test_command_fact_names_every_feed_identifier(identifier: str) -> None:
+    report = json.dumps({"id": identifier, "aliases": []})
+    fact = audit.command_fact(("uv", "audit"), CommandResult(1, report, ""), cwd=".")
+    assert fact["advisoryIds"] == [identifier]
+
+
+def test_command_fact_ignores_text_that_is_not_an_identifier() -> None:
+    text = "PYSEC-26-7 XMAL-2026-1 MAL-2026-x CVE-2026-1"
+    fact = audit.command_fact(("uv", "audit"), CommandResult(1, text, ""), cwd=".")
+    assert fact["advisoryIds"] == []
 
 
 def test_scheduled_zero_exit_with_malformed_audit_json_is_failed(
@@ -869,6 +1044,20 @@ def test_schedule_has_independent_scopes_read_only_permissions_and_no_full_check
         "PACKAGES_RESULT": "${{ needs.packages.result }}",
         "RELEASED_IMAGE_RESULT": "${{ needs.released-image.result }}",
     }
+    run_attempt = "${{ github.run_id }}-${{ github.run_attempt }}"
+    uploads = [
+        job["steps"][-1]["with"]["name"] for job in (jobs["packages"], jobs["released-image"])
+    ]
+    assert uploads == [
+        "advisory-${{ matrix.scope }}-" + run_attempt,
+        "advisory-released-image-" + run_attempt,
+    ]
+    download, summary = jobs["coverage"]["steps"][-2:]
+    assert download["with"] == {
+        "pattern": "advisory-*-${{ github.run_id }}-*",
+        "path": "${{ runner.temp }}/advisory-receipts",
+    }
+    assert '--receipts "$RUNNER_TEMP/advisory-receipts" --run-id "$GITHUB_RUN_ID"' in summary["run"]
     for job in jobs.values():
         assert set(job["permissions"].values()) == {"read"}
         for step in job["steps"]:

@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
@@ -38,6 +39,14 @@ _POLICY_CASES = [
         "proofkit/routes/developer-environment.v2.json",
         "e1969089fedd36310d7f581001ba0008e5e790defb1c99179361a1bc63aba7dc",
     ),
+]
+
+# The scanner's own defaults skip these files entirely; the packaged policy does not.
+_UPSTREAM_SKIPPED_PATHS = [
+    "pnpm-lock.yaml",
+    "tooling/actionlint/go.mod",
+    "tooling/actionlint/go.sum",
+    "docs/logo.svg",
 ]
 
 
@@ -152,6 +161,7 @@ def test_clean_tree_scans_only_git_observed_nonignored_files(tmp_path: Path, bin
         "tests/fixture.txt",
         "proofkit/routes/runtime.v2.json",
         "foreign/proofkit/routes/runtime.v2.json",
+        *_UPSTREAM_SKIPPED_PATHS,
     ],
 )
 def test_current_tree_secret_is_rejected_without_a_test_exclusion(
@@ -162,6 +172,87 @@ def test_current_tree_secret_is_rejected_without_a_test_exclusion(
     candidate.parent.mkdir(parents=True, exist_ok=True)
     candidate.write_text(_synthetic_secret() + "\n", encoding="utf-8")
     assert _scan(root, binary)["findings"] > 0
+
+
+def test_packaged_rules_equal_the_pinned_scanner_defaults(binary: Path) -> None:
+    policy = (secret_scan.ACTION_ROOT / "policy.toml").read_bytes()
+    copied, separator, _ = policy.partition(b"\n# Repository exceptions\n")
+    assert separator
+    embedded = binary.resolve().read_bytes()
+    values = copied[copied.index(b"regexes = [\n") : copied.index(b"[[rules]]\n")]
+    rules = copied[copied.index(b"[[rules]]\n") :]
+    assert embedded.count(values) == 1
+    assert embedded.count(rules) == 1
+    assert rules.count(b'\n[[rules]]\nid = "') == embedded.count(b'\n[[rules]]\nid = "') - 1
+    admitted = tomllib.loads(policy.decode("utf-8"))
+    assert "extend" not in admitted
+    assert "paths" not in admitted["allowlists"][0]
+    assert all("targetRules" in allowance for allowance in admitted["allowlists"][1:])
+
+
+@pytest.mark.parametrize("mode", ["tree", "history"])
+@pytest.mark.parametrize(
+    "path,findings",
+    [(".github/actions/secret-scan/policy.toml", 0), ("foreign/policy.toml", 1)],
+)
+def test_packaged_policy_is_clean_only_at_its_owner_path(
+    tmp_path: Path, binary: Path, mode: str, path: str, findings: int
+) -> None:
+    root, base = _repository(tmp_path / "source")
+    target = root / path
+    target.parent.mkdir(parents=True)
+    shutil.copyfile(secret_scan.ACTION_ROOT / "policy.toml", target)
+    history = (
+        {"history": True, "base": base, "head": _commit(root, "add policy")}
+        if mode == "history"
+        else {}
+    )
+    result = _scan(root, binary, **history)
+    located = [item for item in result["locations"] if item["scope"] == mode]
+    assert bool(located) is bool(findings)
+    assert all(
+        item["file"] == path and item["rule"] == "aws-amazon-bedrock-api-key-short-lived"
+        for item in located
+    )
+
+
+def _go_checksum_line() -> str:
+    digest = base64.b64encode(hashlib.sha256(b"public module").digest()).decode()
+    return f"example.invalid/x/oauth2 v0.23.0 h1:{digest}"
+
+
+def test_go_checksum_of_a_credential_named_module_is_not_a_secret(
+    tmp_path: Path, binary: Path
+) -> None:
+    root, base = _repository(tmp_path / "source")
+    line = _go_checksum_line()
+    (root / "nested").mkdir()
+    (root / "go.sum").write_text(f"{line}\n{line}\n", encoding="utf-8")
+    (root / "nested" / "go.sum").write_text(line + "\n", encoding="utf-8")
+    head = _commit(root, "add module checksums")
+    assert _scan(root, binary, history=True, base=base, head=head)["findings"] == 0
+    (root / "notes.txt").write_text(line + "\n", encoding="utf-8")
+    result = _scan(root, binary)
+    assert [(item["file"], item["rule"]) for item in result["locations"]] == [
+        ("notes.txt", "generic-api-key")
+    ]
+
+
+@pytest.mark.parametrize(
+    "original,replacement", [("h1:", "h1:A"), ("h1:", "h2:"), (" v0", " 0"), ("=", "= trailing")]
+)
+def test_go_checksum_allowance_requires_the_complete_line_grammar(
+    tmp_path: Path, binary: Path, original: str, replacement: str
+) -> None:
+    root, _ = _repository(tmp_path / "source")
+    line = _go_checksum_line()
+    assert line.count(original) == 1
+    (root / "go.sum").write_text(line.replace(original, replacement) + "\n", encoding="utf-8")
+    result = _scan(root, binary)
+    assert any(
+        item["file"] == "go.sum" and item["rule"] == "generic-api-key"
+        for item in result["locations"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -188,11 +279,16 @@ def test_default_benign_identifier_does_not_suppress_a_secret_in_its_file(
     )
 
 
-def test_added_then_deleted_intermediate_secret_is_detected(tmp_path: Path, binary: Path) -> None:
+@pytest.mark.parametrize("path", ["transient.txt", *_UPSTREAM_SKIPPED_PATHS])
+def test_added_then_deleted_intermediate_secret_is_detected(
+    tmp_path: Path, binary: Path, path: str
+) -> None:
     root, base = _repository(tmp_path / "source")
-    (root / "transient.txt").write_text(_synthetic_secret(), encoding="utf-8")
+    transient = root / path
+    transient.parent.mkdir(parents=True, exist_ok=True)
+    transient.write_text(_synthetic_secret(), encoding="utf-8")
     _commit(root, "add transient fixture")
-    (root / "transient.txt").unlink()
+    transient.unlink()
     head = _commit(root, "remove transient fixture")
     assert _scan(root, binary)["findings"] == 0
     result = _scan(root, binary, history=True, base=base, head=head)

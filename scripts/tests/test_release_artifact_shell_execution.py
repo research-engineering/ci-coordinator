@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 from typing import cast
@@ -807,6 +808,9 @@ def test_repair_collection_shell_binds_subject_source_and_propagates_failure(
     ]
 
 
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="the release runner step uses GNU sha256sum options"
+)
 @pytest.mark.parametrize("failure", ["", "download", "checksum"])
 def test_scanner_download_verifies_archive_before_install(tmp_path: Path, failure: str) -> None:
     environment = _environment(tmp_path)

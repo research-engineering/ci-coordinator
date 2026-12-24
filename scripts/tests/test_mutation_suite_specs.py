@@ -10,6 +10,7 @@ from typing import Final, cast
 
 import pytest
 from ruamel.yaml import YAML
+from scripts.mutation import mutation_suite_specs
 from scripts.mutation.mutation_manifest import decode_mutation_manifest
 from scripts.mutation.mutation_suite_specs import (
     EXECUTION_ENVELOPE_AUTHORITY_RELATIVE_PATHS,
@@ -44,6 +45,28 @@ def test_module_cli_rejects_an_unknown_suite(
 ) -> None:
     assert main(["unknown"]) == 2
     assert "usage: python -m scripts.mutation.mutation_suite_specs" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("state,expected", [("passed", 0), ("failed", 1)])
+@pytest.mark.parametrize("suite", ["python-plan-identity", "audit-persistence-byte-limits"])
+def test_named_suite_cli_exit_status_follows_the_written_report(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    suite: SuiteName,
+    state: str,
+    expected: int,
+) -> None:
+    executed: list[object] = []
+
+    def run_suite(config: object, *, repo_root: Path) -> dict[str, object]:
+        executed.append(config)
+        assert repo_root == REPO_ROOT
+        return {"state": state, "summary": {}, "nonClaims": []}
+
+    monkeypatch.setattr(mutation_suite_specs, "run_mutation_suite", run_suite)
+    assert main([suite]) == expected
+    assert executed == [SUITES[suite].config]
+    assert json.loads(capsys.readouterr().out)["state"] == state
 
 
 def test_module_cli_preflights_every_current_suite(

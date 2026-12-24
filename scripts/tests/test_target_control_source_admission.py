@@ -90,6 +90,17 @@ def test_current_source_has_the_exact_admitted_dependency_graph() -> None:
         ('globalThis.process.getBuiltinModule("node:fs");', "ambient loader or dynamic-code"),
         ('eval("1");', "ambient loader or dynamic-code"),
         ('Function("return 1");', "ambient loader or dynamic-code"),
+        ("const host = { require };", "indirect or alternate require"),
+        ("const host = { module };", "module may only publish exact exports"),
+        ("const host = { process };", "process capability is not admitted"),
+        ("const host = { Function };", "ambient loader or dynamic-code"),
+        ("function load() { return { arguments }; }", "ambient loader or dynamic-code"),
+        ("const host = { eval };", "ambient loader or dynamic-code"),
+        ("const host = { global };", "ambient loader or dynamic-code"),
+        ("const host = { globalThis };", "ambient loader or dynamic-code"),
+        (r"const host = { requ\u0069re };", "escaped identifier"),
+        ("const { require } = host;", "indirect or alternate require"),
+        ("({ process } = host);", "process capability is not admitted"),
         ('require("node:child_process");', "external require is not admitted"),
         ('require("./unknown.cjs");', "outside the source set"),
         ('require("./consume_plan.cjs");', "duplicate source dependency"),
@@ -108,6 +119,21 @@ def test_source_admission_rejects_unclosed_module_loading_forms(
             sources,
             allowed_external_imports=ALLOWED_EXTERNAL_IMPORTS,
         )
+
+
+def test_source_admission_admits_shorthand_properties_without_ambient_authority() -> None:
+    sources = _source_snapshot(SOURCE_ROOT)
+    sources["main.cjs"] += b"\nconst fixture = 1; const { other } = { fixture, other: 2 };\n"
+
+    graph = admit_source_dependency_graph(
+        sources, allowed_external_imports=ALLOWED_EXTERNAL_IMPORTS
+    )
+
+    assert graph.module("main.cjs").internal == (
+        "consume_plan.cjs",
+        "validate_gate.cjs",
+        "validate_plan.cjs",
+    )
 
 
 def test_source_admission_rejects_an_empty_inventory() -> None:

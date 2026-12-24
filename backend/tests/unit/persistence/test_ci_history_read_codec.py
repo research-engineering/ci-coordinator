@@ -138,7 +138,11 @@ def test_detail_payload_requires_an_explicit_conflict_free_parent(conflict: obje
 
 @pytest.mark.parametrize(
     "raw",
-    [b"not-json", b'{"schemaVersion":"ci-economics-archive-detail/v0"}', b"x" * 262_145],
+    [
+        b"not-json",
+        b'{"schemaVersion":"ci-economics-archive-detail/v0"}',
+        pytest.param(b"x" * 262_145, id="oversized"),
+    ],
 )
 def test_detail_payload_unknown_corrupt_or_oversized_is_unavailable(raw: bytes) -> None:
     parent, detail, _ = _detail_rows()

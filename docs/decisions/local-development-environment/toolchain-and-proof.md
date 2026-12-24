@@ -140,3 +140,10 @@ in an owned detached worktree and derives a separate instance from that root.
 It therefore neither reuses nor deletes an interactive stack, even when proof
 and development run concurrently from the same primary worktree. Witness
 cleanup removes both its Compose resources and detached source root.
+
+The finite-command owner allows one second between `SIGTERM` and `SIGKILL`, and
+removal of a running stack can take longer. Before it creates any provider
+resource, the witness therefore writes one `instance_recovery` record to standard
+error. The record names the Compose project, source root, state root and the exact
+removal commands. It stays in the captured output of a killed witness and is
+needed only then.

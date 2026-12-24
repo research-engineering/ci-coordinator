@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from scripts import dependency_audit
 from scripts.bounded_process import CommandResult
+from scripts.command_sequence import Command
 from scripts.dependency_audit import (
     admit_audit_result,
     audit_environment,
@@ -30,6 +32,22 @@ def uv_report() -> dict[str, Any]:
         "summary": {"audited_packages": 1, "vulnerabilities": 0, "adverse_statuses": 0},
         "vulnerabilities": [],
         "adverse_statuses": [],
+    }
+
+
+def _finding(package: tuple[str, str]) -> dict[str, Any]:
+    name, version = package
+    return {
+        "dependency": {"name": name, "version": version},
+        "id": "GHSA-abcd-1234-efgh",
+        "display_id": "GHSA-abcd-1234-efgh",
+        "aliases": [],
+        "summary": None,
+        "description": None,
+        "link": None,
+        "fix_versions": [],
+        "published": None,
+        "modified": None,
     }
 
 
@@ -146,20 +164,7 @@ def test_uv_report_requires_actual_schema_and_nonempty_scope(mutation: str) -> N
 def test_uv_rejects_vulnerability_even_if_process_reports_success() -> None:
     report = uv_report()
     report["summary"]["vulnerabilities"] = 1
-    report["vulnerabilities"] = [
-        {
-            "dependency": {"name": "example", "version": "1.0.0"},
-            "id": "GHSA-abcd-1234-efgh",
-            "display_id": "GHSA-abcd-1234-efgh",
-            "aliases": [],
-            "summary": None,
-            "description": None,
-            "link": None,
-            "fix_versions": [],
-            "published": None,
-            "modified": None,
-        }
-    ]
+    report["vulnerabilities"] = [_finding(("example", "1.0.0"))]
     with pytest.raises(AuditFindingsError, match="unaccepted vulnerabilities"):
         admit_uv_report(json.dumps(report), PACKAGES)
 
@@ -285,3 +290,38 @@ def test_audit_suppression_requires_owned_admission(tmp_path: Path, change: str)
         path.write_text(json.dumps(data))
     with pytest.raises(ValueError):
         admit_audit_configuration(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "outcome,expected", [("clean", 0), ("vulnerability", 1), ("timeout", 1), ("npm-exit", 1)]
+)
+def test_dependency_audit_exit_status_follows_the_admitted_reports(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    outcome: str,
+    expected: int,
+) -> None:
+    def spawn(
+        binary: str, arguments: tuple[str, ...], *, cwd: Path, **_kwargs: object
+    ) -> CommandResult:
+        packages = audit_inventory(REPO_ROOT, Command((binary, *arguments), cwd)).packages
+        if binary != "uv":
+            report = npm_report()
+            report["metadata"]["dependencies"] = len(packages)
+            report["metadata"]["totalDependencies"] = len(packages)
+            return CommandResult(1 if outcome == "npm-exit" else 0, json.dumps(report), "")
+        if outcome == "timeout":
+            return CommandResult(None, "", "", "timeout", "timeout")
+        report = uv_report()
+        report["summary"]["audited_packages"] = len(packages)
+        if outcome == "vulnerability":
+            report["summary"]["vulnerabilities"] = 1
+            report["vulnerabilities"] = [_finding(min(packages))]
+        return CommandResult(1 if outcome == "vulnerability" else 0, json.dumps(report), "")
+
+    monkeypatch.setattr(dependency_audit, "spawn", spawn)
+    assert dependency_audit.main() == expected
+    output = capsys.readouterr()
+    assert ("dependency audit admission failed" in output.err) is bool(expected)
+    if expected == 0:
+        assert len(output.out.splitlines()) == len(commands(REPO_ROOT))

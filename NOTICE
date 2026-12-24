@@ -13,3 +13,7 @@ materials that retain their own licenses:
   The local copy escapes two description characters and adds a final newline;
   validation semantics are unchanged. See docs/specs/ci-coordinator-release/
   overview.md and SPDX-LICENSE.txt for provenance and license terms.
+- Gitleaks 8.30.1 default rules: copyright 2019 Zachary Rice, MIT license.
+  Source: https://github.com/gitleaks/gitleaks at tag v8.30.1,
+  config/gitleaks.toml. The local copy removes the global path exclusions.
+  See .github/actions/secret-scan/policy.toml for the rules and license text.

@@ -156,9 +156,9 @@ _OWNER_INPUTS: dict[str, tuple[str, str, str]] = {
         "Frontend package-manager configuration",
     ),
     ".env.example": (
-        "development.stack",
-        "scripts/dev_environment/environment.py",
-        "Owned developer configuration template",
+        "python.test",
+        "scripts/tests/test_operational_documentation.py",
+        "Documented plan-audience example",
     ),
     ".dockerignore": (
         "container.smoke",
@@ -171,9 +171,9 @@ _OWNER_INPUTS: dict[str, tuple[str, str, str]] = {
         "Packaged Alembic configuration presence",
     ),
     "backend/alembic/script.py.mako": (
-        "python.persistence-test",
-        "backend/alembic/env.py",
-        "Migration-template owner; generation behavior remains a native witness obligation",
+        "text.policy",
+        "scripts/proofkit_admission.py",
+        "Migration-template text; its rendering is not checked",
     ),
     "scripts/dev_environment/bootstrap_database.sql": (
         "development.stack",
@@ -182,8 +182,8 @@ _OWNER_INPUTS: dict[str, tuple[str, str, str]] = {
     ),
     "backend/src/ci_coordinator/py.typed": (
         "python.package-check",
-        "backend/pyproject.toml",
-        "Packaged Python typing marker",
+        "scripts/package_resource_inspection.py",
+        "Installed Python typing marker",
     ),
     "frontend/index.html": (
         "frontend.build",
@@ -197,17 +197,17 @@ _OWNER_INPUTS: dict[str, tuple[str, str, str]] = {
     ),
     "LICENSE": (
         "text.policy",
-        "scripts/python_witness.py",
+        "scripts/proofkit_admission.py",
         "Project license text; legal meaning remains owner-reviewed",
     ),
     "NOTICE": (
         "text.policy",
-        "scripts/python_witness.py",
+        "scripts/proofkit_admission.py",
         "Third-party attribution text; license compatibility is not inferred",
     ),
     "docs/specs/ci-coordinator-release/SPDX-LICENSE.txt": (
         "text.policy",
-        "scripts/python_witness.py",
+        "scripts/proofkit_admission.py",
         "Retained upstream license text; legal meaning remains owner-reviewed",
     ),
     "tooling/quality/codespell.ini": (

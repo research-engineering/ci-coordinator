@@ -37,9 +37,9 @@ scope of this implementation, not an exhaustive catalog of all possible checks.
 | --- | --- | --- |
 | CE01 | Runtime dependencies match actual imports | Add pinned deptry with explicit source roots; reject missing, transitive and development-only runtime dependencies. No usage exceptions are needed at this epoch. |
 | CE02 | Standard executable module boundaries | Transfer only a module contract with demonstrated parity to Import Linter; retain custom capability, symbol, dynamic import and ownership rules. |
-| CE03 | Secrets absent from tree and intermediate PR commits | Add a pinned, checksum-admitted scanner with explicit tree and base/head history scopes, redacted output and protected scanner defaults. |
+| CE03 | Secrets absent from tree and intermediate PR commits | Add a pinned, checksum-admitted scanner with explicit tree and base/head history scopes, redacted output and protected scanner defaults that skip no file by its path. |
 | CE04 | Audit errors and unexpected unauditable dependencies cannot pass | Preserve native uv/npm/Go scanners; admit their actual machine-output contracts instead of copying pip-audit-specific assumptions. |
-| CE05 | Exception scope is explicit | Admit no dependency-audit exceptions; bind each benign secret-scanner fixture allowance to an exact value, rule and owner path. A future time-limited vulnerability exception requires a separately reviewed policy. |
+| CE05 | Exception scope is explicit | Admit no dependency-audit exceptions; bind each benign secret-scanner fixture allowance to an exact value, rule and owner path. The one structural allowance admits a complete `go.sum` checksum line under the generic heuristic rule only. A future time-limited vulnerability exception requires a separately reviewed policy. |
 | CE06 | Test partitions cover the intended population | Preserve exact native node accounting; additionally bind collection to an independently enumerated candidate-file population. |
 | CE07 | Different fixture lifecycles are isolated | Preserve existing PostgreSQL isolation and separate the destructive connected administrator fixture from mocked browser tests. |
 | CE08 | Browser selection includes supported authored tests | Use native project discovery with explicit test roots; retain focused-test rejection and make intended exclusions visible. |
@@ -126,7 +126,11 @@ only its 25 slowest phases, while the native report retains every phase and
 duration. Oversized header/configuration fixtures use explicit case IDs instead
 of embedding their full payloads into native identities and reports. Their
 payloads, assertions and test count are unchanged; native identities remain
-bound to the current source epoch. Console limits do not relax outcome
+bound to the current source epoch. Collection admission rejects a node ID longer
+than 100,000 UTF-8 bytes, and a serial run projects its complete receipt from the
+frozen plan before it starts pytest: a report that cannot fit the 32 MiB artifact
+bound is refused at once instead of after the whole run. The projection is not a
+gate for ordinary shards. Console limits do not relax outcome
 admission. Keeping the complete captured buffer in the console was simpler but
 made receipt preservation depend on publishing potentially large output first.
 The bounded alternative adds byte accounting and preserves a more useful
@@ -136,15 +140,18 @@ phase evidence becomes incomplete or retained failure tails cannot diagnose an
 actual failure.
 Nonserial native test processes use the existing 900-second test-process budget
 inside their 20-minute job. The manually requested serial qualification uses a
-3600-second process budget inside a 75-minute job; normal PR shards and their
+5400-second process budget inside a 105-minute job; normal PR shards and their
 gate are unchanged. On source `9a26f1b`, run `35940367926` reached only 83% by
 the former 2400-second deadline. The same-head eleven shards recorded 2819.67
 seconds of total shard-session time and 2733.90 seconds of test phases. The
 prior run on `9939a25` emitted the test-loop-finished marker at 2340.82 seconds
 since session start, with the session-finished marker at 2342.61 seconds.
 Neither shard measure is a serial runtime bound, but these observations falsify
-a reliable 2400-second budget.
-The new finite budget provides about 28% headroom over measured shard-session time;
+a reliable 2400-second budget. The following 3600-second budget passed once at
+3014.97 seconds for 12,618 nodes. The universe has since grown past 16,000 nodes:
+in the hosted ARM runs `36714249982` and `36718317931` the eleven shard steps
+already took 3327 and 3363 seconds in total, which leaves that budget no reserve.
+The current finite budget is about 60% above those step totals;
 the outer job retains 900 seconds beyond it for setup and comparison. A timeout
 still fails closed, and success on a fresh exact head remains to be observed.
 Pytest's native faulthandler emits a stack after
@@ -208,6 +215,15 @@ PR and merge-group history binds validated base/head Git objects. Unknown
 history identity fails when history is required. Tree-only manual inspection
 must not claim intermediate-commit coverage. A candidate-owned ignore file or
 scanner configuration must not silently override the admitted scanner policy.
+
+The packaged policy is self-contained. It carries the default rules of the
+pinned Gitleaks version without the upstream global path list, because that list
+makes the scanner skip lock files, Go module files, images and fonts while the
+summary still counts them. A native test compares the copied rules with the
+defaults embedded in the pinned scanner binary, so a version change must refresh
+the copy. A `go.sum` line that is exactly a module, a version and an `h1:`
+SHA-256 is not a secret for the generic heuristic rule; provider-specific rules
+still apply to it.
 
 The action resolves its own packaged tooling through the action source path;
 it never assumes that caller checkout contains the platform implementation.

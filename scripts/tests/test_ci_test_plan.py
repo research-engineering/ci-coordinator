@@ -242,6 +242,9 @@ def test_outcome_admission_rejects_incomplete_or_weaker_oracles(mutation: str) -
         "collection",
         "markers",
         "fixtures",
+        "failed-test",
+        "skipped-test",
+        "deselected-test",
     ],
 )
 def test_artifact_join_rejects_each_independent_binding_substitution(
@@ -273,11 +276,147 @@ def test_artifact_join_rejects_each_independent_binding_substitution(
         elif mutation in {"markers", "fixtures"}:
             metadata = value["native"]["nodes"][0][mutation]
             value["native"]["nodes"][0][mutation] = sorted([*metadata, "late_substitution"])
+        elif mutation in {"failed-test", "skipped-test"}:
+            value["native"]["phases"][1]["outcome"] = mutation.removesuffix("-test")
+        elif mutation == "deselected-test":
+            value["native"]["deselected_node_ids"] = ["backend/tests/unit/test_0.py::test_other"]
         else:
             value["native"]["nodes"].pop()
         path.write_text(json.dumps(value))
     with pytest.raises((ValueError, OSError)):
         admit_shards(plan, tmp_path)
+
+
+@pytest.mark.parametrize("field", ["source_sha", "run_id", "attempt"])
+def test_coverage_join_rejects_a_plan_of_another_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    plan = _plan()
+    _shards(plan, tmp_path / "shards")
+    current = plan.epoch.model_copy(update={field: "c" * 40 if field == "source_sha" else "2"})
+    monkeypatch.setattr(execution, "current_epoch", lambda: current)
+    output = tmp_path / "aggregate"
+    with pytest.raises(ValueError, match="aggregator epoch is stale"):
+        execution.combine(plan, tmp_path / "shards", output)
+    assert not output.exists()
+
+
+def _comparison(root: Path) -> tuple[NativePlan, dict[str, Path]]:
+    """Write one plan with its passed shards and the equal serial run."""
+    template = _plan()
+    skippable = tuple(
+        NativeNode(
+            node_id=node_id, file=node_id.partition("::")[0], markers=(), fixtures=("loader",)
+        )
+        for node_id in execution._ALLOWED_SKIPS
+    )
+    nodes = (*template.nodes, *skippable)
+    plan = build_plan(
+        nodes, _epoch(), {}, expected_files=tuple(sorted({node.file for node in nodes}))
+    )
+    paths = {name: root / name for name in ("plan.json", "shards", "serial")}
+    write_artifact(paths["plan.json"], plan)
+    _shards(plan, paths["shards"])
+    paths["serial"].mkdir()
+    (paths["serial"] / ".coverage").write_bytes(b"serial coverage")
+    write_artifact(
+        paths["serial"] / "receipt.json",
+        ShardReceipt(
+            epoch=plan.epoch,
+            plan_digest=plan_digest(plan),
+            shard="serial",
+            coverage_sha256=hashlib.sha256(b"serial coverage").hexdigest(),
+            native=_native(plan.nodes),
+        ),
+    )
+    return plan, paths
+
+
+def _skip_approved_tests(path: Path) -> None:
+    receipt = json.loads(path.read_bytes())
+    for phase in receipt["native"]["phases"]:
+        if phase["node_id"] in execution._ALLOWED_SKIPS and phase["phase"] == "call":
+            phase.update(outcome="skipped", skip_reason=execution._SKIP_REASON)
+    path.write_text(json.dumps(receipt))
+
+
+@pytest.mark.parametrize(
+    "case,refusal",
+    [
+        ("equal", None),
+        ("equal-skips", None),
+        ("skipped-in-serial", "serial and partitioned outcomes differ"),
+        ("skipped-in-shards", "serial and partitioned outcomes differ"),
+        ("missing-test", "serial qualification differs from the frozen plan"),
+        ("source", "serial qualification differs from the frozen plan"),
+        ("plan", "serial qualification differs from the frozen plan"),
+        ("shard", "serial qualification differs from the frozen plan"),
+        ("coverage", "serial qualification differs from the frozen plan"),
+        ("stale-run", "serial qualification differs from the frozen plan"),
+        ("failed-test", "native phase failed or belongs to another collection"),
+        (
+            "deselected-test",
+            "native collection does not cover the independent candidate population",
+        ),
+        ("missing-shard", "shard artifact inventory is missing, duplicated or foreign"),
+    ],
+)
+def test_comparison_requires_equal_serial_and_partitioned_results(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    refusal: str | None,
+) -> None:
+    plan, paths = _comparison(tmp_path)
+    serial = paths["serial"] / "receipt.json"
+    shards = sorted(paths["shards"].glob("*/receipt.json"))
+    skipped = {
+        "equal-skips": (serial, *shards),
+        "skipped-in-serial": (serial,),
+        "skipped-in-shards": tuple(shards),
+    }
+    for path in skipped.get(case, ()):
+        _skip_approved_tests(path)
+    current = plan.epoch
+    value = json.loads(serial.read_bytes())
+    if case == "missing-test":
+        removed = value["native"]["nodes"].pop()["node_id"]
+        value["native"]["collected_nodes"].pop()
+        value["native"]["phases"] = [
+            phase for phase in value["native"]["phases"] if phase["node_id"] != removed
+        ]
+    elif case == "source":
+        value["epoch"]["source_sha"] = "c" * 40
+    elif case == "plan":
+        value["plan_digest"] = "f" * 64
+    elif case == "shard":
+        value["shard"] = "backend-1"
+    elif case == "coverage":
+        (paths["serial"] / ".coverage").write_bytes(b"substituted")
+    elif case == "stale-run":
+        current = plan.epoch.model_copy(update={"run_id": "2"})
+    elif case == "failed-test":
+        value["native"]["phases"][1]["outcome"] = "failed"
+    elif case == "deselected-test":
+        value["native"]["deselected_node_ids"] = ["backend/tests/unit/test_0.py::test_other"]
+    elif case == "missing-shard":
+        shards[0].unlink()
+    serial.write_text(json.dumps(value))
+    monkeypatch.setattr(execution, "current_epoch", lambda: current)
+    arguments = ("--plan", "plan.json", "--artifacts", "shards", "--output", "serial")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["ci-test", "compare", *arguments])
+    assert execution.main() == (0 if refusal is None else 1)
+    captured = capsys.readouterr()
+    if refusal is None:
+        assert json.loads(captured.out) == {
+            "sameHeadPopulationAndOutcomes": "passed",
+            "nodes": len(plan.nodes),
+        }
+    else:
+        assert captured.out == ""
+        assert captured.err == refusal + "\n"
 
 
 def test_bounded_json_artifact_does_not_follow_symlinks(tmp_path: Path) -> None:
@@ -480,7 +619,7 @@ def test_workflow_matrix_and_required_join_match_the_partition_exactly() -> None
     root = Path(__file__).resolve().parents[2]
     jobs = YAML(typ="safe").load(root / ".github/workflows/python-persistence.yml")["jobs"]
     serial = jobs["serial-qualification"]
-    assert serial["timeout-minutes"] == 75
+    assert serial["timeout-minutes"] == 105
     assert serial["if"] == (
         "${{ github.event_name == 'workflow_dispatch' && inputs.serial_qualification }}"
     )

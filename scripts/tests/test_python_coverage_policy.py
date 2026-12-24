@@ -5,7 +5,9 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from scripts.bounded_git import run_git
 from scripts.python_coverage_policy import (
+    changed_paths_for_coverage,
     evaluate_coverage_report,
     load_coverage_policy,
 )
@@ -45,6 +47,80 @@ def test_owner_and_changed_critical_floors_are_independently_enforced(
         "changed-critical",
         "owner",
     }
+
+
+@pytest.mark.parametrize(
+    "covered,changed_paths,expected",
+    [
+        (8, (), []),
+        (7, (), [("owner", 80, 75.0)]),
+        (9, ("backend/src/example/a.py",), []),
+        (8, ("backend/src/example/a.py",), [("changed-critical", 90, 80.0)]),
+    ],
+)
+def test_statement_floors_are_enforced_without_a_branch_violation(
+    tmp_path: Path,
+    covered: int,
+    changed_paths: tuple[str, ...],
+    expected: list[tuple[str, int, float]],
+) -> None:
+    policy_path, coverage_path = _fixture(tmp_path)
+    coverage = json.loads(coverage_path.read_text(encoding="utf-8"))
+    coverage["files"] = {
+        "src/example/a.py": {"summary": _summary(covered, 10, 10, 10)},
+        "src/example/b.py": {"summary": _summary(8, 10, 10, 10)},
+    }
+    coverage_path.write_text(json.dumps(coverage), encoding="utf-8")
+
+    report = evaluate_coverage_report(
+        coverage_path,
+        repo_root=tmp_path,
+        changed_paths=changed_paths,
+        policy_path=policy_path,
+    )
+
+    violations = cast(list[dict[str, object]], report["violations"])
+    assert all(violation["dimension"] == "statements" for violation in violations)
+    assert [
+        (violation["scope"], violation["minimumPercent"], violation["observedPercent"])
+        for violation in violations
+    ] == expected
+    assert report["state"] == ("failed" if expected else "passed")
+
+
+@pytest.mark.parametrize("ci", [{"CI": "true"}, {"GITHUB_ACTIONS": "true"}])
+@pytest.mark.parametrize("base_ref", ["", "  "])
+def test_ci_without_a_base_selects_every_critical_file(
+    tmp_path: Path, ci: dict[str, str], base_ref: str
+) -> None:
+    policy_path, coverage_path = _fixture(tmp_path)
+    commits = [_commit(tmp_path, "base")]
+    (tmp_path / "backend/src/example/a.py").write_text("VALUE = 2\n", encoding="utf-8")
+    commits.append(_commit(tmp_path, "head"))
+
+    unknown_base = changed_paths_for_coverage(tmp_path, {**ci, "PROOFKIT_BASE_REF": base_ref})
+    known_base = changed_paths_for_coverage(
+        tmp_path, {**ci, "PROOFKIT_BASE_REF": commits[0], "PROOFKIT_HEAD_REF": commits[1]}
+    )
+
+    assert unknown_base is None
+    assert known_base == ("backend/src/example/a.py",)
+    selected = [
+        [
+            row["path"]
+            for row in cast(
+                list[dict[str, object]],
+                evaluate_coverage_report(
+                    coverage_path,
+                    repo_root=tmp_path,
+                    changed_paths=changed_paths,
+                    policy_path=policy_path,
+                )["changedCritical"],
+            )
+        ]
+        for changed_paths in (unknown_base, known_base)
+    ]
+    assert selected == [["src/example/a.py", "src/example/b.py"], ["src/example/a.py"]]
 
 
 def test_full_scope_checks_every_critical_file(tmp_path: Path) -> None:
@@ -138,6 +214,14 @@ def test_report_admits_bounded_evidence_outside_repository(tmp_path: Path) -> No
     )
 
     assert report["policyId"] == "fixture"
+
+
+def _commit(root: Path, message: str) -> str:
+    run_git(root, ("init", "--quiet"))
+    run_git(root, ("add", "--all"))
+    identity = ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid")
+    run_git(root, (*identity, "commit", "--quiet", "--message", message))
+    return run_git(root, ("rev-parse", "HEAD")).stdout.strip()
 
 
 def _fixture(root: Path) -> tuple[Path, Path]:

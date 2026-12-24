@@ -10,7 +10,7 @@ import pytest
 from scripts import ci_test_execution as execution
 from scripts.bounded_git import run_git
 from scripts.bounded_process import CommandResult
-from scripts.ci_test_plan import candidate_files
+from scripts.ci_test_plan import build_plan, candidate_files
 from scripts.ci_test_report import ModuleResult, NativeReport
 from scripts.tests.test_ci_test_plan import _epoch, _native, _plan
 
@@ -150,6 +150,65 @@ def test_collection_admission_rejects_independent_report_substitutions(change: s
         )
     with pytest.raises(ValueError, match="independent candidate population"):
         execution.admit_collection(report, plan.candidate_files)
+
+
+@pytest.mark.parametrize("excess", [0, 1])
+def test_collection_admission_bounds_each_native_identity(excess: int) -> None:
+    plan = _plan()
+    first, *others = plan.nodes
+    prefix = f"{first.file}::test_case["
+    oversized = first.model_copy(
+        update={
+            "node_id": prefix + "x" * (execution.MAX_NODE_ID_BYTES + excess - len(prefix) - 1) + "]"
+        }
+    )
+    report = _native(tuple(sorted((oversized, *others), key=lambda node: node.node_id)))
+    if excess == 0:
+        assert execution.admit_collection(report, plan.candidate_files) == ()
+        return
+    with pytest.raises(ValueError, match="short explicit id") as refusal:
+        execution.admit_collection(report, plan.candidate_files)
+    assert prefix in str(refusal.value)
+    assert len(str(refusal.value)) < 512
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_serial_run_refuses_an_unwritable_report_before_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, oversized: bool
+) -> None:
+    template = _plan()
+    first = template.nodes[0]
+    width = 90_000 if oversized else 9
+    nodes = (
+        *template.nodes,
+        *(
+            first.model_copy(update={"node_id": f"{first.file}::test_long[{index:0{width}}]"})
+            for index in range(80)
+        ),
+    )
+    plan = build_plan(nodes, _epoch(), {}, expected_files=template.candidate_files)
+    monkeypatch.setattr(execution, "current_epoch", _epoch)
+    started: list[object] = []
+
+    def refuse(*args: object, **_kwargs: object) -> CommandResult:
+        started.append(args)
+        return CommandResult(1, "", "")
+
+    monkeypatch.setattr(execution, "spawn", refuse)
+    output, diagnostics = tmp_path / "serial", tmp_path / "diagnostics"
+    if oversized:
+        with pytest.raises(ValueError, match="serial native report needs about"):
+            execution.run_shard(plan, "serial", output, diagnostics)
+        assert not output.exists()
+        assert not diagnostics.exists()
+        with pytest.raises(RuntimeError, match="native process failed"):
+            execution.run_shard(
+                plan, plan.assignments[0].shard, tmp_path / "shard", tmp_path / "shard-diagnostics"
+            )
+    else:
+        with pytest.raises(RuntimeError, match="native process failed"):
+            execution.run_shard(plan, "serial", output, diagnostics)
+    assert len(started) == 1
 
 
 @pytest.mark.parametrize("mode", ["collect", "execute", "deselect"])
@@ -304,7 +363,7 @@ def test_failed_shard_never_writes_a_success_receipt(
         execution.run_shard(
             plan, "serial" if serial else plan.assignments[0].shard, output, diagnostic
         )
-    assert observed["timeout_seconds"] == (3_600 if serial else 900)
+    assert observed["timeout_seconds"] == (5_400 if serial else 900)
     arguments = observed["arguments"]
     assert isinstance(arguments, tuple)
     assert "faulthandler_timeout=120" in arguments

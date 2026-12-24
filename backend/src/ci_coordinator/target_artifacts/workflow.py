@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -120,12 +121,18 @@ def _stage_file(target: Path, content: bytes) -> Path:
             temporary_path = Path(handle.name)
             handle.write(content)
             handle.flush()
+            temporary_path.chmod(_published_mode(target))
             os.fsync(handle.fileno())
         return temporary_path
     except BaseException:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
         raise
+
+
+def _published_mode(target: Path) -> int:
+    """Keep the permissions of a replaced file; the temporary file itself is private."""
+    return stat.S_IMODE(target.stat().st_mode) if target.is_file() else 0o644
 
 
 def _reserve_backup_path(target: Path) -> Path:

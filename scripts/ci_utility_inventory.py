@@ -27,6 +27,8 @@ SPELLING_LINE_FILES = {
     "scripts/tests/test_dev_environment_log_transport.py": "transport-fixtures.txt",
     "scripts/tests/test_documentation_graph.py": "documentation-fixtures.txt",
 }
+SCANNER_POLICY = ".github/actions/secret-scan/policy.toml"
+_SCANNER_POLICY_DIGEST = "c3902f936abbf5885d009dfc1b353281a65a5d399c6a3e0845dc317f85c0d22b"
 _SPDX_SOURCE_DIGESTS = {
     "docs/specs/ci-coordinator-release/spdx-2.3.schema.json": (
         "23b238cde51ad35021a61eb79639814c91a436b1d62061a1122aba6107b1c927"
@@ -124,6 +126,8 @@ def spelling_exclusion(name: str) -> str | None:
         return "immutable upstream source; core schema provenance is checked separately"
     if name in _SPDX_SOURCE_DIGESTS:
         return "immutable SPDX source; release specification owns exact upstream provenance"
+    if name == SCANNER_POLICY:
+        return "copied Gitleaks rules; admission pins the exact policy bytes"
     if name in {f"{QUALITY_DIRECTORY}/spelling/{path}" for path in SPELLING_LINE_FILES.values()}:
         return "exact spelling exclusion lines; validated against their owning source file"
     return None
@@ -151,6 +155,12 @@ def admit_spelling_vendor_exclusions(root: Path, names: tuple[str, ...]) -> None
             and hashlib.sha256(source_text(root, source).encode()).hexdigest() != expected
         ):
             raise ValueError("vendored SPDX source spelling exclusion has stale provenance")
+    if (
+        SCANNER_POLICY in names
+        and hashlib.sha256(source_text(root, SCANNER_POLICY).encode()).hexdigest()
+        != _SCANNER_POLICY_DIGEST
+    ):
+        raise ValueError("secret policy spelling exclusion has stale provenance")
     for source, excluded in SPELLING_LINE_FILES.items():
         exception = f"{QUALITY_DIRECTORY}/spelling/{excluded}"
         if exception in names and source not in names:
@@ -302,6 +312,7 @@ def schema_groups(root: Path, names: tuple[str, ...]) -> tuple[tuple[str, tuple[
             and (
                 path.stem in {"compose", "docker-compose"}
                 or path.stem.startswith(("compose.", "docker-compose."))
+                or path.stem.endswith(".compose")
             )
         ):
             schema = "vendor.compose-spec"
