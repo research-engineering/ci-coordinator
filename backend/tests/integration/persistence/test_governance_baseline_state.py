@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import Update, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -22,6 +24,7 @@ from ci_coordinator.governance_baseline import (
     GovernanceBaselineRecord,
     GovernanceBaselineUnchanged,
     PreparedGovernanceBaseline,
+    encode_governance_baseline_command,
     prepare_governance_baseline,
 )
 from ci_coordinator.governance_observation import (
@@ -277,6 +280,176 @@ def test_schema_trigger_corruption_and_runtime_acl_fail_closed(
             await runtime.dispose()
 
     asyncio.run(scenario())
+
+
+@dataclass(frozen=True, slots=True)
+class _RetainedChain:
+    """An accepted baseline, an unchanged receipt for it and its accepted successor."""
+
+    accepted: GovernanceBaselineRecord
+    unchanged: GovernanceBaselineCommand
+    active: GovernanceBaselineRecord
+
+
+def _baseline(version: int, **values: object) -> Update:
+    return (
+        update(governance_baselines)
+        .where(governance_baselines.c.version == version)
+        .values(**values)
+    )
+
+
+def _receipt(operation_id: str, **values: object) -> Update:
+    return (
+        update(governance_baseline_operations)
+        .where(governance_baseline_operations.c.operation_id == operation_id)
+        .values(**values)
+    )
+
+
+def _receipt_command(row: str, command: GovernanceBaselineCommand, **changes: Any) -> Update:
+    changed = encode_governance_baseline_command(replace(command, **changes))
+    return _receipt(row, command_canonical_json=changed)
+
+
+# Each change leaves every other retained check satisfied or later than the named one.
+_INCONSISTENT_EVIDENCE: dict[str, tuple[Callable[[_RetainedChain], tuple[Update, ...]], str]] = {
+    "state-of-another-repository": (
+        lambda chain: (
+            _baseline(
+                2,
+                state_canonical_json=encode_governance_state(
+                    replace(
+                        chain.active.state,
+                        repository=replace(
+                            chain.active.state.repository, scope=RepositoryScope(7, 12)
+                        ),
+                    )
+                ),
+            ),
+        ),
+        "state crosses repository scope",
+    ),
+    "predecessor-state-digest": (
+        lambda chain: (_baseline(1, state_digest="0" * 64),),
+        "predecessor evidence is inconsistent",
+    ),
+    "audit-event-of-the-predecessor": (
+        lambda chain: (
+            _baseline(1, audit_event_id=f"audit_{'0' * 32}"),
+            _baseline(2, audit_event_id=chain.accepted.audit_event_id),
+        ),
+        "audit event is inconsistent",
+    ),
+    "audit-input-hash": (
+        lambda chain: (_baseline(2, audit_input_hash=bytes(32)),),
+        "row and audit event are inconsistent",
+    ),
+    "accepted-command": (
+        lambda chain: (
+            _receipt_command("approve-1", chain.accepted.command, reason="Another reason"),
+        ),
+        "accepted governance baseline operation is inconsistent",
+    ),
+    "accepted-time": (
+        lambda chain: (
+            _receipt("approve-1", recorded_at=chain.accepted.approved_at + timedelta(seconds=1)),
+        ),
+        "accepted governance baseline operation is inconsistent",
+    ),
+    "unchanged-operation-id": (
+        lambda chain: (
+            _receipt_command("approve-unchanged", chain.unchanged, operation_id="another"),
+        ),
+        "operation identity is inconsistent",
+    ),
+    "unchanged-pointer": (
+        lambda chain: (
+            _receipt_command("approve-unchanged", chain.unchanged, expected_active=None),
+        ),
+        "unchanged governance baseline operation is inconsistent",
+    ),
+    "unchanged-state-digest": (
+        lambda chain: (
+            _receipt_command("approve-unchanged", chain.unchanged, expected_state_digest="0" * 64),
+        ),
+        "unchanged governance baseline operation is inconsistent",
+    ),
+    "unchanged-before-observation": (
+        lambda chain: (
+            _receipt(
+                "approve-unchanged",
+                recorded_at=chain.accepted.observed_at - timedelta(milliseconds=1),
+            ),
+        ),
+        "unchanged governance baseline operation is inconsistent",
+    ),
+    "noncanonical-time": (
+        lambda chain: (
+            _receipt(
+                "approve-unchanged",
+                recorded_at=chain.accepted.approved_at + timedelta(microseconds=1),
+            ),
+        ),
+        "operation time is not canonical",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", _INCONSISTENT_EVIDENCE)
+def test_inconsistent_retained_evidence_is_never_used(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    case: str,
+) -> None:
+    changes, message = _INCONSISTENT_EVIDENCE[case]
+
+    async def scenario() -> None:
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        try:
+            chain = await _retain_chain(runtime)
+
+            async def read_all() -> None:
+                async with PostgresGovernanceBaselineUnitOfWork(runtime) as transaction:
+                    baselines = transaction.governance_baselines
+                    assert await baselines.load_active(SCOPE) == chain.active
+                    accepted = await baselines.resolve_operation(chain.accepted.command)
+                    unchanged = await baselines.resolve_operation(chain.unchanged)
+                    assert accepted == GovernanceBaselineDuplicate(chain.accepted)
+                    assert unchanged == GovernanceBaselineUnchanged(chain.accepted)
+
+            await read_all()
+            async with admin.begin() as connection:
+                await connection.execute(text("SET LOCAL session_replication_role = replica"))
+                for change in changes(chain):
+                    assert (await connection.execute(change)).rowcount == 1
+            with pytest.raises(PersistenceInvariantViolation, match=message):
+                await read_all()
+        finally:
+            await admin.dispose()
+            await runtime.dispose()
+
+    asyncio.run(scenario())
+
+
+async def _retain_chain(engine: AsyncEngine) -> _RetainedChain:
+    first = _draft(operation_id="approve-1", state=_state("required_status_checks"))
+    async with PostgresGovernanceBaselineUnitOfWork(engine) as transaction:
+        accepted = await transaction.governance_baselines.accept(_prepare(first, 1))
+        assert isinstance(accepted, GovernanceBaselineCreated)
+        pointer = accepted.record.pointer
+        unchanged = _draft(
+            operation_id="approve-unchanged", state=first.state, expected_active=pointer
+        )
+        await transaction.governance_baselines.accept(_prepare(unchanged, 2))
+        successor = _draft(
+            operation_id="approve-2", state=_state("pull_request"), expected_active=pointer
+        )
+        active = await transaction.governance_baselines.accept(_prepare(successor, 3))
+        assert isinstance(active, GovernanceBaselineCreated)
+        await transaction.commit()
+    return _RetainedChain(accepted.record, unchanged.command, active.record)
 
 
 def test_declared_capability_without_exact_runtime_grants_is_unavailable(

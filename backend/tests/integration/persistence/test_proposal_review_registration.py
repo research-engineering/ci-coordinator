@@ -7,7 +7,7 @@ from hashlib import sha256
 
 import pytest
 from alembic import command as alembic_command
-from sqlalchemy import func, insert, select, text
+from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -408,6 +408,82 @@ def test_expired_reviewer_transaction_is_neither_pending_nor_consumable(
                 result, ProposalReviewAttestationConflict if expired else ProposalReviewCreated
             )
             assert await _counts(admin) == ((0, 0, 0) if expired else (1, 1, 1))
+        finally:
+            await admin.dispose()
+            await runtime.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("age", "session_shift", "registered"),
+    [
+        (timedelta(minutes=4), timedelta(), True),
+        (timedelta(minutes=5), timedelta(), False),
+        (timedelta(minutes=-1), timedelta(), False),
+        (timedelta(minutes=4), timedelta(minutes=-20), False),
+        (timedelta(minutes=4), timedelta(minutes=20), False),
+    ],
+    ids=("live", "expired", "not-yet-issued", "session-expired", "session-not-yet-issued"),
+)
+def test_reviewer_transaction_is_registered_only_within_its_interval_and_session(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    age: timedelta,
+    session_shift: timedelta,
+    registered: bool,
+) -> None:
+    async def scenario() -> None:
+        review = _review(target=_draft("registration-interval"))
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        try:
+            await _ensure_control_plane_session(runtime)
+            await _shift_control_plane_session(admin, session_shift)
+            attestation = _attestation(review, issued_at=await database_time(admin) - age)
+            async with PostgresProposalReviewUnitOfWork(runtime) as transaction:
+                registration = await transaction.proposal_reviews.register_attestation(
+                    attestation.transaction
+                )
+                await transaction.commit()
+            assert isinstance(
+                registration,
+                RepositoryAttestationRegistered
+                if registered
+                else RepositoryAttestationRegistrationRejected,
+            )
+        finally:
+            await admin.dispose()
+            await runtime.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("session_shift", "admitted"),
+    [(timedelta(), True), (timedelta(minutes=-20), False), (timedelta(minutes=20), False)],
+    ids=("current", "expired", "not-yet-issued"),
+)
+def test_reviewer_transaction_is_consumed_only_by_a_current_session(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    session_shift: timedelta,
+    admitted: bool,
+) -> None:
+    async def scenario() -> None:
+        review = _review(target=_draft("session-interval"))
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        try:
+            issued_at = await database_time(admin) - timedelta(minutes=1)
+            attestation = _attestation(review, issued_at=issued_at)
+            await _insert_pending(runtime, attestation)
+            await _shift_control_plane_session(admin, session_shift)
+            result = await _accept(runtime, review, attestation)
+            assert isinstance(
+                result, ProposalReviewCreated if admitted else ProposalReviewAttestationConflict
+            )
+            assert await _counts(admin) == ((1, 1, 1) if admitted else (0, 0, 0))
         finally:
             await admin.dispose()
             await runtime.dispose()
@@ -1345,6 +1421,20 @@ async def _ensure_control_plane_session(engine: AsyncEngine, *, actor: str = _AC
             display=DisplayMetadata("proposal-reviewer", "Proposal Reviewer"),
         ),
     )
+
+
+async def _shift_control_plane_session(engine: AsyncEngine, shift: timedelta) -> None:
+    async with engine.begin() as connection:
+        await connection.execute(text("SET LOCAL session_replication_role = replica"))
+        moved = await connection.execute(
+            update(control_plane_sessions)
+            .where(control_plane_sessions.c.handle_digest == _SESSION_DIGEST)
+            .values(
+                issued_at=control_plane_sessions.c.issued_at + shift,
+                expires_at=control_plane_sessions.c.expires_at + shift,
+            )
+        )
+        assert moved.rowcount == 1
 
 
 def _activation(
