@@ -39,6 +39,10 @@ services:
         export PGPASSWORD="$$(cat /run/secrets/postgres-superuser-password)"
         exec psql --no-psqlrc --dbname postgres \
           --file=/bootstrap/bootstrap_database.sql
+    # The image declares a data volume here. This client stores nothing, and an
+    # anonymous volume would outlive `down` without any owner.
+    tmpfs:
+      - /var/lib/postgresql
     volumes:
       - ./scripts/dev_environment/bootstrap_database.sql:/bootstrap/bootstrap_database.sql:ro
     secrets:

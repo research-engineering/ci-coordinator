@@ -333,6 +333,31 @@ def test_database_provisioner_uses_native_file_input_without_password_arguments(
     assert bootstrap.index("RAISE EXCEPTION") < bootstrap.index("CREATE ROLE")
 
 
+def test_every_database_image_service_owns_the_declared_data_volume_path() -> None:
+    services = YAML(typ="safe").load(REPO_ROOT / "compose.yaml")["services"]
+    mounts = {
+        name: {
+            "volumes": [
+                volume.split(":", 1)[0]
+                for volume in service.get("volumes", [])
+                if volume.split(":")[1] == "/var/lib/postgresql"
+            ],
+            "tmpfs": [
+                path
+                for path in service.get("tmpfs", [])
+                if path.split(":")[0] == "/var/lib/postgresql"
+            ],
+        }
+        for name, service in services.items()
+        if service.get("image", "").startswith("postgres:")
+    }
+    # An unowned path makes Docker create an anonymous volume that reset cannot find.
+    assert mounts == {
+        "postgres": {"volumes": ["postgres-data"], "tmpfs": []},
+        "database-provision": {"volumes": [], "tmpfs": ["/var/lib/postgresql"]},
+    }
+
+
 def test_database_health_admission_uses_the_provisioner_transport() -> None:
     services = YAML(typ="safe").load(REPO_ROOT / "compose.yaml")["services"]
     assert services["postgres"]["healthcheck"]["test"] == [
