@@ -89,6 +89,44 @@ test("governance and workflow evidence gives access to every identifier in full"
   }
 });
 
+test("forced colors keep an edge only on the current page and tab", () => {
+  applyStylesheets("workbench");
+  // jsdom does not match media queries, so the forced-colors rules are applied directly.
+  const forced = [...document.styleSheets]
+    .flatMap((sheet) => [...sheet.cssRules])
+    .filter((rule) => rule instanceof CSSMediaRule)
+    .filter((rule) => rule.conditionText === "(forced-colors: active)")
+    .flatMap((rule) => [...rule.cssRules].map((inner) => inner.cssText));
+  const style = document.createElement("style");
+  style.textContent = forced.join("\n");
+  document.head.append(style);
+  render(
+    <>
+      <aside className="sidebar">
+        <nav>
+          <a href="/workbench" aria-current="page">
+            Current page
+          </a>
+          <a href="/workbench">Other page</a>
+        </nav>
+      </aside>
+      <EvidenceTabs selected="runs" onSelect={vi.fn()} />
+    </>,
+  );
+  // Only system colors survive in this mode; any other color is painted alike everywhere.
+  const [current, other] = ["Highlight", "Canvas"].map((name) => {
+    const probe = document.body.appendChild(document.createElement("span"));
+    probe.style.color = name;
+    return getComputedStyle(probe).color;
+  });
+  const links = screen.getAllByRole("link");
+  expect(links.map((link) => getComputedStyle(link).borderLeftColor)).toEqual([current, other]);
+  const tabs = screen.getAllByRole("tab");
+  expect(tabs.map((tab) => getComputedStyle(tab).borderBottomColor)).toEqual(
+    tabs.map((tab) => (tab.getAttribute("aria-selected") === "true" ? current : other)),
+  );
+});
+
 test("ledger revisions are identifiers, not grouped quantities", () => {
   render(<WorkbenchSummary snapshot={workbenchFixture({ ledgerRevision: 1284 })} />);
   expect(screen.getByText("1284")).toBeVisible();

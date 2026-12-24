@@ -536,6 +536,15 @@ main {
   .brand-copy span {
     color: CanvasText;
   }
+  /* Transparent edges are painted here too, so every link and tab would look selected. */
+  .sidebar nav a,
+  .evidence-tabs button {
+    border-color: Canvas;
+  }
+  .sidebar nav a[aria-current="page"],
+  .evidence-tabs button[aria-selected="true"] {
+    border-color: Highlight;
+  }
   .catalog-organization-select select {
     appearance: auto;
     padding-inline-end: 10px;
