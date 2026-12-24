@@ -579,6 +579,7 @@ def test_wait_ready_rejects_changed_or_stopped_backend_with_bounded_diagnostic(
     assert str(caught.value) == (
         "debugger backend changed or stopped while awaiting attach; " + detail
     )
+    assert caught.value.reason == Reason.SERVICE_UNAVAILABLE
     assert endpoint.state == "awaiting_debugger"
     assert runner.calls == before
     assert debugger.restore() == project.endpoints()
@@ -595,9 +596,41 @@ def test_wait_ready_rejects_restart_of_same_healthy_container(
         "service_runtime_identity",
         lambda _: ServiceRuntimeIdentity(project.container_id, "2026-09-08T00:00:01Z"),
     )
-    with pytest.raises(DebugError, match="runtime restarted"):
+    with pytest.raises(DebugError, match="runtime restarted") as caught:
         debugger.wait_ready()
+    assert caught.value.reason == Reason.SERVICE_UNAVAILABLE
     assert endpoint.state == "awaiting_debugger"
+    assert debugger.restore() == project.endpoints()
+
+
+@pytest.mark.parametrize(
+    "observation,phase",
+    [
+        (3, "privilege transition"),
+        (4, "listener observation"),
+        (5, "endpoint observation"),
+        (7, "restore observation"),
+    ],
+)
+def test_a_backend_restart_during_a_debug_transition_names_the_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, observation: int, phase: str
+) -> None:
+    debugger, project, _ = _debugger(tmp_path)
+    identity = project.service_runtime_identity
+    observations = [0]
+
+    def restarted(service: str) -> ServiceRuntimeIdentity:
+        observations[0] += 1
+        actual = identity(service)
+        if observations[0] < observation:
+            return actual
+        return ServiceRuntimeIdentity(actual.container_id, "2026-09-08T00:00:01Z")
+
+    monkeypatch.setattr(project, "service_runtime_identity", restarted)
+    with pytest.raises(DebugError, match=f"changed during {phase}") as caught:
+        debugger.start()
+        debugger.restore()
+    assert caught.value.reason == Reason.SERVICE_UNAVAILABLE
     assert debugger.restore() == project.endpoints()
 
 
@@ -803,8 +836,11 @@ def test_debug_listener_wait_keeps_existing_deadline_and_restoration(
 
     monkeypatch.setattr("scripts.dev_environment.debug.time.sleep", wait)
     monkeypatch.setattr(project, "service_file", observe)
-    with pytest.raises(DebugError, match="privilege/listener transition did not complete"):
+    with pytest.raises(
+        DebugError, match="privilege/listener transition did not complete"
+    ) as caught:
         debugger.start()
+    assert caught.value.reason == Reason.SERVICE_UNAVAILABLE
     assert now[0] == 30
     assert not any("port" in command for command in runner.calls)
     assert debugger.restore() == project.endpoints()

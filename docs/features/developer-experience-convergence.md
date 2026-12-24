@@ -224,8 +224,9 @@ query failed or that a log reader stopped. `provider_command_failed` means that 
 image build, an invalid Compose model or a service that never became healthy; the
 optional `failedCommand` names it by a closed name and its exit status. A stopped
 daemon fails the same commands, so the reporting owner queries the daemon before it
-blames the command. An absent service is `service_unavailable`, and a tool that could
-not start is `unsupported_tool`.
+blames the command. An absent service is `service_unavailable`; so is a debugged
+backend that stops, restarts or never becomes ready. A tool that could not start is
+`unsupported_tool`.
 
 The existing captured-command owner supplies bounded output and deadlines.
 Retain sanitized phase context rather than disabling those bounds for diagnosis.
