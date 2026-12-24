@@ -226,7 +226,8 @@ Ordinary structured events default to native and JSON `INFO`. The emitter's
 trusted severity parameter admits only `INFO`, `WARNING`, and `ERROR`; caller
 fields cannot override it. `unexpected_failure` uses native and JSON `ERROR`,
 retaining only exception class, a closed stage and fixed reason plus service,
-build, time and correlation metadata. Messages, arguments, causes, notes,
+build, time and correlation metadata. A class whose name cannot be read is reported
+as `unavailable` and does not replace the public error response. Messages, arguments, causes, notes,
 tracebacks, source lines, locals and frame coordinates remain excluded.
 `reconciliation_loop` distinguishes an unexpected terminal periodic-loop
 exception from an ordinary failed `reconciliation_round`.
