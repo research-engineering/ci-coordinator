@@ -84,11 +84,7 @@ export function SourceEvidence({
       {uncollected ? (
         <div className="economics-message" role="status">
           <strong>Not collected yet</strong>
-          <span>
-            {item.nextAttemptAt === null
-              ? "Collection is in progress."
-              : `Next collection attempt is scheduled for ${formatDateTime(item.nextAttemptAt)}.`}
-          </span>
+          <span>{collectionLabel(item.nextAttemptAt)}</span>
           <button className="button button--secondary" type="button" onClick={measurements.refresh}>
             <RefreshCw className="button-icon" aria-hidden="true" />
             Check again
@@ -150,4 +146,15 @@ export function SourceEvidence({
       </section>
     </div>
   );
+}
+
+/** The source state is as old as the run list; a passed attempt may have ended collection. */
+function collectionLabel(nextAttemptAt: string | null): string {
+  if (nextAttemptAt !== null && Date.parse(nextAttemptAt) > Date.now())
+    return `Next collection attempt is scheduled for ${formatDateTime(nextAttemptAt)}.`;
+  const state =
+    nextAttemptAt === null
+      ? "Collection was in progress when the run list was read"
+      : `A collection attempt was due at ${formatDateTime(nextAttemptAt)}`;
+  return `${state}. Refresh the run list to see its result.`;
 }

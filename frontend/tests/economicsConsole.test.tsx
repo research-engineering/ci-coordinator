@@ -24,6 +24,7 @@ beforeEach(() => {
   vi.stubGlobal("crypto", webcrypto);
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 const scope = { installationId: 1, repositoryId: 1, limit: 10 };
@@ -245,6 +246,7 @@ test.each([
     captured: {},
     terminal_unavailable: { terminalReason: "deadline_exceeded" as const },
   }[status];
+  vi.useFakeTimers({ now: Date.parse(next) - 1, toFake: ["Date"] });
   const requests = mockReads();
   const reads = fetch;
   let measured = false;
@@ -260,21 +262,36 @@ test.each([
   });
   render(<EconomicsConsole scope={scope} authorityRevision={1} session={session} />);
   await userEvent.click(await screen.findByRole("button", { name: "Inspect run 4201, attempt 2" }));
-  const message = (await screen.findByText(label)).parentElement;
-  if (!message) throw new Error("Collection message has no container");
+  const shown = async () => {
+    const container = (await screen.findByText(label)).parentElement;
+    if (!container) throw new Error("Collection message has no container");
+    return container;
+  };
+  const message = await shown();
   expect(requests.filter((request) => request.url.includes("/measurements"))).toHaveLength(1);
   const uncollected = label === "Not collected yet";
   expect(message).toHaveAttribute("role", uncollected ? "status" : "alert");
-  if (uncollected)
+  const name = uncollected ? "Check again" : "Retry";
+  if (uncollected) {
+    const leased =
+      "Collection was in progress when the run list was read. Refresh the run list to see its result.";
     expect(message).toHaveTextContent(
       status === "leased"
-        ? "Collection is in progress."
+        ? leased
         : "Next collection attempt is scheduled for 08 Sep 2026, 09:05:00 UTC.",
     );
+    // The listed state is not reread here, so a passed attempt is no longer a promise.
+    vi.setSystemTime(next);
+    await userEvent.click(within(message).getByRole("button", { name }));
+    await waitFor(() => expect(message).not.toBeInTheDocument());
+    expect(await shown()).toHaveTextContent(
+      status === "leased"
+        ? leased
+        : "A collection attempt was due at 08 Sep 2026, 09:05:00 UTC. Refresh the run list to see its result.",
+    );
+  }
   measured = true;
-  await userEvent.click(
-    within(message).getByRole("button", { name: uncollected ? "Check again" : "Retry" }),
-  );
+  await userEvent.click(within(await shown()).getByRole("button", { name }));
   expect(await screen.findAllByText("100 ms")).toHaveLength(3);
 });
 

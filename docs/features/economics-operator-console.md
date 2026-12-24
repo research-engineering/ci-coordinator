@@ -88,7 +88,9 @@ Public source state excludes lease owner, lease token and claim credentials.
 Collection state and measurement availability are distinct: a captured
 snapshot can have unknown metrics, and registration can precede collection.
 Absent measurements of a source without a terminal collection state are shown
-as not collected yet with the next attempt time, not as lost evidence.
+as not collected yet with the next attempt time, not as lost evidence. That state
+is as old as the run list: once the attempt time has passed, or while a collection
+was running, the view asks for a list refresh instead of promising an attempt.
 Reconciliation-derived measurements retain their actual source kind even when
 the same attempt also has an independent provider-source registration.
 
