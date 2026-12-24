@@ -70,7 +70,7 @@ def test_configuration_replay_cannot_rewind_a_pause_or_restore_the_old_claim(
             first = await adapter.configure_history(original)
             assert isinstance(first, HistoryConfigured) and not first.replayed
             acquired = await adapter.claim_history(worker_id="a" * 64)
-            assert acquired is not None
+            assert isinstance(acquired, tuple)
             pause = ConfigureHistory.model_validate(
                 {
                     **original.model_dump(),
@@ -148,7 +148,7 @@ def test_expansion_waits_for_pending_work_and_preserves_existing_contributions(
                 == HistoryConfigurationInvalid()
             )
             page = await store.claim_history(worker_id="a" * 64)
-            assert page is not None
+            assert isinstance(page, tuple)
             assert await store.record_history_page(page[1], history_page(page[1])) == "applied"
             assert await store.configure_history(expansion) == HistoryConfigurationConflict(
                 "pending_work"
@@ -159,13 +159,13 @@ def test_expansion_waits_for_pending_work_and_preserves_existing_contributions(
                 assert await connection.scalar(select(func.count()).select_from(audit_events)) == 1
 
             attempt = await store.claim_history(worker_id="a" * 64)
-            assert attempt is not None
+            assert isinstance(attempt, tuple)
             assert (
                 await store.record_history_statistics(attempt[1], archived_statistics())
                 == "applied"
             )
             old_claim = await store.claim_history(worker_id="a" * 64)
-            assert old_claim is not None
+            assert isinstance(old_claim, tuple)
             async with engine.connect() as connection:
                 recent_before = await load_history_scan(connection, initial.scope, lane="discovery")
                 first_import = await connection.scalar(

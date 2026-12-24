@@ -8,9 +8,10 @@ Delivery: [implementation plan](history-worker-progress-plan.md).
 ## Decision
 
 Run the four archive lanes as process-owned, single-flight workers. Bound each
-item independently; continue after progress and wait after no progress. Start
-them only after initial authoritative reconciliation succeeds, and drain every
-background owner before closing its shared resources.
+item independently; continue after progress, retry locked work after a short
+pause and wait after no progress. Start them only after initial authoritative
+reconciliation succeeds, and drain every background owner before closing its
+shared resources.
 
 This replaces only the runtime count/cumulative-drain policy in
 [recent recovery](actions-history-recent-recovery.md#runtime-and-presentation).
@@ -51,9 +52,15 @@ active_items(lane) <= 1
 active_history_items <= |L| = 4
 item_deadline = item_start + 45 seconds, in one monotonic clock domain
 progress in {applied, recovered} -> yield, then consider the next item
+busy -> jittered wait of 100-500 ms, never longer than the idle wait
 other outcome or own deadline expiry -> bounded idle wait
 stop observed -> no new item
 ```
+
+`busy` means that a repository with due work was locked by another holder, such
+as a sibling lane that commits its own claim or result. Such a lock lasts for one
+short transaction, so the full idle wait would only slow an import that has work.
+An empty queue still returns `none_due` and waits for the whole interval.
 
 The idle wait uses the already admitted reconciliation interval, but is local
 to the idle lane. It is interruptible by shutdown. The existing 20-second
@@ -156,8 +163,9 @@ because preparation precedes the mandatory initial reconciliation.
 
 Native witnesses must distinguish opposite startup/stop orderings, progress
 beyond the old 16-item boundary, two individually valid items crossing the old
-cumulative deadline, idle waiting, per-item expiry, lane independence, late
-completion, partial startup, failed/retried drain and unchanged primary health.
+cumulative deadline, idle waiting, a short retry of locked due work, per-item
+expiry, lane independence, late completion, partial startup, failed/retried
+drain and unchanged primary health.
 Existing PostgreSQL stale-success/stale-failure and cancellation witnesses remain
 required. No local behavioral test is substituted for the native route.
 

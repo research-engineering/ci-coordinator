@@ -52,7 +52,10 @@ class HistoryAttemptProvider(Protocol):
 
 
 type HistoryTransition = Literal["applied", "claim_lost", "capacity_reached"]
-type ClaimedHistoryRecheck = HistoryRecheckClaim | Literal["recovered", "capacity_reached"] | None
+type ClaimedHistoryScan = tuple[HistoryDataset, HistoryClaim] | Literal["busy"] | None
+type ClaimedHistoryRecheck = (
+    HistoryRecheckClaim | Literal["recovered", "capacity_reached", "busy"] | None
+)
 type HistoryDeferral = Literal[
     "provider_unavailable", "provider_malformed", "access_unavailable", "timed_out"
 ]
@@ -81,7 +84,7 @@ class HistoryDeliveryStore(Protocol):
 class HistoryCollectionStore(Protocol):
     async def claim_history(
         self, *, worker_id: str, lane: HistoryScanLane = "backfill"
-    ) -> tuple[HistoryDataset, HistoryClaim] | None: ...
+    ) -> ClaimedHistoryScan: ...
 
     async def record_history_page(
         self, claim: HistoryClaim, page: ProviderObservationPage

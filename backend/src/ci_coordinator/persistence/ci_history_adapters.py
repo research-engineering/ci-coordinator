@@ -13,13 +13,13 @@ from ci_coordinator.ci_economics.history_commands import (
     HistoryConfigurationResult,
     HistoryConfigured,
 )
-from ci_coordinator.ci_economics.history_configuration import HistoryDataset
 from ci_coordinator.ci_economics.history_gap_recovery import (
     HistoryGapRepairResult,
     RepairHistoryGaps,
 )
 from ci_coordinator.ci_economics.history_ports import (
     ClaimedHistoryRecheck,
+    ClaimedHistoryScan,
     HistoryDeferral,
     HistoryDeliveryTransfer,
     HistoryTransition,
@@ -102,11 +102,11 @@ class TransactionalHistoryStore:
 
     async def claim_history(
         self, *, worker_id: str, lane: HistoryScanLane = "backfill"
-    ) -> tuple[HistoryDataset, HistoryClaim] | None:
+    ) -> ClaimedHistoryScan:
         try:
             async with self._transaction() as transaction:
                 result = await claim_history(transaction.history_connection, worker_id, lane=lane)
-                if result is not None:
+                if isinstance(result, tuple):
                     await transaction.commit()
                 return result
         except HistoryWriteConflict:

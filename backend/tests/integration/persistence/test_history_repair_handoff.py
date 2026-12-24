@@ -73,10 +73,10 @@ def test_handoff_advances_only_with_durable_gap_and_exact_queued_work(
                         rows.append(encode_history_recheck(state))
                     await connection.execute(insert(ci_history_rechecks), rows)
             page = await store.claim_history(worker_id="a" * 64)
-            assert page is not None
+            assert isinstance(page, tuple)
             assert await store.record_history_page(page[1], history_page(page[1])) == "applied"
             current = await store.claim_history(worker_id="a" * 64)
-            assert current is not None
+            assert isinstance(current, tuple)
             before, claim = current
             assert await store.defer_history(claim, "provider_unavailable") == (
                 "applied" if capacity == "available" else "capacity_reached"
@@ -130,7 +130,7 @@ def test_parent_claim_repair_rewinds_completed_attempt_without_replay_authority(
                 )
                 assert await store.record_recheck_failure(claim, missing=True) == "applied"
             page_claim = await store.claim_history(worker_id="a" * 64)
-            assert page_claim is not None
+            assert isinstance(page_claim, tuple)
             observed = history_page(page_claim[1])
             source = observed.page.sources[0]
             observed = replace(
@@ -142,10 +142,10 @@ def test_parent_claim_repair_rewinds_completed_attempt_without_replay_authority(
             )
             assert await store.record_history_page(page_claim[1], observed) == "applied"
             first = await store.claim_history(worker_id="a" * 64)
-            assert first is not None
+            assert isinstance(first, tuple)
             assert await store.record_unavailable_history_attempt(first[1]) == "applied"
             second = await store.claim_history(worker_id="a" * 64)
-            assert second is not None and second[1].state.checkpoint.pending is not None
+            assert isinstance(second, tuple) and second[1].state.checkpoint.pending is not None
             assert second[1].state.checkpoint.pending.attempt_cursor.next_attempt == 2
             assert await store.defer_history(second[1], "provider_malformed") == "applied"
             repaired = await store.claim_recheck(worker_id="b" * 64, source="recent")

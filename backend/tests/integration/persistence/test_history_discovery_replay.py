@@ -87,7 +87,7 @@ async def _prepare(
                 )
             )
     work = await store.claim_history(worker_id="a" * 64, lane="discovery")
-    assert work is not None
+    assert isinstance(work, tuple)
     page = await provider.discover_observation_page(
         scope, work[1].state.checkpoint.cursor.window, page_number=1
     )
@@ -189,7 +189,7 @@ async def _prepare(
                 [encode_history_recheck(state) for state in states if state is not None],
             )
     claim = await store.claim_history(worker_id="a" * 64, lane="discovery")
-    assert claim is not None
+    assert isinstance(claim, tuple)
     return claim[1], provider
 
 

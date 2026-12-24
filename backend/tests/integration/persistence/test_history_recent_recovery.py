@@ -106,7 +106,7 @@ def test_discovery_queue_effect_rolls_back_when_terminal_cas_loses_its_lease(
                     == "admitted"
                 )
             page_work = await store.claim_history(worker_id="a" * 64, lane="discovery")
-            assert page_work is not None
+            assert isinstance(page_work, tuple)
             page = await provider.discover_observation_page(scope, cursor.window, page_number=1)
             source = replace(
                 page.page.sources[0], attempt=replace(page.page.sources[0].attempt, run_attempt=2)
@@ -116,7 +116,7 @@ def test_discovery_queue_effect_rolls_back_when_terminal_cas_loses_its_lease(
             )
             assert await store.record_history_page(page_work[1], page) == "applied"
             work = await store.claim_history(worker_id="a" * 64, lane="discovery")
-            assert work is not None and work[1].state.lease is not None
+            assert isinstance(work, tuple) and work[1].state.lease is not None
             lease = work[1].state.lease
             shift = lease.expires_at - await database_now(admin) - timedelta(seconds=4)
             short = replace(
@@ -158,7 +158,7 @@ def test_discovery_queue_effect_rolls_back_when_terminal_cas_loses_its_lease(
                 assert await load_history_scan(connection, scope, lane="discovery") == claim.state
                 assert await load_history_scan(connection, scope) == before_backfill
             recovered = await store.claim_history(worker_id="b" * 64, lane="discovery")
-            assert recovered is not None
+            assert isinstance(recovered, tuple)
             assert await store.handoff_discovered_history_run(recovered[1]) == "applied"
             async with runtime.connect() as connection:
                 row = (await connection.execute(select(ci_history_rechecks))).mappings().one()
@@ -351,7 +351,7 @@ def test_partial_page_handoff_survives_capacity_refusal_and_store_restart(
             store = history_store(runtime)
             provider = _Provider(scope, created)
             work = await store.claim_history(worker_id="a" * 64, lane="discovery")
-            assert work is not None
+            assert isinstance(work, tuple)
             dataset, claim = work
             cursor = claim.state.checkpoint.cursor
             page = await provider.discover_observation_page(
@@ -380,10 +380,10 @@ def test_partial_page_handoff_survives_capacity_refusal_and_store_restart(
                     ],
                 )
             first = await store.claim_history(worker_id="a" * 64, lane="discovery")
-            assert first is not None
+            assert isinstance(first, tuple)
             assert await store.handoff_discovered_history_run(first[1]) == "applied"
             second = await store.claim_history(worker_id="b" * 64, lane="discovery")
-            assert second is not None
+            assert isinstance(second, tuple)
             assert await store.handoff_discovered_history_run(second[1]) == "capacity_reached"
             async with admin.begin() as connection:
                 prior = await load_history_scan(connection, scope, lane="discovery")
@@ -404,7 +404,7 @@ def test_partial_page_handoff_survives_capacity_refusal_and_store_restart(
                 )
             restarted = history_store(runtime)
             final = await restarted.claim_history(worker_id="c" * 64, lane="discovery")
-            assert final is not None
+            assert isinstance(final, tuple)
             assert await restarted.handoff_discovered_history_run(final[1]) == "applied"
             assert await store.handoff_discovered_history_run(first[1]) == "claim_lost"
             async with runtime.connect() as connection:

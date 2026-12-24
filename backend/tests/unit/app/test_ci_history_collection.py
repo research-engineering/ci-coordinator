@@ -72,6 +72,17 @@ async def test_empty_item_claims_each_lane_once_without_provider_or_store_effect
         assert boundary.count("items", lane, "none_due") == 1
 
 
+async def test_locked_due_work_is_reported_apart_from_an_empty_queue() -> None:
+    boundary = CollectionBoundary(
+        history="busy", discovery_history="busy", rechecks={"recent": "busy", "repair": "busy"}
+    )
+    service = boundary.service()
+    for lane in HISTORY_WORK_LANES:
+        assert await service.collect_next(lane, asyncio.Event()) == "busy"
+        assert boundary.count("items", lane, "busy") == 1
+    assert all(name.startswith("claim_") for name, _ in boundary.calls)
+
+
 @pytest.mark.parametrize("lane", HISTORY_LANES)
 @pytest.mark.parametrize("transition", ["applied", "claim_lost", "capacity_reached"])
 async def test_exact_attempt_collection_preserves_storage_transition(

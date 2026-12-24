@@ -43,7 +43,7 @@ type HistoryWorkLane = HistoryLane | Literal["discovery"]
 HISTORY_WORK_LANES: Final[tuple[HistoryWorkLane, ...]] = (*HISTORY_LANES, "discovery")
 type HistoryItemOutcome = (
     HistoryTransition
-    | Literal["aborted", "none_due", "recovered", "store_unavailable", "unexpected_error"]
+    | Literal["aborted", "busy", "none_due", "recovered", "store_unavailable", "unexpected_error"]
 )
 type _ReadFailure = Literal["aborted", "access_unavailable", "timed_out", "provider_unavailable"]
 
@@ -106,6 +106,8 @@ class CiHistoryCollectionService:
             return "aborted"
         if work is None:
             return "none_due"
+        if work == "busy":
+            return "busy"
         dataset, claim = work
         if (
             type(dataset) is not HistoryDataset

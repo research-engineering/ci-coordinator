@@ -23,9 +23,9 @@ from ci_coordinator.ci_economics.discovery import (
     RunDiscoveryWindow,
 )
 from ci_coordinator.ci_economics.history_attempts import HistoryAttemptCursor
-from ci_coordinator.ci_economics.history_configuration import HistoryDataset
 from ci_coordinator.ci_economics.history_ports import (
     ClaimedHistoryRecheck,
+    ClaimedHistoryScan,
     HistoryAttemptResult,
     HistoryDeferral,
     HistoryTransition,
@@ -91,8 +91,8 @@ def recheck_claim(source: HistoryRecheckSource) -> HistoryRecheckClaim:
 
 @dataclass
 class CollectionBoundary:
-    history: tuple[HistoryDataset, HistoryClaim] | None = (DATASET, CLAIM)
-    discovery_history: tuple[HistoryDataset, HistoryClaim] | None = None
+    history: ClaimedHistoryScan = (DATASET, CLAIM)
+    discovery_history: ClaimedHistoryScan = None
     rechecks: dict[HistoryRecheckSource, ClaimedHistoryRecheck] = field(default_factory=dict)
     page: ProviderObservationPage | DiscoveryPageBeyondPopulation | ProviderAttemptDeferred = PAGE
     attempt: HistoryAttemptResult = STATISTICS
@@ -112,7 +112,7 @@ class CollectionBoundary:
 
     async def claim_history(
         self, *, worker_id: str, lane: HistoryScanLane = "backfill"
-    ) -> tuple[HistoryDataset, HistoryClaim] | None:
+    ) -> ClaimedHistoryScan:
         await self.record("claim_" + lane, worker_id)
         return self.history if lane == "backfill" else self.discovery_history
 

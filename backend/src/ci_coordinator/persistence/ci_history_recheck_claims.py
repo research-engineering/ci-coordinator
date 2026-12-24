@@ -72,13 +72,17 @@ async def claim_history_recheck(
     ).all()
     if len(candidates) > MAX_HISTORY_DATASETS:
         raise ValueError("history candidate scopes exceed their admitted bound")
-    capacity = False
+    busy = capacity = False
     for installation_id, repository_id in candidates:
         scope = RepositoryScope(installation_id, repository_id)
         if not await lock_history_scope(connection, scope, try_only=True):
+            busy = True
             continue
         dataset = await load_history_dataset(connection, scope, locked=True, skip_locked=True)
-        if dataset is None or dataset.state != "active":
+        if dataset is None:
+            busy = True
+            continue
+        if dataset.state != "active":
             continue
         statement = select(rechecks).where(
             history_scope_predicate(rechecks, scope),
@@ -128,4 +132,4 @@ async def claim_history_recheck(
             continue
         await write_history_recheck(connection, prior, claim.state, authority="acquire")
         return claim
-    return "capacity_reached" if capacity else None
+    return "busy" if busy else "capacity_reached" if capacity else None

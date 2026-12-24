@@ -234,6 +234,7 @@ _HISTORY_ITEM_OUTCOMES: Final = frozenset(
         "claim_lost",
         "capacity_reached",
         "aborted",
+        "busy",
         "none_due",
         "recovered",
         "store_unavailable",
