@@ -1,15 +1,22 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import LiteralString
 
 import psycopg
 import pytest
 from alembic import command
+from alembic.runtime.environment import EnvironmentContext
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from psycopg import sql
 from sqlalchemy import select, text, update
+from sqlalchemy.engine import make_url
 
 from ci_coordinator.ci_economics.history_commands import HistoryConfigured
 from ci_coordinator.persistence.ci_history_control_codec import (
@@ -22,7 +29,10 @@ from ci_coordinator.persistence.compatibility_fence import (
 )
 from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
 from ci_coordinator.persistence.connection import create_postgres_engine
-from ci_coordinator.persistence.migration_settings import to_psycopg_connection_string
+from ci_coordinator.persistence.migration_settings import (
+    config_parser_url,
+    to_psycopg_connection_string,
+)
 from ci_coordinator.persistence.readiness import check_database_readiness
 from ci_coordinator.persistence.runtime_principal_access import _configure_and_lock
 from ci_coordinator.persistence.schema import ci_history_scans
@@ -49,6 +59,9 @@ _FIXED_SETTINGS = {
 _SHOW_SETTINGS = "SELECT " + ", ".join(
     f"pg_catalog.current_setting('{name}')" for name in _FOREIGN_SETTINGS
 )
+type Execute = Callable[[LiteralString], object]
+type TransactionBody = Callable[[Execute], object]
+
 # New York repeats 01:00-02:00 local time here, so its two instants share one local reading.
 _REPEATED_HOUR = datetime(2025, 11, 2, 5, 30, tzinfo=UTC)
 
@@ -130,6 +143,90 @@ def test_migration_and_access_transactions_ignore_database_defaults(
             _configure_and_lock(cursor, load_bundled_profile(), exclusive=exclusive)
             assert cursor.execute(_SHOW_SETTINGS).fetchone() == tuple(_FIXED_SETTINGS.values())
             connection.rollback()
+
+
+def _in_migration(database_url: str, body: TransactionBody) -> None:
+    config = alembic_config(config_parser_url(database_url))
+    script = ScriptDirectory.from_config(config)
+
+    def run(_heads: object, context: MigrationContext) -> list[object]:
+        connection = context.connection
+        assert connection is not None
+        body(lambda statement: connection.exec_driver_sql(statement).scalar_one())
+        return []
+
+    with EnvironmentContext(config, script, fn=run):
+        script.run_env()
+
+
+def _in_access_provisioning(database_url: str, body: TransactionBody) -> None:
+    with (
+        psycopg.connect(to_psycopg_connection_string(database_url)) as connection,
+        connection.cursor() as cursor,
+    ):
+        _configure_and_lock(cursor, load_bundled_profile(), exclusive=True)
+        body(lambda statement: _single_value(cursor.execute(statement)))
+
+
+@pytest.mark.parametrize("run", (_in_migration, _in_access_provisioning))
+def test_exclusive_transactions_read_rows_committed_while_they_waited_for_the_fence(
+    postgres_database_url: str, run: Callable[[str, TransactionBody], None]
+) -> None:
+    profile = load_bundled_profile()
+    database_url = _with_session_defaults(
+        postgres_database_url, "-cdefault_transaction_isolation=serializable"
+    )
+    with (
+        psycopg.connect(to_psycopg_connection_string(database_url)) as participant,
+        psycopg.connect(
+            to_psycopg_connection_string(postgres_database_url), autocommit=True
+        ) as observer,
+        ThreadPoolExecutor(1) as executor,
+    ):
+        assert _single_value(participant.execute("SHOW transaction_isolation")) == "serializable"
+        participant.execute(
+            "SELECT pg_advisory_xact_lock_shared(%s, %s)",
+            (profile.fence_class_id, profile.fence_object_id),
+        )
+        transaction_id = _single_value(participant.execute("SELECT pg_current_xact_id()::text"))
+        visible: list[object] = []
+        waiting = executor.submit(
+            run,
+            database_url,
+            lambda execute: visible.append(
+                execute(
+                    sql.SQL("SELECT pg_visible_in_snapshot({}::xid8, pg_current_snapshot())")
+                    .format(sql.Literal(transaction_id))
+                    .as_string()
+                )
+            ),
+        )
+        deadline = time.monotonic() + 10
+        while not _single_value(
+            observer.execute(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+            )
+        ):
+            assert not waiting.done()
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        participant.commit()
+        waiting.result(timeout=30)
+    assert visible == [True]
+
+
+def _with_session_defaults(database_url: str, options: str) -> str:
+    return (
+        make_url(database_url)
+        .update_query_dict({"options": options})
+        .render_as_string(hide_password=False)
+    )
+
+
+def _single_value(cursor: psycopg.Cursor) -> object:
+    row = cursor.fetchone()
+    assert row is not None
+    return row[0]
 
 
 def _set_defaults(database_url: str, target: sql.Composed) -> None:

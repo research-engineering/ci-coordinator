@@ -144,7 +144,9 @@ defaults stay untouched and cannot reach a coordinator transaction.
 Every online forward migration runs through `backend/alembic/env.py`:
 
 ```text
+configure READ COMMITTED before transaction begin
 begin outer migration transaction
+verify transaction_isolation in the first statement
 set transaction-local session settings and timeouts
 acquire exclusive compatibility fence
 validate the current head and declaration
@@ -154,6 +156,11 @@ if revision is new, append exactly one successor declaration
 if revision is known, byte-exactly validate it and append nothing
 atomically commit DDL, declaration, and Alembic head
 ```
+
+Migration and runtime-access provisioning wait for the fence like a participant,
+so both set `READ COMMITTED` themselves. A server, database, role, or connection
+default of `REPEATABLE READ` would otherwise hide every row that a participant
+committed during the wait.
 
 The exclusive fence is acquired at the online environment boundary before
 head inspection, `context.run_migrations()`, revision DDL, or declaration

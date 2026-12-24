@@ -413,6 +413,8 @@ def _configure_and_lock(
     exclusive: bool,
 ) -> None:
     timeouts = profile.migration_timeouts if exclusive else profile.participant_timeouts
+    # PostgreSQL rejects this statement once the transaction reads at another level.
+    cursor.execute(f"SET TRANSACTION ISOLATION LEVEL {profile.isolation_level}")
     cursor.execute(
         f"SELECT {FIXED_TRANSACTION_SETTINGS_SQL}, "
         "pg_catalog.set_config('lock_timeout', %s, true), "

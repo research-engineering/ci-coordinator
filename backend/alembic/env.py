@@ -32,9 +32,13 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
         hide_parameters=True,
     )
-    with connectable.connect() as connection:
-        profile = load_bundled_profile()
+    profile = load_bundled_profile()
+    with connectable.connect() as raw_connection:
+        connection = raw_connection.execution_options(isolation_level=profile.isolation_level)
         with connection.begin():
+            effective_isolation = connection.scalar(text("SHOW transaction_isolation"))
+            if effective_isolation != profile.isolation_expected_value:
+                raise RuntimeError("database migration transaction is not READ COMMITTED")
             connection.execute(
                 text(
                     f"SELECT {FIXED_TRANSACTION_SETTINGS_SQL}, "
