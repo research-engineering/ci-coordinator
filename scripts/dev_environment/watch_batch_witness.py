@@ -65,6 +65,7 @@ _BUILD_SECONDS = 120.0
 _CONTROLLER_SECONDS = 180.0
 _SOURCE_LIMIT = 131_072
 _LABEL = "io.ci-coordinator.root-digest"
+type FiniteProvider = Literal["debug", "up"]
 
 
 class BatchWatchProject(WatchClientProject, Protocol):
@@ -387,7 +388,7 @@ def _controller(
     identity: InstanceIdentity,
     invocation: ProviderInvocation,
     *,
-    mode: Literal["watch", "debug"] = "watch",
+    mode: Literal["watch", "debug", "up"] = "watch",
 ) -> Iterator[tuple[subprocess.Popen[bytes], _Messages]]:
     read_fd, write_fd = os.pipe()
     stopped = threading.Event()
@@ -557,11 +558,11 @@ def _live_provider_child(
     children = Path(f"/proc/{controller.pid}/task/{controller.pid}/children")
     child_ids = children.read_text().split()
     if len(child_ids) != 1 or not child_ids[0].isdigit() or controller.poll() is not None:
-        raise WatchClientWitnessError("native_debug_provider_child_unproved")
+        raise WatchClientWitnessError("native_provider_child_unproved")
     child_id = int(child_ids[0])
     open_pidfd: Callable[[int], int] | None = getattr(os, "pidfd_open", None)
     if open_pidfd is None:
-        raise WatchClientWitnessError("native_debug_pidfd_unavailable")
+        raise WatchClientWitnessError("native_provider_pidfd_unavailable")
     descriptor = open_pidfd(child_id)
     try:
         digest = _binary_digest(Path(f"/proc/{child_id}/exe"))
@@ -570,7 +571,7 @@ def _live_provider_child(
             or children.read_text().split() != child_ids
             or controller.poll() is not None
         ):
-            raise WatchClientWitnessError("native_debug_provider_child_unproved")
+            raise WatchClientWitnessError("native_provider_child_unproved")
         _require_live_provider(descriptor)
         yield descriptor
     finally:
@@ -581,7 +582,7 @@ def _require_live_provider(descriptor: int) -> None:
     with selectors.DefaultSelector() as selector:
         selector.register(descriptor, selectors.EVENT_READ)
         if selector.select(0):
-            raise WatchClientWitnessError("native_debug_provider_lifetime_unobserved")
+            raise WatchClientWitnessError("native_provider_lifetime_unobserved")
 
 
 def _require_provider_lease(identity: InstanceIdentity) -> None:
@@ -589,13 +590,13 @@ def _require_provider_lease(identity: InstanceIdentity) -> None:
     # lock to remain busy while the admitted Docker/Compose child is still live.
     try:
         with bounded_private_lock(operation_paths(identity).mutation):
-            raise WatchClientWitnessError("native_debug_provider_released_mutation_lease")
+            raise WatchClientWitnessError("native_provider_released_mutation_lease")
     except PrivateLockBusy:
         pass
 
 
-def verify_debug_provider_batch(
-    identity: InstanceIdentity, project: BatchWatchProject
+def verify_finite_provider_batch(
+    identity: InstanceIdentity, project: BatchWatchProject, provider: FiniteProvider
 ) -> dict[str, object]:
     if os.environ.get("CI") != "true" or sys.platform != "linux" or identity.repo_root == _ROOT:
         raise WatchClientWitnessError("native_watch_host_or_checkout_unqualified")
@@ -607,18 +608,20 @@ def verify_debug_provider_batch(
             state = _state_digest(identity)
             postgres = project.service_runtime_identity("postgres")
             gateway = _owned_gateway(identity, invocation)
-            barrier = BuildStepBarrier(identity, gateway, target="debug")
+            barrier = BuildStepBarrier(
+                identity, gateway, target="debug" if provider == "debug" else "development"
+            )
             barrier.arm()
-        with _controller(identity, invocation, mode="debug") as (controller, messages):
+        with _controller(identity, invocation, mode=provider) as (controller, messages):
             if messages.read() != {"mutationRootDigest": identity.root_digest}:
-                raise WatchClientWitnessError("native_debug_controller_lease_unproved")
+                raise WatchClientWitnessError(f"native_{provider}_controller_lease_unproved")
             barrier.wait()
-            with _live_provider_child(controller, epoch) as provider:
+            with _live_provider_child(controller, epoch) as child:
                 _require_provider_lease(identity)
                 controller.kill()
                 if controller.wait(timeout=5) != -signal.SIGKILL:
-                    raise WatchClientWitnessError("native_debug_controller_death_unproved")
-                _require_live_provider(provider)
+                    raise WatchClientWitnessError(f"native_{provider}_controller_death_unproved")
+                _require_live_provider(child)
                 _require_provider_lease(identity)
                 _assert_fenced(identity)
                 independent = _assert_independent_root(identity, invocation)
@@ -627,10 +630,10 @@ def verify_debug_provider_batch(
                     or _state_digest(identity) != state
                     or project.service_runtime_identity("postgres") != postgres
                 ):
-                    raise WatchClientWitnessError("native_debug_retention_unproved")
+                    raise WatchClientWitnessError(f"native_{provider}_retention_unproved")
                 # Read-only provider work separates two observed points; no
                 # elapsed sleep is used as a claim that the child stayed alive.
-                _require_live_provider(provider)
+                _require_live_provider(child)
                 _require_provider_lease(identity)
                 return {
                     **epoch,
@@ -692,7 +695,10 @@ def _assert_fenced(identity: InstanceIdentity) -> None:
 
 
 def verify_isolated_abandonment(
-    reference: InstanceIdentity, invocation: ProviderInvocation, *, debug_provider: bool = False
+    reference: InstanceIdentity,
+    invocation: ProviderInvocation,
+    *,
+    provider: Literal["watch"] | FiniteProvider = "watch",
 ) -> dict[str, object]:
     """Allocate outside the caller's disposable root and retain only our fixture."""
     from scripts.dev_environment.compose import ComposeProject
@@ -701,9 +707,8 @@ def verify_isolated_abandonment(
 
     if os.environ.get("CI") != "true" or sys.platform != "linux":
         raise WatchClientWitnessError("native_watch_host_or_checkout_unqualified")
-    kind = "debug" if debug_provider else "watch"
     lifecycle = DetachedWorktreeLifecycle(
-        repo_root=reference.repo_root, temp_prefix=f"ci-coordinator-{kind}-abandoned-"
+        repo_root=reference.repo_root, temp_prefix=f"ci-coordinator-{provider}-abandoned-"
     )
     allocated_root = lifecycle.temp_root.resolve(strict=True)
     # Refuse a TMPDIR nested in the normal fixture before creating a worktree.
@@ -735,13 +740,12 @@ def verify_isolated_abandonment(
             allocated = True
             project.up()
         probe_started = True
-        if debug_provider:
-            result = verify_debug_provider_batch(identity, project)
-        else:
+        if provider == "watch":
             result = verify_watch_batch(identity, project, hard_parent_death=True)
-        # Successful expected-fault assertions are not cleanup admission.
-        if not debug_provider:
+            # Successful expected-fault assertions are not cleanup admission.
             _assert_fenced(identity)
+        else:
+            result = verify_finite_provider_batch(identity, project, provider)
         return {**result, "retainedFixture": retained}
     except BaseException as error:
         retained["probeReason"] = (
@@ -752,9 +756,9 @@ def verify_isolated_abandonment(
             retained.update({"watchPhase": inspection.phase, "watchReason": inspection.reason})
             if inspection.nonce is not None:
                 retained["watchNonce"] = inspection.nonce
-        if debug_provider and probe_started:
+        if provider != "watch" and probe_started:
             raise WatchClientWitnessError(
-                "native_debug_abnormal_fixture_retained", retained_fixture=retained
+                f"native_{provider}_abnormal_fixture_retained", retained_fixture=retained
             ) from error
         try:
             if identity is not None:
@@ -793,7 +797,7 @@ def main() -> int:
         or not isinstance(environment, dict)
         or not all(isinstance(k, str) and isinstance(v, str) for k, v in environment.items())
         or type(output) is not int
-        or mode not in ("watch", "debug")
+        or mode not in ("watch", "debug", "up")
     ):
         return 2
     identity = derive_instance_identity(Path(root), state_home=Path(home))
@@ -805,13 +809,21 @@ def main() -> int:
         provider_environment=environment,
     )
     binding = ProviderInvocation(tuple(argv), identity.repo_root, environment)
-    if mode == "debug":
+    if mode != "watch":
         from scripts.dev_environment.debug import BackendDebugger
 
         with sigterm_guard(), instance_operation_lock(identity) as lease:
             if _admit_running_project(identity, project) != binding:
                 return 2
             print(json.dumps({"mutationRootDigest": identity.root_digest}), flush=True)
+            if mode == "up":
+                ComposeProject(
+                    identity,
+                    {"CI_COORDINATOR_DEV_ROOT_DIGEST": identity.root_digest},
+                    provider_environment=environment,
+                    operation_lease=lease,
+                ).up()
+                return 2
             debugger = BackendDebugger(project, operation_lease=lease)
             try:
                 debugger.start()

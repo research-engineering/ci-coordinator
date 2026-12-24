@@ -124,7 +124,14 @@ def run(
                         operation_lease=operation_lease,
                     )
                 else:
-                    _mutate(operation, identity, proxy, stdout, output_format)
+                    _mutate(
+                        operation,
+                        identity,
+                        proxy,
+                        stdout,
+                        output_format,
+                        operation_lease=operation_lease,
+                    )
         return 0
     except (KeyboardInterrupt, TerminationRequest):
         return 130
@@ -197,7 +204,11 @@ def _admit_options(options: argparse.Namespace) -> None:
 
 
 def _project(
-    identity: InstanceIdentity, proxy: str | None, *, create: bool = False
+    identity: InstanceIdentity,
+    proxy: str | None,
+    *,
+    create: bool = False,
+    operation_lease: InstanceMutationLease | None = None,
 ) -> ComposeProject:
     if (
         not create
@@ -206,7 +217,9 @@ def _project(
     ):
         raise ComposeError("instance is missing", reason=Reason.MISSING_STATE)
     loader = ensure_instance_state if create else admit_instance_state
-    return ComposeProject(identity, loader(identity, outbound_proxy_url=proxy))
+    return ComposeProject(
+        identity, loader(identity, outbound_proxy_url=proxy), operation_lease=operation_lease
+    )
 
 
 def _observe_command(
@@ -269,8 +282,15 @@ def _mutate(
     proxy: str | None,
     stdout: object,
     output_format: OutputFormat,
+    *,
+    operation_lease: InstanceMutationLease,
 ) -> None:
-    project = _project(identity, proxy, create=operation in {"prepare", "up"})
+    project = _project(
+        identity,
+        proxy,
+        create=operation in {"prepare", "up"},
+        operation_lease=operation_lease,
+    )
     if operation == "prepare":
         project.validate()
         payload: dict[str, object] = {
@@ -306,8 +326,8 @@ def _watch(
     stdout: object,
     output_format: OutputFormat,
 ) -> int:
-    with instance_operation_lock(identity):
-        _project(identity, proxy, create=True).up()
+    with instance_operation_lock(identity) as operation_lease:
+        _project(identity, proxy, create=True, operation_lease=operation_lease).up()
     with owned_watch_session(identity) as session:
         project = _project(identity, proxy)
         project.validate()

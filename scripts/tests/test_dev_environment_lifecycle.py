@@ -1,20 +1,26 @@
 from __future__ import annotations
 
+import io
 import json
 import os
+import subprocess
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from scripts.dev_environment.identity import derive_instance_identity
+from scripts.dev_environment import cli
+from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
 from scripts.dev_environment.lifecycle import (
     OperationBlocked,
     OperationBusy,
     instance_operation_lock,
 )
+from scripts.dev_environment.secrets import ensure_instance_state
 
 PRIVATE_OUTPUT = "private-provider-output"
 _PROGRAM = """#!{python}
@@ -60,6 +66,12 @@ elif label == "compose port":
     print("127.0.0.1:4" + arguments[-1])
 elif label == "compose ps" and "--quiet" in arguments:
     print("" if plan["stopped"] else "a" * 64)
+elif label == "compose ps":
+    services = [] if plan["stopped"] else ["backend", "frontend", "postgres"]
+    running = {{"ID": "a" * 64, "State": "running", "Health": "healthy", "ExitCode": 0}}
+    print(json.dumps([dict(running, Service=service) for service in services]))
+elif label == "inspect":
+    print(*{labels!r}, "2026-09-08T12:00:00Z", sep="|")
 note("ended")
 """
 
@@ -70,12 +82,18 @@ class StandInDocker:
     It answers the lifecycle commands; `hold` keeps the named ones running until release.
     """
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, identity: InstanceIdentity) -> None:
         directory.mkdir()
         self.directory = directory
         self.plan()
         tool = directory / "docker"
-        tool.write_text(_PROGRAM.format(python=sys.executable, private=PRIVATE_OUTPUT))
+        tool.write_text(
+            _PROGRAM.format(
+                python=sys.executable,
+                private=PRIVATE_OUTPUT,
+                labels=(identity.project_name, identity.root_digest),
+            )
+        )
         tool.chmod(0o700)
 
     def plan(
@@ -98,6 +116,17 @@ class StandInDocker:
     def events(self) -> list[str]:
         log = self.directory / "events"
         return log.read_text().splitlines() if log.exists() else []
+
+
+_SOURCE_ROOT = Path(__file__).resolve().parents[2]
+_CLI = """
+import sys
+from pathlib import Path
+root, state, *arguments = sys.argv[1:]
+from scripts.dev_environment.cli import run
+raise SystemExit(run(arguments, repo_root=Path(root), state_home=Path(state),
+    stdout=sys.stdout, stderr=sys.stderr))
+"""
 
 
 def test_operation_lock_rejects_a_conflict_and_survives_reset_boundary(
@@ -164,3 +193,87 @@ def test_mutation_lease_exposes_only_the_current_context_descriptor(tmp_path: Pa
         _ = lease.inherited_fds
     with pytest.raises(OSError):
         os.fstat(descriptor)
+
+
+@pytest.fixture
+def prepared(tmp_path: Path) -> tuple[InstanceIdentity, StandInDocker]:
+    root = tmp_path / "worktree"
+    root.mkdir()
+    identity = derive_instance_identity(root, state_home=tmp_path / "state")
+    ensure_instance_state(identity)
+    return identity, StandInDocker(tmp_path / "tools", identity)
+
+
+@contextmanager
+def _controller(
+    identity: InstanceIdentity, docker: StandInDocker, operation: str
+) -> Iterator[subprocess.Popen[bytes]]:
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            _CLI,
+            str(identity.repo_root),
+            str(identity.state_home),
+            operation,
+        ],
+        cwd=_SOURCE_ROOT,
+        env={**os.environ, "PATH": str(docker.directory)},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        yield process
+    finally:
+        docker.release()
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=5)
+
+
+def _await(condition: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 20
+    while not condition():
+        assert time.monotonic() < deadline, "the expected lifecycle state was not reached"
+        time.sleep(0.02)
+
+
+@pytest.mark.parametrize(
+    "operation,provider",
+    [
+        ("up", "compose stop"),
+        ("up", "compose up"),
+        ("watch", "compose up"),
+        ("down", "compose down"),
+        ("reset", "compose down"),
+    ],
+)
+def test_a_provider_child_keeps_the_mutation_lock_after_its_controller_dies(
+    prepared: tuple[InstanceIdentity, StandInDocker],
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    provider: str,
+) -> None:
+    identity, docker = prepared
+    docker.plan(hold=[provider])
+    monkeypatch.setenv("PATH", str(docker.directory))
+    with _controller(identity, docker, operation) as process:
+        _await(lambda: f"began {provider}" in docker.events())
+        process.kill()
+        process.wait(timeout=5)
+        stderr = io.StringIO()
+
+        status = cli.run(
+            ["reset"],
+            repo_root=identity.repo_root,
+            state_home=identity.state_home,
+            stdout=io.StringIO(),
+            stderr=stderr,
+        )
+
+        assert status == 2
+        assert json.loads(stderr.getvalue())["diagnostic"]["reason"] == "operation_busy"
+        assert docker.events()[-1] == f"began {provider}"
+        docker.release()
+        with instance_operation_lock(identity, timeout_seconds=10):
+            assert docker.events()[-1] == f"ended {provider}"

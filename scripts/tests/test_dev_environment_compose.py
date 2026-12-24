@@ -17,6 +17,11 @@ from scripts.dev_environment.compose import (
     ServiceStatus,
 )
 from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
+from scripts.dev_environment.lifecycle import (
+    InstanceMutationLease,
+    OperationBlocked,
+    instance_operation_lock,
+)
 from scripts.dev_environment.secrets import ensure_instance_state
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -788,6 +793,27 @@ def test_status_rejects_malformed_or_unbounded_provider_output(
 
     with pytest.raises(ComposeError):
         project.status()
+
+
+def test_an_operation_lease_admits_provider_commands_only_while_it_is_held(
+    prepared: tuple[InstanceIdentity, dict[str, str]],
+) -> None:
+    identity, environment = prepared
+    runner = FakeRunner(identity)
+    with instance_operation_lock(identity) as lease:
+        project = ComposeProject(identity, environment, runner=runner, operation_lease=lease)
+        project.down()
+        with pytest.raises(ComposeError, match="lease identity mismatch"):
+            ComposeProject(
+                identity,
+                environment,
+                runner=runner,
+                operation_lease=InstanceMutationLease("0" * 64, lease.inherited_fds[0]),
+            )
+    admitted = len(runner.calls)
+    with pytest.raises(OperationBlocked):
+        project.down()
+    assert len(runner.calls) == admitted
 
 
 def test_command_double_rejects_unmodelled_commands(

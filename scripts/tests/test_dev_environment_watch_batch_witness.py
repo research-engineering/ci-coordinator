@@ -7,10 +7,12 @@ import http.client
 import json
 import shutil
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from scripts.bounded_git import BoundedGitResult
@@ -23,9 +25,11 @@ from scripts.dev_environment.lifecycle import (
     instance_operation_lock,
     operation_paths,
 )
+from scripts.dev_environment.private_files import ensure_private_directory
 from scripts.dev_environment.watch_batch_witness import (
     BuildStepBarrier,
     _assert_fenced,
+    _controller,
     _inject_step,
     _owned_gateway,
     _provider_epoch,
@@ -37,6 +41,7 @@ from scripts.dev_environment.watch_client_witness import WatchClientWitnessError
 from scripts.dev_environment.watch_session import CancelResult, inspect_watch, owned_watch_session
 from scripts.mutation import detached_worktree_lifecycle
 from scripts.mutation.detached_worktree_lifecycle import CleanupResult
+from scripts.tests.test_dev_environment_lifecycle import StandInDocker
 
 _DOCKERFILE = (
     b"FROM python AS application\nFROM application AS debug\nFROM application AS development\n"
@@ -285,13 +290,41 @@ def test_epoch_binds_binaries_version_and_source_root(
         }
 
 
+def test_startup_controller_leaves_its_lock_with_the_live_provider(
+    identity: InstanceIdentity, tmp_path: Path
+) -> None:
+    docker = StandInDocker(tmp_path / "tools", identity)
+    docker.plan(hold=["compose up"])
+    ensure_private_directory(identity.state_home)
+    project = compose.ComposeProject(
+        identity,
+        {"CI_COORDINATOR_DEV_ROOT_DIGEST": identity.root_digest},
+        provider_environment={"PATH": str(docker.directory)},
+    )
+    try:
+        with _controller(identity, project.watch_invocation(), mode="up") as (process, messages):
+            assert messages.read() == {"mutationRootDigest": identity.root_digest}
+            deadline = time.monotonic() + 20
+            while "began compose up" not in docker.events():
+                assert process.poll() is None and time.monotonic() < deadline
+                time.sleep(0.02)
+            process.kill()
+            process.wait(timeout=5)
+            _require_provider_lease(identity)
+            _assert_fenced(identity)
+    finally:
+        docker.release()
+    with instance_operation_lock(identity, timeout_seconds=10):
+        assert docker.events()[-1] == "ended compose up"
+
+
 def _install_isolated_fixture(
     identity: InstanceIdentity,
     monkeypatch: pytest.MonkeyPatch,
     *,
     fail: str | None = None,
     nested: bool = False,
-    debug_provider: bool = False,
+    provider: Literal["watch", "debug", "up"] = "watch",
     aliased: bool = False,
 ) -> tuple[Path, list[str]]:
     root = identity.repo_root.parent if nested else identity.repo_root.parent.parent
@@ -307,8 +340,7 @@ def _install_isolated_fixture(
     class Lifecycle:
         def __init__(self, *, repo_root: Path, temp_prefix: str) -> None:
             assert repo_root == identity.repo_root
-            kind = "debug" if debug_provider else "watch"
-            assert temp_prefix == f"ci-coordinator-{kind}-abandoned-"
+            assert temp_prefix == f"ci-coordinator-{provider}-abandoned-"
             self.temp_root = exposed_root
             self.worktree = exposed_root / "worktree"
 
@@ -359,7 +391,8 @@ def _install_isolated_fixture(
             raise WatchClientWitnessError("native_failed")
         return {"nonce": session.nonce, "retained": True}
 
-    def debug_batch(child: InstanceIdentity, _project: object) -> dict[str, object]:
+    def finite_batch(child: InstanceIdentity, _project: object, kind: str) -> dict[str, object]:
+        assert kind == provider
         assert inspect_watch(child).phase == "absent"
         if fail == "native":
             raise WatchClientWitnessError("native_failed")
@@ -371,7 +404,7 @@ def _install_isolated_fixture(
     monkeypatch.setattr(compose, "ComposeProject", Project)
     monkeypatch.setattr(secrets, "ensure_instance_state", state)
     monkeypatch.setattr(watch_batch_witness, "verify_watch_batch", batch)
-    monkeypatch.setattr(watch_batch_witness, "verify_debug_provider_batch", debug_batch)
+    monkeypatch.setattr(watch_batch_witness, "verify_finite_provider_batch", finite_batch)
     # noinspection PyUnresolvedReferences
     monkeypatch.setattr(
         watch_session, "run_interactive", lambda *_args, **_kwargs: InteractiveResult(1, True)
@@ -439,23 +472,27 @@ def test_nested_retention_root_is_rejected_before_worktree_or_provider_allocatio
     assert not allocated.exists()
 
 
+@pytest.mark.parametrize("provider", ["debug", "up"])
 @pytest.mark.parametrize("failed_probe", [False, True])
-def test_debug_abandonment_never_resets_unobserved_provider_effects(
-    identity: InstanceIdentity, monkeypatch: pytest.MonkeyPatch, failed_probe: bool
+def test_finite_provider_abandonment_never_resets_unobserved_provider_effects(
+    identity: InstanceIdentity,
+    monkeypatch: pytest.MonkeyPatch,
+    failed_probe: bool,
+    provider: Literal["debug", "up"],
 ) -> None:
     allocated, events = _install_isolated_fixture(
-        identity, monkeypatch, debug_provider=True, fail="native" if failed_probe else None
+        identity, monkeypatch, provider=provider, fail="native" if failed_probe else None
     )
     invocation = ProviderInvocation(("docker",), identity.repo_root, {})
     retained: object
     if failed_probe:
         with pytest.raises(
-            WatchClientWitnessError, match="debug_abnormal_fixture_retained"
+            WatchClientWitnessError, match=f"{provider}_abnormal_fixture_retained"
         ) as caught:
-            verify_isolated_abandonment(identity, invocation, debug_provider=True)
+            verify_isolated_abandonment(identity, invocation, provider=provider)
         retained = caught.value.retained_fixture
     else:
-        receipt = verify_isolated_abandonment(identity, invocation, debug_provider=True)
+        receipt = verify_isolated_abandonment(identity, invocation, provider=provider)
         retained = receipt["retainedFixture"]
     assert isinstance(retained, dict) and retained["tempRoot"] == str(allocated)
     assert events == ["add", "unallocated", "up"]

@@ -17,6 +17,7 @@ from typing import Final, Protocol
 from scripts.bounded_process import spawn
 from scripts.dev_environment.diagnostics import FailedCommand, Reason
 from scripts.dev_environment.identity import InstanceIdentity
+from scripts.dev_environment.lifecycle import InstanceMutationLease
 
 _ROOT_DIGEST_LABEL: Final = "io.ci-coordinator.root-digest"
 _MAX_CAPTURE_BYTES: Final = 1_048_576
@@ -159,15 +160,19 @@ class ComposeProject:
         *,
         runner: CommandRunner | None = None,
         provider_environment: Mapping[str, str] | None = None,
+        operation_lease: InstanceMutationLease | None = None,
     ) -> None:
         self._identity = identity
         self._environment = environment
-        self._runner = _run if runner is None else runner
+        self._runner = runner
+        self._lease = operation_lease
         self._deadline: float | None = None
         source_environment = os.environ if provider_environment is None else provider_environment
         self._provider_environment = _project_provider_environment(source_environment)
         if environment.get("CI_COORDINATOR_DEV_ROOT_DIGEST") != identity.root_digest:
             raise ComposeError("development environment identity mismatch")
+        if operation_lease is not None and operation_lease.root_digest != identity.root_digest:
+            raise ComposeError("operation lease identity mismatch", reason=Reason.FOREIGN_STATE)
 
     def validate(self) -> None:
         self._assert_supported_compose()
@@ -461,13 +466,7 @@ class ComposeProject:
 
     def _stream(self, argv: Sequence[str], *, failure: str) -> None:
         try:
-            result = self._runner(
-                argv,
-                cwd=self._identity.repo_root,
-                capture=False,
-                env=self._provider_environment,
-                timeout_seconds=None,
-            )
+            result = self._run_provider(argv, capture=False, timeout_seconds=None)
         except KeyboardInterrupt:
             return
         if result.status != 0:
@@ -582,15 +581,33 @@ class ComposeProject:
             if remaining <= 0:
                 raise ComposeError("observation deadline exceeded", reason=Reason.PROVIDER_TIMEOUT)
             timeout_seconds = min(timeout_seconds, remaining)
-        result = self._runner(
-            argv,
-            cwd=self._identity.repo_root,
-            env=self._provider_environment,
-            timeout_seconds=timeout_seconds,
-        )
+        result = self._run_provider(argv, timeout_seconds=timeout_seconds)
         if result.status != 0:
             raise ProviderCommandFailed(_provider_operation(argv), result.status)
         return result
+
+    def _run_provider(
+        self, argv: Sequence[str], *, capture: bool = True, timeout_seconds: float | None
+    ) -> CommandResult:
+        # A provider child outlives an abruptly killed controller. It holds the
+        # operation lock itself, so no other mutation starts while it still runs.
+        inherited_fds = () if self._lease is None else self._lease.inherited_fds
+        if self._runner is not None:
+            return self._runner(
+                argv,
+                cwd=self._identity.repo_root,
+                capture=capture,
+                env=self._provider_environment,
+                timeout_seconds=timeout_seconds,
+            )
+        return _run(
+            argv,
+            cwd=self._identity.repo_root,
+            capture=capture,
+            env=self._provider_environment,
+            timeout_seconds=timeout_seconds,
+            inherited_fds=inherited_fds,
+        )
 
 
 def _run(
@@ -600,6 +617,7 @@ def _run(
     capture: bool = True,
     env: Mapping[str, str],
     timeout_seconds: float | None,
+    inherited_fds: Sequence[int] = (),
 ) -> CommandResult:
     if capture:
         if timeout_seconds is None:
@@ -611,6 +629,7 @@ def _run(
             env=env,
             max_buffer=_MAX_CAPTURE_BYTES,
             timeout_seconds=timeout_seconds,
+            inherited_fds=inherited_fds,
         )
         if result.error is not None:
             message = "Docker Compose is unavailable, unbounded, or timed out"
@@ -631,6 +650,7 @@ def _run(
             check=False,
             env=dict(env),
             timeout=timeout_seconds,
+            pass_fds=tuple(inherited_fds),
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ComposeError(

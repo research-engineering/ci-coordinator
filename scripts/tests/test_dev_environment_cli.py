@@ -238,7 +238,7 @@ def test_a_failed_provider_step_is_distinct_from_an_unavailable_provider(
     root.mkdir()
     identity = derive_instance_identity(root, state_home=tmp_path / "state")
     ensure_instance_state(identity)
-    docker = StandInDocker(tmp_path / "tools")
+    docker = StandInDocker(tmp_path / "tools", identity)
     if plan is None:
         monkeypatch.setenv("PATH", str(tmp_path / "missing"))
     else:

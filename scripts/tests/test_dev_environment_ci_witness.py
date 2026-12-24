@@ -222,6 +222,8 @@ def test_ci_witness_uses_an_isolated_source_identity(
     monkeypatch.setattr(ci_witness, "verify_watch_abandonment", lambda *_args: None)
     # noinspection PyUnresolvedReferences
     monkeypatch.setattr(ci_witness, "verify_debug_provider_abandonment", lambda *_args: None)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(ci_witness, "verify_up_provider_abandonment", lambda *_args: None)
     stdout = io.StringIO()
 
     assert run(repo_root=repository_root, environment={"CI": "true"}, stdout=stdout) == 0
@@ -238,6 +240,7 @@ def test_ci_witness_uses_an_isolated_source_identity(
             "watchCancellation": None,
             "watchControllerDeath": None,
             "debugControllerDeath": None,
+            "upControllerDeath": None,
         },
     }
 

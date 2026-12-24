@@ -398,10 +398,12 @@ global prune or resetting a database. Doctor reports the blocked owned session.
 Daemon-internal crash recovery and administrator intervention remain separate
 boundaries; absence of a client alone never qualifies them.
 
-Finite debug-provider commands inherit the admitted instance mutation lease.
-Controller death therefore cannot release mutation authority while its provider
-child still runs. Qualify this through the actual Docker/Compose command chain,
-in addition to host descriptor tests. The Linux Compose matrix and macOS host
+Finite provider commands of every mutation inherit the admitted instance mutation
+lease: ordinary startup, shutdown and reset, the startup stage of watch, and the
+debug transitions. Controller death therefore cannot release mutation authority
+while its provider child still runs; another mutation reports `operation_busy` until
+that child exits. Qualify startup and debug through the actual Docker/Compose command
+chain, in addition to host descriptor tests. The Linux Compose matrix and macOS host
 process tests are distinct evidence; the latter do not qualify Docker Desktop.
 
 CI teardown obeys the same lifecycle admission as the user entrypoint. An

@@ -36,6 +36,7 @@ from scripts.dev_environment.watch_client_witness import (
     WatchClientWitnessError,
     verify_debug_provider_abandonment,
     verify_isolated_watch_client,
+    verify_up_provider_abandonment,
     verify_watch_abandonment,
 )
 from scripts.dev_environment.watch_session import inspect_watch
@@ -256,6 +257,8 @@ def run(
             qualification["debugControllerDeath"] = verify_debug_provider_abandonment(
                 identity, project
             )
+            phase = "up-controller-death"
+            qualification["upControllerDeath"] = verify_up_provider_abandonment(identity, project)
             phase = "source-cleanup"
         _write(
             {
