@@ -29,7 +29,7 @@ class ExternalModuleQualification(Artifact):
 
 EXTERNALLY_QUALIFIED_MODULES: Final = {
     "scripts/tests/test_diagram_process.py": ExternalModuleQualification(
-        source_sha256="b60606bbb9f7c390f625df3747b67a202a1474bfe6055db35b55859f420352e7",
+        source_sha256="2c199c7e484fb850151d3fb29e778c10c34f351cea0e0634624f5cc5ae74a7a5",
         command=("backend/.venv/bin/python", "scripts/tests/test_diagram_process.py", "--qualify"),
         reason=(
             "The required operator job owns eight qualify_* process witnesses; "
