@@ -461,6 +461,29 @@
         ],
         "rationale": "The generation-fenced v2 runtime resource replaces v1 admission in the atomic successor cut. The old specification and published migration bytes remain historical evidence; v1 cannot confer current selected-execution authority. Existing receipt, persistence, signature and fallback witnesses remain live."
       }
+    },
+    {
+      "transitionId": "ci-coordinator.capacity-qualification-profile-v2",
+      "baselineVariants": [
+        {
+          "bindingState": "bound",
+          "bindingSetSha256": "cc065f640df793c99f4fd5be6c008b4463ac90f5268d5ae91334ad513530979a",
+          "affectedRequirementIds": [
+            "REQ-CI-RUNTIME-036"
+          ]
+        }
+      ],
+      "paths": [
+        "backend/src/ci_coordinator/capacity_qualification/resources/capacity-qualification-profile.v1.json"
+      ],
+      "disposition": {
+        "kind": "obsolete",
+        "authorityRefs": [
+          "REQ-CI-PROOFKIT-007",
+          "REQ-CI-RUNTIME-036"
+        ],
+        "rationale": "The v2 capacity profile requires enough samples for each percentile budget and changes the profile digest that every receipt binds, so a v1 receipt cannot be admitted. The package loads only one profile; the successor path keeps the complete requirement binding and its admission, codec and command witnesses."
+      }
     }
   ]
 }
