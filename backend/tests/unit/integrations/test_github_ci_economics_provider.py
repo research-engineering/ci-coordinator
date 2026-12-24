@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
@@ -12,7 +12,12 @@ from ci_economics.factories import CONTRACT
 
 from ci_coordinator.ci_economics import ProviderAttemptDeferred, ProviderAttemptSnapshot
 from ci_coordinator.ci_economics.collection import ProviderCollectionFailureReason
-from ci_coordinator.ci_economics.model import AttemptIdentity, RunnerIdentity, WorkflowConclusion
+from ci_coordinator.ci_economics.model import (
+    MAX_JOB_CANONICAL_BYTES,
+    AttemptIdentity,
+    RunnerIdentity,
+    WorkflowConclusion,
+)
 from ci_coordinator.ci_economics.sources import (
     CollectionSource,
     ProviderRunCollectionSource,
@@ -25,6 +30,7 @@ from ci_coordinator.integrations.github.reconciliation_observer import (
     ObservationFailureReason,
 )
 from ci_coordinator.integrations.github.reconciliation_observer_decoding import ProviderJob
+from ci_coordinator.kernel import canonical_json
 from ci_coordinator.reconciliation import ReconciliationSubject
 from ci_coordinator.reconciliation.observation import SignalStatus
 
@@ -123,6 +129,55 @@ def test_incomplete_nonterminal_or_changing_reads_are_never_promoted(
     outcome = asyncio.run(_provider(observer).load_stable(SOURCE))
 
     assert outcome == ProviderAttemptDeferred(reason)
+
+
+def _load_job(job: ProviderJob) -> ProviderAttemptSnapshot | ProviderAttemptDeferred:
+    return asyncio.run(_provider(_Observer([(job,), (job,)])).load_stable(SOURCE))
+
+
+@pytest.mark.parametrize("character", ["x", "\u00e9", "\\", "\U0001f600", "\x01"])
+def test_labels_at_every_decoder_bound_need_a_storable_canonical_size(character: str) -> None:
+    labels = tuple(f"{index:02}" + character * 126 for index in range(32))
+    outcome = _load_job(replace(_job(1), labels=labels))
+    if character == "x":
+        assert isinstance(outcome, ProviderAttemptSnapshot)
+        assert outcome.jobs[0].labels == labels
+    else:
+        assert outcome == ProviderAttemptDeferred("provider_malformed")
+
+
+def test_job_canonical_size_admits_exactly_the_storage_bound() -> None:
+    labels = tuple(f"{index:02}" + "\u00e9" * 126 for index in range(29))
+    base = _load_job(replace(_job(1), name="n", labels=labels))
+    assert isinstance(base, ProviderAttemptSnapshot)
+    remaining = MAX_JOB_CANONICAL_BYTES - len(canonical_json(base.jobs[0].canonical_mapping()))
+    assert 0 < remaining < 512
+    exact = _load_job(replace(_job(1), name="n" * (1 + remaining), labels=labels))
+    assert isinstance(exact, ProviderAttemptSnapshot)
+    assert len(canonical_json(exact.jobs[0].canonical_mapping())) == MAX_JOB_CANONICAL_BYTES
+    assert _load_job(
+        replace(_job(1), name="n" * (2 + remaining), labels=labels)
+    ) == ProviderAttemptDeferred("provider_malformed")
+
+
+@pytest.mark.parametrize("field_name", ["name", "label", "runner_name", "runner_group_name"])
+@pytest.mark.parametrize(("text", "storable"), [("a\0b", False), ("a\\u0000b", True)])
+def test_only_a_decoded_null_character_is_unstorable(
+    field_name: str, text: str, storable: bool
+) -> None:
+    match field_name:
+        case "name":
+            job = replace(_job(1), name=text)
+        case "label":
+            job = replace(_job(1), labels=(text,))
+        case "runner_name":
+            job = replace(_job(1), runner=replace(RUNNER, runner_name=text))
+        case _:
+            job = replace(_job(1), runner=replace(RUNNER, runner_group_name=text))
+    outcome = _load_job(job)
+    assert isinstance(outcome, ProviderAttemptSnapshot) is storable
+    if not storable:
+        assert outcome == ProviderAttemptDeferred("provider_malformed")
 
 
 @pytest.mark.parametrize(

@@ -10,6 +10,7 @@ from ci_coordinator.ci_economics import (
     WorkflowJobFact,
 )
 from ci_coordinator.ci_economics.collection import ProviderCollectionFailureReason
+from ci_coordinator.ci_economics.model import MAX_JOB_CANONICAL_BYTES
 from ci_coordinator.ci_economics.sources import (
     CollectionSource,
     ProviderRunCollectionSource,
@@ -21,7 +22,7 @@ from ci_coordinator.integrations.github.reconciliation_observer import (
     ObservationFailureReason,
 )
 from ci_coordinator.integrations.github.reconciliation_observer_decoding import ProviderJob
-from ci_coordinator.kernel import hash_object
+from ci_coordinator.kernel import canonical_json, hash_object
 
 
 class GitHubCiEconomicsProvider:
@@ -61,11 +62,20 @@ class GitHubCiEconomicsProvider:
         second_snapshot = _provider_snapshot(source, second)
         if first_snapshot.snapshot_digest != second_snapshot.snapshot_digest:
             return ProviderAttemptDeferred("provider_unstable")
+        if not all(_fits_snapshot_storage(job) for job in second_snapshot.jobs):
+            return ProviderAttemptDeferred("provider_malformed")
         return second_snapshot
 
 
 def _all_terminal(jobs: tuple[ProviderJob, ...]) -> bool:
     return all(job.status == "completed" and job.conclusion is not None for job in jobs)
+
+
+def _fits_snapshot_storage(job: WorkflowJobFact) -> bool:
+    texts = (job.name, *job.labels, job.runner.runner_name, job.runner.runner_group_name)
+    if any(text is not None and "\0" in text for text in texts):
+        return False
+    return len(canonical_json(job.canonical_mapping())) <= MAX_JOB_CANONICAL_BYTES
 
 
 def _provider_snapshot(

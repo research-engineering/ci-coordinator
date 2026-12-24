@@ -14,6 +14,7 @@ from ci_coordinator.github_ingestion.events import (
     NormalizedWorkflowJobEvent,
     WorkflowJobConclusion,
     WorkflowJobRunnerIdentity,
+    workflow_observation_fits_storage,
 )
 from ci_coordinator.github_ingestion.results import UnsupportedWebhook
 from ci_coordinator.github_ingestion.strict_json import FrozenJsonObject
@@ -56,7 +57,7 @@ def normalize_workflow_job(
         return _incomplete(common)
 
     created_at, started_at, completed_at = timestamps
-    return NormalizedWorkflowJobEvent(
+    event = NormalizedWorkflowJobEvent(
         provenance=common.provenance,
         repository=common.repository,
         action=common.action,
@@ -73,6 +74,7 @@ def normalize_workflow_job(
         labels=labels,
         runner=runner,
     )
+    return event if workflow_observation_fits_storage(event) else _incomplete(common)
 
 
 def _timestamps(

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from collections import Counter
 from dataclasses import replace
 from datetime import timedelta
-from typing import Literal
+from typing import Literal, cast
 
 import pytest
 from sqlalchemy import func, select, text, update
@@ -16,7 +18,9 @@ from tests.integration.persistence._ci_economics_support import (
     terminalize_reconciliation,
 )
 
+from ci_coordinator.app.ci_economics import CiEconomicsCollectionService
 from ci_coordinator.ci_economics import (
+    AttemptIdentity,
     CiEconomicsEvidenceConflict,
     CiEconomicsStoreUnavailable,
     CollectionClaim,
@@ -29,6 +33,16 @@ from ci_coordinator.ci_economics.sources import (
     ProviderRunCollectionSource,
     ReconciliationCollectionSource,
 )
+from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.integrations.github.ci_economics_provider import GitHubCiEconomicsProvider
+from ci_coordinator.integrations.github.reconciliation_observer import (
+    GitHubActionsReconciliationObserver,
+)
+from ci_coordinator.integrations.github.reconciliation_observer_decoding import (
+    ProviderJob,
+    decode_job_page,
+)
+from ci_coordinator.observability import RuntimeMetrics
 from ci_coordinator.persistence import PostgresCiEconomicsUnitOfWork
 from ci_coordinator.persistence.ci_economics_collection_codec import decode_collection_state
 from ci_coordinator.persistence.ci_economics_collection_repository import (
@@ -608,3 +622,91 @@ async def _retained_rows(
             .all()
         )
     return headers, jobs
+
+
+class _DecodedJobs:
+    """Real provider decoding of one job; repository 900 uses unusual but decodable text."""
+
+    def __init__(self, labels: list[str], name: str) -> None:
+        self.labels, self.name = labels, name
+
+    async def load_attempt_identity(self, attempt: AttemptIdentity) -> tuple[ProviderJob, ...]:
+        unusual = attempt.scope.repository_id == 900
+        body = json.dumps(
+            {
+                "total_count": 1,
+                "jobs": [
+                    {
+                        "id": attempt.workflow_run_id,
+                        "run_id": attempt.workflow_run_id,
+                        "head_sha": attempt.head_sha,
+                        "status": "completed",
+                        "conclusion": "success",
+                        "name": self.name if unusual else "unit tests",
+                        "started_at": None,
+                        "completed_at": "2026-12-22T10:00:00Z",
+                        "labels": self.labels if unusual else ["linux"],
+                    }
+                ],
+            }
+        ).encode()
+        page = decode_job_page(
+            body, expected_run_id=attempt.workflow_run_id, expected_head_sha=attempt.head_sha
+        )
+        assert page is not None
+        return page.jobs
+
+
+@pytest.mark.parametrize(
+    ("labels", "name", "storable"),
+    [
+        ([f"{index:02}" + "\u00e9" * 126 for index in range(32)], "job", False),
+        (["linux"], "a\0b", False),
+        ([f"{index:02}" + "x" * 126 for index in range(32)], "job", True),
+    ],
+    ids=["oversize", "null-character", "ascii-bound"],
+)
+def test_unstorable_job_is_deferred_without_stopping_other_repositories(
+    runtime_postgres_database_url: str, labels: list[str], name: str, storable: bool
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            now = await database_now(engine)
+            collection = store(engine)
+            for repository, run in ((900, 1), *((800, run) for run in range(2, 11))):
+                source = ProviderRunCollectionSource(
+                    AttemptIdentity(RepositoryScope(7, repository), run, 1, f"{run:040x}"),
+                    now,
+                    "2026-03-10",
+                    f"{run:064x}",
+                )
+                assert await collection.register_provider_source(source) == "registered"
+            service = CiEconomicsCollectionService(
+                collection,
+                GitHubCiEconomicsProvider(
+                    cast(GitHubActionsReconciliationObserver, _DecodedJobs(labels, name))
+                ),
+                load_bundled_ci_economics_profile(),
+                runtime_metrics=RuntimeMetrics(),
+                worker_id="e" * 64,
+            )
+            outcomes = Counter((await service.run(asyncio.Event())).outcomes)
+            assert outcomes == ({"captured": 10} if storable else {"captured": 9, "deferred": 1})
+            table = ci_workflow_attempt_collections
+            async with engine.connect() as connection:
+                rows = (
+                    await connection.execute(
+                        select(
+                            table.c.repository_id, table.c.status, table.c.last_failure_reason
+                        ).order_by(table.c.workflow_run_id)
+                    )
+                ).all()
+            assert [tuple(row) for row in rows] == [
+                (900, "captured", None) if storable else (900, "deferred", "provider_malformed"),
+                *[(800, "captured", None)] * 9,
+            ]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

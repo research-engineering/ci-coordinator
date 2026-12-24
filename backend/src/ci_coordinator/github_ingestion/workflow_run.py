@@ -14,6 +14,7 @@ from ci_coordinator.github_ingestion.events import (
     NormalizedWorkflowRunEvent,
     WorkflowRunConclusion,
     WorkflowRunStatus,
+    workflow_observation_fits_storage,
 )
 from ci_coordinator.github_ingestion.results import UnsupportedWebhook
 from ci_coordinator.github_ingestion.strict_json import FrozenJsonObject
@@ -37,12 +38,7 @@ def normalize_workflow_run(
         or workflow_file is None
         or head_sha is None
     ):
-        return UnsupportedWebhook(
-            provenance=common.provenance,
-            repository=common.repository,
-            action=common.action,
-            reason_code="incomplete_workflow_run",
-        )
+        return _incomplete(common)
     status = _status(optional_string(workflow_run, "status"))
     conclusion = _conclusion(optional_string(workflow_run, "conclusion"))
     if common.action == "completed" and (
@@ -51,14 +47,9 @@ def normalize_workflow_run(
         or timestamps is None
         or any(value is None for value in timestamps)
     ):
-        return UnsupportedWebhook(
-            provenance=common.provenance,
-            repository=common.repository,
-            action=common.action,
-            reason_code="incomplete_workflow_run",
-        )
+        return _incomplete(common)
     created_at, run_started_at, updated_at = timestamps or (None, None, None)
-    return NormalizedWorkflowRunEvent(
+    event = NormalizedWorkflowRunEvent(
         provenance=common.provenance,
         repository=common.repository,
         action=common.action,
@@ -76,6 +67,9 @@ def normalize_workflow_run(
         run_started_at=run_started_at,
         updated_at=updated_at,
     )
+    if common.action == "completed" and not workflow_observation_fits_storage(event):
+        return _incomplete(common)
+    return event
 
 
 def _timestamps(
@@ -120,3 +114,12 @@ def _conclusion(value: str | None) -> WorkflowRunConclusion | None:
             return value
         case _:
             return None
+
+
+def _incomplete(common: EventCommon) -> UnsupportedWebhook:
+    return UnsupportedWebhook(
+        provenance=common.provenance,
+        repository=common.repository,
+        action=common.action,
+        reason_code="incomplete_workflow_run",
+    )

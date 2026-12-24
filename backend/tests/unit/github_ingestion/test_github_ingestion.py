@@ -39,9 +39,11 @@ from ci_coordinator.github_ingestion import (
     prepare_trusted_webhook_ingestion,
 )
 from ci_coordinator.github_ingestion.events import (
+    MAX_WORKFLOW_OBSERVATION_BYTES,
     DurableWorkflowObservation,
     NormalizedWorkflowJobEvent,
     NormalizedWorkflowRunEvent,
+    workflow_observation_mapping,
 )
 from ci_coordinator.github_ingestion.ports import PreparedDeliveryClaim
 from ci_coordinator.identity_admission import (
@@ -49,7 +51,7 @@ from ci_coordinator.identity_admission import (
     TrustedWebhook,
     verify_webhook_at,
 )
-from ci_coordinator.kernel import sha256_hex
+from ci_coordinator.kernel import canonical_json, sha256_hex
 
 BASE_SHA = "a" * 40
 HEAD_SHA = "b" * 40
@@ -685,6 +687,8 @@ def test_non_completed_workflow_job_is_an_explicit_noop() -> None:
         {"runner_name": "r" * 257},
         {"runner_group_name": None},
         {"runner_group_name": "g" * 257},
+        {"labels": [f"{index:02}" + "\U0001f600" * 126 for index in range(32)]},
+        {"labels": [f"{index:02}" + "\x01" * 126 for index in range(32)]},
     ],
 )
 def test_malformed_workflow_job_fails_closed(overrides: dict[str, object]) -> None:
@@ -699,6 +703,44 @@ def test_malformed_workflow_job_fails_closed(overrides: dict[str, object]) -> No
     assert isinstance(prepared, PreparedWebhookIngestion)
     assert isinstance(prepared.outcome, UnsupportedWebhook)
     assert prepared.outcome.reason_code == "incomplete_workflow_job"
+
+
+@pytest.mark.parametrize("character", ["x", "\u00e9"])
+def test_workflow_job_labels_at_their_bound_remain_admitted(character: str) -> None:
+    labels = [f"{index:02}" + character * 126 for index in range(32)]
+    body = workflow_job_payload(overrides={"labels": labels})
+    ledger = ledger_for(body)
+
+    result = _ingest(body, "workflow_job", ledger)
+
+    assert isinstance(result, WorkflowJobObservation)
+    assert result.event.labels == tuple(labels)
+    assert ledger.observations == [result.event]
+
+
+@pytest.mark.parametrize("event_name", ["workflow_job", "workflow_run"])
+def test_completed_observation_admits_exactly_the_storage_bound(event_name: str) -> None:
+    def payload(extra: int) -> bytes:
+        if event_name == "workflow_run":
+            return workflow_run_payload(overrides={"name": "n" * (1 + extra)})
+        labels = [f"{index:02}" + "\U0001f600" * 126 for index in range(31)]
+        return workflow_job_payload(overrides={"name": "n" * (1 + extra), "labels": labels})
+
+    def observe(body: bytes) -> tuple[IngestionResult, FakeDeliveryIdempotency]:
+        ledger = ledger_for(body)
+        return _ingest(body, event_name, ledger), ledger
+
+    def size(result: IngestionResult) -> int:
+        assert isinstance(result, WorkflowJobObservation | WorkflowRunObservation)
+        return len(canonical_json(workflow_observation_mapping(result.event)))
+
+    remaining = MAX_WORKFLOW_OBSERVATION_BYTES - size(observe(payload(0))[0])
+    assert remaining > 0
+    assert size(observe(payload(remaining))[0]) == MAX_WORKFLOW_OBSERVATION_BYTES
+    refused, ledger = observe(payload(remaining + 1))
+    assert isinstance(refused, UnsupportedWebhook)
+    assert refused.reason_code == f"incomplete_{event_name}"
+    assert len(ledger.claimed_keys) == 1 and ledger.observations == [None]
 
 
 def test_completed_workflow_job_may_have_no_assigned_runner() -> None:
@@ -880,6 +922,16 @@ def pull_request_payload(*, action: str) -> bytes:
         + HEAD_SHA.encode()
         + b'"}}}'
     )
+
+
+def _ingest(body: bytes, event_name: str, ledger: FakeDeliveryIdempotency) -> IngestionResult:
+    result = asyncio.run(
+        ingest_trusted_webhook(
+            trusted_webhook(body, event_name=event_name), body, load_bundled_profile(), ledger
+        )
+    )
+    assert not isinstance(result, RejectedIdentity)
+    return result
 
 
 def workflow_job_payload(

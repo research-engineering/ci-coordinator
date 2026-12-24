@@ -103,6 +103,12 @@ An acknowledged workflow observation therefore cannot exist without its
 delivery claim, and an acknowledged delivery cannot lose its required
 observation.
 
+Field limits count code points, while a stored observation is limited to 16384
+canonical UTF-8 bytes. Normalization therefore also checks that total: a completed
+job or run event above it is an unsupported delivery with the existing
+`incomplete_workflow_job` or `incomplete_workflow_run` reason. Its delivery claim
+commits without an observation instead of failing inside the store.
+
 ## 5. Complete Attempt Snapshot
 
 The GitHub REST adapter already traverses the attempt-specific jobs endpoint
@@ -127,6 +133,14 @@ Snapshot recording is idempotent. An equal identity with equal canonical bytes
 is a replay; an equal identity with different bytes is a conflict. Provider
 mutation after a terminal snapshot is treated as evidence conflict rather than
 silently rewriting history.
+
+A job can satisfy every decoder limit and still not fit its stored row, which
+holds at most 8192 canonical bytes per job and PostgreSQL text without a null
+character. The adapter checks both after the stable read, against the same byte
+bound as storage, and defers the attempt as `provider_malformed`. One such job
+therefore keeps its own bounded retry history and cannot abort the collection
+round of other repositories. A storage failure is not handled per item: it still
+fails the round.
 
 Process-local observation time is not part of provider evidence identity. The
 database assigns the durable capture time after the stable read. Consequently,

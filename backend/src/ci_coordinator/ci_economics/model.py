@@ -18,6 +18,7 @@ MAX_JOB_NAME_CODE_POINTS: Final = 512
 MAX_RUNNER_TEXT_CODE_POINTS: Final = 256
 MAX_JOB_LABELS: Final = 32
 MAX_JOB_LABEL_CODE_POINTS: Final = 128
+MAX_JOB_CANONICAL_BYTES: Final = 8_192
 MEASUREMENT_DEFINITION_VERSION: Final = "ci-economics-measurement/v1"
 
 type PlannedRoute = Literal["selected", "full_ci_counterfactual", "unknown"]
