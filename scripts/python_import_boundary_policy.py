@@ -397,7 +397,7 @@ def imported_modules(path: Path, source_root: Path) -> tuple[str, ...]:
             "sys.modules",
         ),
         restricted_module_objects=_HTTP_RESTRICTED_MODULE_OBJECTS,
-        qualified_authority_prefixes=("ci_coordinator", *_CLOCK_READ_AUTHORITIES),
+        qualified_authority_prefixes=("ci_coordinator", "importlib", *_CLOCK_READ_AUTHORITIES),
     )
 
 
