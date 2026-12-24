@@ -8,7 +8,11 @@ from alembic import command
 from psycopg import sql
 from sqlalchemy.engine import make_url
 
+from ci_coordinator.persistence.compatibility_admission import admit_schema_dependent_operation
+from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
+from ci_coordinator.persistence.compatibility_repository import load_current_compatibility
 from ci_coordinator.persistence.connection import create_postgres_engine
+from ci_coordinator.persistence.migration_result_attestation import attest_resulting_capabilities
 from ci_coordinator.persistence.migration_settings import to_psycopg_connection_string
 from ci_coordinator.persistence.readiness import check_database_readiness
 from ci_coordinator.persistence.runtime_principal_access import (
@@ -52,6 +56,7 @@ def test_access_provisioning_readmits_a_logically_restored_schema(
         check_runtime_principal_access(connection, RUNTIME_ROLE)
         connection.commit()
         assert _is_ready(unmigrated_database_url)
+        _admit_every_declared_capability(unmigrated_database_url)
 
         # A restored spelling admits only the same set of values.
         narrowed = restored.replace(", 'policy-drift'::character varying::text", "")
@@ -103,11 +108,36 @@ def _subject_type_definition(connection: psycopg.Connection) -> str:
     return row[0]
 
 
-def _is_ready(database_url: str) -> bool:
-    runtime_url = make_url(database_url).set(username=RUNTIME_ROLE, password=RUNTIME_PASSWORD)
+def _admit_every_declared_capability(database_url: str) -> None:
+    """Readiness reads only the audit ledger; migrations and other operations need the rest."""
+    profile = load_bundled_profile()
 
+    async def admit() -> None:
+        owner = create_postgres_engine(database_url)
+        runtime = create_postgres_engine(_runtime_url(database_url))
+        try:
+            async with owner.connect() as connection:
+                current = await load_current_compatibility(connection, profile)
+                await connection.run_sync(attest_resulting_capabilities, current.declaration)
+            async with runtime.connect() as connection:
+                await admit_schema_dependent_operation(
+                    connection, profile, current.declaration.capabilities
+                )
+        finally:
+            await runtime.dispose()
+            await owner.dispose()
+
+    asyncio.run(admit())
+
+
+def _runtime_url(database_url: str) -> str:
+    runtime_url = make_url(database_url).set(username=RUNTIME_ROLE, password=RUNTIME_PASSWORD)
+    return runtime_url.render_as_string(hide_password=False)
+
+
+def _is_ready(database_url: str) -> bool:
     async def check() -> bool:
-        engine = create_postgres_engine(runtime_url.render_as_string(hide_password=False))
+        engine = create_postgres_engine(_runtime_url(database_url))
         try:
             return (await check_database_readiness(engine, ALEMBIC_CONFIG_PATH)).ready
         finally:
