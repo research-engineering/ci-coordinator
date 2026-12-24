@@ -22,7 +22,6 @@ from ci_coordinator.workbench_read_models.model import (
 from ci_coordinator.workbench_read_models.ports import (
     ReplayVerification,
     ReplayVerificationProbe,
-    WorkbenchAuthorizer,
     WorkbenchReadError,
     WorkbenchRepository,
     WorkbenchUseCase,
@@ -47,7 +46,6 @@ __all__ = [
     "RunView",
     "ShardedProfileCapacityView",
     "TruncationView",
-    "WorkbenchAuthorizer",
     "WorkbenchForbidden",
     "WorkbenchReadError",
     "WorkbenchRepository",

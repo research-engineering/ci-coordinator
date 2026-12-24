@@ -244,6 +244,9 @@ test("scans the selected repository and discloses evidence before policy source"
 
   expect(await screen.findByRole("heading", { name: "Workflow discovery" })).toBeVisible();
   expect(await screen.findByText("Observe-only policy admitted")).toBeVisible();
+  expect(
+    screen.getByText(/rules, expected signals and time windows are not evaluated yet/u),
+  ).toBeVisible();
   expect(screen.getByText("job.permissions.effective")).toBeVisible();
   expect(
     screen.queryByText("Static syntax does not prove runtime behavior."),

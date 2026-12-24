@@ -125,7 +125,9 @@ Every credential instance belongs to exactly one credential plane.
 
 An operation whose provider-effect mode is forbidden cannot perform remote I/O.
 In particular, validation may consume a current read receipt but cannot refresh
-provider evidence itself.
+provider evidence itself, and it does not read App membership in App scope mode.
+An `app-scope-membership` operation may read only that membership, only in App
+scope mode, and never for the emergency credential.
 
 ## 3. Credential Laws
 

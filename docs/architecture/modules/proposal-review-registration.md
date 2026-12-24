@@ -200,6 +200,8 @@ The `policy-semantic-diff/v1` projection emits canonical RFC 6901 pointers:
 - an added or removed object key emits that key's pointer;
 - an unequal array emits its array pointer as one atomic policy sequence;
 - an absent baseline emits the root pointer `""`;
+- a baseline that current policy admission rejects emits the same root pointer
+  and keeps its retained epoch id, because no field of it can be compared;
 - equal normalized documents emit no pointer.
 
 Treating arrays atomically avoids false precision when ordered policy rules are

@@ -52,6 +52,7 @@ from ci_coordinator.proposal_review.semantic_diff import (
     SemanticDiffLimitExceeded,
     compare_policy_drafts,
     decode_policy_semantic_diff,
+    replace_inadmissible_policy,
 )
 
 __all__ = [
@@ -98,4 +99,5 @@ __all__ = [
     "decode_policy_semantic_diff",
     "is_pair_owned_proposal_review_event_type",
     "prepare_proposal_review",
+    "replace_inadmissible_policy",
 ]

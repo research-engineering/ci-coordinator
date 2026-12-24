@@ -3,7 +3,6 @@ from collections.abc import Awaitable, Callable
 from typing import Final, Protocol
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadUnavailable,
 )
@@ -24,6 +23,7 @@ from ci_coordinator.ci_economics.history_gap_recovery import (
 )
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 
 HISTORY_ADMINISTRATION_DEADLINE_SECONDS: Final = 20
@@ -43,9 +43,7 @@ class CiHistoryAdministrationUseCase(Protocol):
 
 
 class CiHistoryAdministrationService:
-    def __init__(
-        self, *, authorizer: CiEconomicsAuthorizer, store: HistoryAdministrationStore
-    ) -> None:
+    def __init__(self, *, authorizer: ScopeAuthorizer, store: HistoryAdministrationStore) -> None:
         self._authorizer = authorizer
         self._store = store
 

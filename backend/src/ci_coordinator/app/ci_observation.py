@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from typing import Final, Protocol
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadUnavailable,
 )
@@ -32,6 +31,7 @@ from ci_coordinator.ci_economics.observation_workflows import (
 )
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 
 type ObservationAccessFailure = CiEconomicsReadForbidden | CiEconomicsReadUnavailable
@@ -74,7 +74,7 @@ class CiObservationService:
     def __init__(
         self,
         *,
-        authorizer: CiEconomicsAuthorizer,
+        authorizer: ScopeAuthorizer,
         configuration_store: ObservationConfigurationStore,
         query: ObservationQuery,
         workflow_catalog: ObservationWorkflowCatalog,

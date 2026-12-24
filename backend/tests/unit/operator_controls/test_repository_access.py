@@ -7,6 +7,7 @@ import pytest
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.operator_controls.auth import (
     ControlPlaneScopeAuthorizer,
+    DocumentValidationScopeAuthorizer,
     RepositoryAccessUnavailable,
 )
 from ci_coordinator.operator_controls.override import OverrideKind
@@ -72,6 +73,22 @@ async def test_app_scope_never_promotes_non_admins_or_expands_emergency_access(
         expected = actor == BREAK_GLASS_ACTOR and listed and action != "enable_omission"
         assert await authorizer.allows(actor=actor, action=action, scope=SCOPE) is expected
     assert reader.calls == []
+
+
+@pytest.mark.parametrize(
+    ("allowed_scopes", "expected"),
+    [(None, True), (frozenset({SCOPE}), True), (frozenset({RepositoryScope(1, 3)}), False)],
+)
+async def test_document_validation_scope_requires_an_administrator_and_any_local_allowlist(
+    allowed_scopes: frozenset[RepositoryScope] | None, expected: bool
+) -> None:
+    authorizer = DocumentValidationScopeAuthorizer(
+        actor_authority=_ActorAuthority(), allowed_scopes=allowed_scopes
+    )
+
+    assert await authorizer.allows_scope(actor=ADMIN_ACTOR, scope=SCOPE) is expected
+    for actor in (BREAK_GLASS_ACTOR, "untrusted"):
+        assert not await authorizer.allows_scope(actor=actor, scope=SCOPE)
 
 
 @pytest.mark.parametrize("result", [RepositoryAccessUnavailable(), cast(bool, 1)])

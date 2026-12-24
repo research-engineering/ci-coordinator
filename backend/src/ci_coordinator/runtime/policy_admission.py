@@ -11,8 +11,10 @@ from ci_coordinator.app.config_admission import PolicyAdmissionUnavailable
 from ci_coordinator.config_control import (
     PolicyAdmissionResult,
     PolicySourceFormat,
+    ValidatedEpochDraft,
     admit_policy_document,
 )
+from ci_coordinator.config_control.epoch_integrity import record_admitted_epoch_draft
 
 _PROCESS_ADMISSION_GATE = Lock()
 
@@ -32,7 +34,7 @@ class ProcessPolicyAdmission:
             raise PolicyAdmissionUnavailable
         try:
             try:
-                return await _to_process.run_sync(
+                result = await _to_process.run_sync(
                     admit_policy_document,
                     raw_source,
                     source_format,
@@ -41,5 +43,8 @@ class ProcessPolicyAdmission:
                 )
             except (BrokenWorkerProcess, OSError) as error:
                 raise PolicyAdmissionUnavailable from error
+            if isinstance(result, ValidatedEpochDraft):
+                record_admitted_epoch_draft(result)
+            return result
         finally:
             _PROCESS_ADMISSION_GATE.release()

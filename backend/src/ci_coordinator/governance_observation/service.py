@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.governance_observation.model import (
     GovernanceObservation,
     GovernanceObservationForbidden,
@@ -11,7 +12,6 @@ from ci_coordinator.governance_observation.model import (
     GovernanceState,
 )
 from ci_coordinator.governance_observation.ports import (
-    GovernanceObservationAuthorizer,
     GovernanceStateReader,
 )
 from ci_coordinator.kernel import Clock
@@ -21,7 +21,7 @@ class GovernanceObservationService:
     def __init__(
         self,
         *,
-        authorizer: GovernanceObservationAuthorizer,
+        authorizer: ScopeAuthorizer,
         reader: GovernanceStateReader,
         clock: Clock,
     ) -> None:

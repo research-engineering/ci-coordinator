@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -47,6 +48,8 @@ _YAML_JSON_TAGS: Final = frozenset(
         "tag:yaml.org,2002:str",
     }
 )
+# YAML 1.2 has only LF and CR line breaks. ruamel.yaml also ends a line at these three.
+_YAML_1_1_LINE_BREAK: Final = re.compile("[\x85\u2028\u2029]")
 
 
 class _PolicySafeConstructor(SafeConstructor):
@@ -66,6 +69,10 @@ class _YamlFrame:
 
 
 def parse_yaml_document(text: str) -> DocumentParseResult:
+    foreign_break = _YAML_1_1_LINE_BREAK.search(text)
+    if foreign_break is not None:
+        line, column = line_column(text, foreign_break.start())
+        return _syntax_diagnostic(line - 1, column - 1)
     yaml = _new_yaml_loader()
     frames: list[_YamlFrame] = []
     nodes = 0

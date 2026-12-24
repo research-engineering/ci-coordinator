@@ -146,6 +146,12 @@ The epoch registered above must equal its target epoch: registration of an
 unrelated `config.example.yaml` does not make a proposal activatable. If they differ,
 stop and register the exact reviewed policy; do not substitute identities.
 
+A custom policy, including any policy with a `dynamicCi` section, cannot obtain
+such a review today: the review covers only the generated proposal, which always
+sets `dynamicCi` to `null`. A custom policy can be validated, registered and
+exported, but its activation answers `409` with `attestation_invalid`. Reviewing
+a registered custom policy is open work under [CI-018](../../ROADMAP.md).
+
 Set the independently retained target and baseline. Use JSON `null` only for a
 reviewed baseline with no active configuration; otherwise use its exact integer
 revision. The activation operation id identifies a separate command, not the
@@ -264,6 +270,21 @@ jq . "${policy_dir}/rollback.response.json"
 
 Rollback fails closed when target coverage is lower, incomparable, unknown, or
 unavailable.
+
+After an upgrade the service may no longer accept the active policy. Plans then
+stay FullCI, and rollback answers `409` with `coverage_unproven`. Replace the
+policy with
+[Review And Activate A Workflow Proposal](review-workflow-proposal.md); that path
+needs only the active epoch id and revision from the status response.
+
+The replacement works only when the new proposal differs from the active policy.
+If the upgrade changed a policy contract identity and the repository's workflows
+still generate the same policy, the review ends with `409` and `epoch_conflict`.
+Do not repeat the review: the answer stays the same, and no other operation in
+this guide replaces the policy. Plans stay FullCI until a service release reads or
+migrates the retained epoch, or until a workflow change alters the generated
+policy. The rule is defined in
+[Inadmissible Active Epoch](../architecture/modules/config-epoch-lifecycle.md#41-inadmissible-active-epoch).
 
 ## Inspect Current State
 

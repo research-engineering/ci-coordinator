@@ -8,7 +8,6 @@ import pytest
 from ci_economics.factories import ATTEMPT, NOW, recorded_source
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadNotFound,
     CiEconomicsReadService,
@@ -26,13 +25,14 @@ from ci_coordinator.ci_economics.ports import (
     MeasurementReportQuery,
 )
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 
 
 @pytest.mark.parametrize("reports", (False, True))
 @pytest.mark.parametrize("allowed", (False, True))
 async def test_catalog_authorization_precedes_query(reports: bool, allowed: bool) -> None:
     source = recorded_source()
-    authorizer = AsyncMock(spec=CiEconomicsAuthorizer)
+    authorizer = AsyncMock(spec=ScopeAuthorizer)
     authorizer.allows_scope.return_value = allowed
     query = AsyncMock(spec=MeasurementReportQuery if reports else CiEconomicsQuery)
     page = (
@@ -74,7 +74,7 @@ async def test_catalog_authorization_precedes_query(reports: bool, allowed: bool
 
 @pytest.mark.parametrize("operand", ("scope", "limit", "cursor", "unavailable", "type"))
 async def test_source_catalog_rejects_mismatched_results(operand: str) -> None:
-    authorizer = AsyncMock(spec=CiEconomicsAuthorizer)
+    authorizer = AsyncMock(spec=ScopeAuthorizer)
     authorizer.allows_scope.return_value = True
     query = AsyncMock(spec=CiEconomicsQuery)
     row = recorded_source()
@@ -105,7 +105,7 @@ async def test_source_catalog_rejects_mismatched_results(operand: str) -> None:
     "operand", ("scope", "source", "limit", "cursor", "unavailable", "missing", "type")
 )
 async def test_report_catalog_rejects_mismatched_results(operand: str) -> None:
-    authorizer = AsyncMock(spec=CiEconomicsAuthorizer)
+    authorizer = AsyncMock(spec=ScopeAuthorizer)
     authorizer.allows_scope.return_value = True
     query = AsyncMock(spec=MeasurementReportQuery)
     source = recorded_source().source

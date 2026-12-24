@@ -73,7 +73,7 @@
         {"credentialPlane": "human-administration", "requiredRoles": ["audit"]},
         {"credentialPlane": "machine-administration", "requiredRoles": ["audit"]}
       ],
-      "providerEffect": {"mode": "forbidden", "permissionProfile": null},
+      "providerEffect": {"mode": "app-scope-membership", "permissionProfile": "current-read"},
       "providerEvidenceInput": null
     },
     {
@@ -83,7 +83,7 @@
         {"credentialPlane": "human-administration", "requiredRoles": ["override"]},
         {"credentialPlane": "machine-administration", "requiredRoles": ["override"]}
       ],
-      "providerEffect": {"mode": "forbidden", "permissionProfile": null},
+      "providerEffect": {"mode": "app-scope-membership", "permissionProfile": "current-read"},
       "providerEvidenceInput": null
     },
     {
@@ -92,7 +92,7 @@
         {"credentialPlane": "human-administration", "requiredRoles": ["activate", "override"]},
         {"credentialPlane": "machine-administration", "requiredRoles": ["activate", "override"]}
       ],
-      "providerEffect": {"mode": "forbidden", "permissionProfile": null},
+      "providerEffect": {"mode": "app-scope-membership", "permissionProfile": "current-read"},
       "providerEvidenceInput": null
     },
     {
@@ -101,7 +101,7 @@
         {"credentialPlane": "human-administration", "requiredRoles": ["configure"]},
         {"credentialPlane": "machine-administration", "requiredRoles": ["configure"]}
       ],
-      "providerEffect": {"mode": "forbidden", "permissionProfile": null},
+      "providerEffect": {"mode": "app-scope-membership", "permissionProfile": "current-read"},
       "providerEvidenceInput": null
     },
     {
@@ -111,7 +111,7 @@
         {"credentialPlane": "human-administration", "requiredRoles": ["override"]},
         {"credentialPlane": "machine-administration", "requiredRoles": ["override"]}
       ],
-      "providerEffect": {"mode": "forbidden", "permissionProfile": null},
+      "providerEffect": {"mode": "app-scope-membership", "permissionProfile": "current-read"},
       "providerEvidenceInput": null
     },
     {
@@ -129,7 +129,7 @@
         {"credentialPlane": "human-administration", "requiredRoles": ["configure"]},
         {"credentialPlane": "machine-administration", "requiredRoles": ["configure"]}
       ],
-      "providerEffect": {"mode": "forbidden", "permissionProfile": null},
+      "providerEffect": {"mode": "app-scope-membership", "permissionProfile": "current-read"},
       "providerEvidenceInput": null
     },
     {
@@ -138,7 +138,7 @@
         {"credentialPlane": "human-administration", "requiredRoles": ["configure"]},
         {"credentialPlane": "machine-administration", "requiredRoles": ["configure"]}
       ],
-      "providerEffect": {"mode": "forbidden", "permissionProfile": null},
+      "providerEffect": {"mode": "app-scope-membership", "permissionProfile": "current-read"},
       "providerEvidenceInput": null
     },
     {
@@ -155,7 +155,7 @@
         {"credentialPlane": "human-administration", "requiredRoles": ["activate"]},
         {"credentialPlane": "machine-administration", "requiredRoles": ["activate"]}
       ],
-      "providerEffect": {"mode": "forbidden", "permissionProfile": null},
+      "providerEffect": {"mode": "app-scope-membership", "permissionProfile": "current-read"},
       "providerEvidenceInput": null
     },
     {

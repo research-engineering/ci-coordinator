@@ -178,7 +178,7 @@
       "nonClaims": [
         "Requested narrowing does not prove effective live grants, numeric repository metadata route compatibility, zero incidental metadata access for O-only organization grants, or cold-path latency neutrality.",
         "The asynchronous cleanup deadline does not claim preemption of CPU-bound event-loop blockage, an already active third-party close, or third-party code that suppresses cancellation indefinitely; an unsettled close is exposed as cleanup pending, and readiness does not claim a distributed atomic snapshot.",
-        "This requirement does not claim SLO satisfaction, alert configuration, horizontal scaling, provider-wide rate enforcement, break-glass-bearer in-band expiry or revocation, parent-side process serialization latency, replay temporary-storage capacity, scheduler-latency bounds beyond the reviewed framework reserve, production capacity, or deployment approval."
+        "This requirement does not claim SLO satisfaction, alert configuration, horizontal scaling, provider-wide rate enforcement, break-glass-bearer in-band expiry or revocation, parent-side process serialization latency, event-loop latency of the first re-admission of one retained config epoch in a backend process, replay temporary-storage capacity, scheduler-latency bounds beyond the reviewed framework reserve, production capacity, or deployment approval."
       ],
       "lifecycle": {
         "state": "active",

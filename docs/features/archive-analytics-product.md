@@ -150,7 +150,7 @@ the existing `PostgresHistoryUnitOfWork`. The optional map resolver is a bounded
 in-memory configuration lookup `(RepositoryScope, generation) -> PurposeMapping
 or None`, not a new provider or network call.
 
-Reuse the current `CiEconomicsAuthorizer` implementation for `authorizer`; do
+Reuse the current `ScopeAuthorizer` implementation for `authorizer`; do
 not substitute cached UI membership or map existence for scope authorization.
 The service requires exact `True` from `allows_scope(actor=authenticated_actor,
 scope=query.scope)` before resolving a mapping or reading storage. The map must

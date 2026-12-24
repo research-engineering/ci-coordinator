@@ -67,7 +67,8 @@ _FAILURES: Final[Mapping[str, _Failure]] = {
     ),
     "epoch_conflict": _Failure(
         "The proposed configuration conflicts with a retained one",
-        "Refresh discovery in the console before starting another verification.",
+        "Another verification of the same proposal ends the same way. Refresh discovery in the "
+        "console and continue only if it shows a different proposal.",
     ),
     "operation_conflict": _Failure(
         "This verification conflicts with a retained review",

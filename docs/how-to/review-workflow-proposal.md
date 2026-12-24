@@ -84,6 +84,12 @@ still equal the active baseline, reproduces the proposal, and uses the GitHub
 App to recheck the retained reviewer's current permission. The active pointer
 changes through one compare-and-swap transaction or does not change.
 
+Activation records the policy; it does not start monitoring. The service does not
+evaluate the policy's rules, expected signals or time windows yet, so a missing or
+failed check is not reported from them. That evaluation is open work under
+[CI-073](../../ROADMAP.md). To observe workflow runs, use
+[Observe Repository Runs](observe-repository-runs.md), which does not read the policy.
+
 ## 5. Interpret Failures
 
 | State                      | Meaning                                                          | Required action                                                            |
@@ -95,9 +101,14 @@ changes through one compare-and-swap transaction or does not change.
 | Stale proposal             | Default head or proposal identity changed.                       | Refresh discovery and inspect the new proposal.                            |
 | Baseline conflict          | Active configuration changed during review or before activation. | Refresh the workbench and decide against the new baseline.                 |
 | Attestation invalid        | Receipt is absent, expired, mismatched, or permission changed.   | Repeat repository verification.                                            |
+| Epoch conflict             | The same policy is retained under other contract identities.     | Do not repeat the review; follow the note below this table.                |
 | Operation conflict         | An operation id was reused for different facts.                  | Refresh and start a new logical command.                                   |
 | Rate limited or overloaded | A bounded admission or provider limit rejected work.             | Retry only after the reported dependency recovers.                         |
 | Unavailable                | Required GitHub or PostgreSQL evidence is unknown.               | Preserve FullCI and investigate the dependency.                            |
+
+An epoch conflict can follow a service upgrade that no longer accepts the active
+policy. An unchanged proposal then cannot replace it, and plans stay FullCI. See
+[Roll Back](manage-repository-policy.md#roll-back) for the exact limit.
 
 ## Non-Claims
 

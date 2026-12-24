@@ -61,6 +61,32 @@ def test_lifecycle_profile_is_an_exact_control_plane_authority_projection() -> N
         assert (provider_effect["mode"] == "required") == ("provider" in operation.effect)
 
 
+def test_only_pure_validation_excludes_provider_io_in_every_scope_mode() -> None:
+    modes: dict[str, set[str]] = {}
+    for operation in cast(list[dict[str, object]], _profile_document()["operations"]):
+        effect = cast(dict[str, object], operation["providerEffect"])
+        modes.setdefault(cast(str, effect["mode"]), set()).add(cast(str, operation["operationId"]))
+
+    assert modes == {
+        "app-scope-membership": {
+            "audit-read",
+            "disable-omission",
+            "enable-omission",
+            "export-configuration-source",
+            "force-full-ci",
+            "read-configuration-status",
+            "register-configuration",
+            "rollback-configuration",
+        },
+        "forbidden": {"validate-configuration"},
+        "required": {
+            "activate-configuration",
+            "read-control-plane",
+            "repository-attestation",
+        },
+    }
+
+
 @pytest.mark.parametrize(
     ("path", "replacement", "diagnostic"),
     (

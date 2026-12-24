@@ -89,6 +89,33 @@ def test_explicit_selector_does_not_accept_another_retained_review() -> None:
     assert discovery.calls == []
 
 
+def test_review_from_another_authority_profile_stops_before_provider_io() -> None:
+    completed = completed_discovery()
+    review = review_record(completed)
+    store = _Store(review, NOW)
+    permission = _PermissionReader(REVIEWER)
+    discovery = _Discovery(completed)
+    changed_digest = "7" * 64
+    assert changed_digest != PROFILE_DIGEST
+
+    result = asyncio.run(
+        _service(store, permission, discovery, authority_profile_digest=changed_digest).authorize(
+            actor=ACTOR,
+            scope=SCOPE,
+            target_epoch_id=review.target_epoch_id,
+            proposal_manifest_id=review.command.expected_manifest_id,
+            review_operation_id=review.command.operation_id,
+        )
+    )
+
+    assert isinstance(result, RepositoryActivationRejected)
+    assert store.calls == [
+        (SCOPE, review.target_epoch_id, review.command.expected_manifest_id),
+    ]
+    assert permission.calls == []
+    assert discovery.calls == []
+
+
 def test_changed_active_baseline_stops_before_provider_io() -> None:
     completed = completed_discovery()
     review = review_record(completed)
@@ -375,10 +402,12 @@ def _service(
     store: _Store,
     permission: _PermissionReader,
     discovery: _Discovery,
+    *,
+    authority_profile_digest: str = PROFILE_DIGEST,
 ) -> RepositoryActivationAuthorityService:
     return RepositoryActivationAuthorityService(
         store=cast(RepositoryActivationStore, store),
         permission_reader=permission,
         discovery=discovery,
-        authority_profile_digest=PROFILE_DIGEST,
+        authority_profile_digest=authority_profile_digest,
     )

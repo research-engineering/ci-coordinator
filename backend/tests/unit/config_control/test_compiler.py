@@ -60,6 +60,116 @@ def test_compiler_projects_the_complete_policy_and_fixed_identity_vectors() -> N
     assert result.epoch_id == "880fb818cfe1893ad53b3c6766e99854cc69209bcf7403dededd6f95da07a9a9"
 
 
+def test_compiler_preserves_every_rule_fact_and_input_order() -> None:
+    document = _normalized_policy_document()
+    repository = _repository(document)
+    repository["dynamicCi"] = None
+    first_timing = {
+        "expectedSignalTimeoutSeconds": 11,
+        "absenceVerificationWindowSeconds": 12,
+        "absencePollLookbackSeconds": 13,
+        "lateFindingWindowSeconds": 15,
+        "mutableDecisionWindowSeconds": 14,
+    }
+    second_timing = {
+        "expectedSignalTimeoutSeconds": 21,
+        "absenceVerificationWindowSeconds": 22,
+        "absencePollLookbackSeconds": 23,
+        "lateFindingWindowSeconds": 25,
+        "mutableDecisionWindowSeconds": 24,
+    }
+    first_expected = {
+        "kind": "workflow",
+        "name": "Merge Check",
+        "workflowFile": "merge-check.yml",
+        "source": "dispatch",
+        "requiredConclusion": "success",
+        "required": True,
+    }
+    second_expected = {
+        "kind": "workflow",
+        "name": "Full Check",
+        "workflowFile": "full-check.yml",
+        "source": "native",
+        "requiredConclusion": "success",
+        "required": True,
+    }
+    first_omitted = [
+        {
+            "kind": "workflow",
+            "name": name,
+            "workflowFile": workflow_file,
+            "verifyAbsence": True,
+            "reason": reason,
+        }
+        for name, workflow_file, reason in (
+            ("Slow Check", "slow-check.yml", "covered by the merge queue"),
+            ("Audit Check", "audit-check.yml", "runs on a schedule"),
+        )
+    ]
+    second_omitted = [
+        {
+            "kind": "workflow",
+            "name": "Preview Check",
+            "workflowFile": "preview-check.yml",
+            "verifyAbsence": False,
+            "reason": "optional preview",
+        }
+    ]
+    repository["rules"] = [
+        {
+            "name": "z-queue",
+            "on": {"event": "merge_group", "branches": ["release", "main", "hotfix"]},
+            "mode": "hybrid",
+            "timing": first_timing,
+            "expectedSignals": [first_expected],
+            "omittedSignals": first_omitted,
+        },
+        {
+            "name": "a-push",
+            "on": {"event": "push", "branches": ["main", "develop"]},
+            "mode": "observe",
+            "timing": second_timing,
+            "expectedSignals": [second_expected],
+            "omittedSignals": second_omitted,
+        },
+    ]
+
+    admitted = admit_policy_document(canonical_json(document), "json")
+
+    assert isinstance(admitted, ValidatedEpochDraft)
+    assert admitted.compiled_policy_bytes == canonical_json(
+        {
+            "schemaVersion": "ci-compiled-repository-policy/v1",
+            "scope": {"installationId": 101, "repositoryId": 202},
+            "owner": "example-org",
+            "name": "ci-coordinator",
+            "defaultBranch": "main",
+            "rules": [
+                {
+                    "name": "z-queue",
+                    "event": "merge_group",
+                    "branches": ["release", "main", "hotfix"],
+                    "mode": "hybrid",
+                    "timing": first_timing,
+                    "expectedSignals": [first_expected],
+                    "omittedSignals": first_omitted,
+                },
+                {
+                    "name": "a-push",
+                    "event": "push",
+                    "branches": ["main", "develop"],
+                    "mode": "observe",
+                    "timing": second_timing,
+                    "expectedSignals": [second_expected],
+                    "omittedSignals": second_omitted,
+                },
+            ],
+            "dynamicCi": None,
+        }
+    )
+
+
 def test_compiler_maps_null_and_disabled_dynamic_policy_to_null() -> None:
     null_document = _normalized_policy_document()
     _repository(null_document)["dynamicCi"] = None

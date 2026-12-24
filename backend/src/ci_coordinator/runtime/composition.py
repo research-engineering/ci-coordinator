@@ -128,6 +128,7 @@ from ci_coordinator.observability import (
     RuntimeMetrics,
 )
 from ci_coordinator.operator_controls import ControlPlaneScopeAuthorizer, OperatorOverrideService
+from ci_coordinator.operator_controls.auth import DocumentValidationScopeAuthorizer
 from ci_coordinator.persistence import (
     DatabaseReadinessProbe,
     PostgresCiEconomicsUnitOfWork,
@@ -584,11 +585,12 @@ def _compose_connected_dependencies(
             runtime_metrics=runtime_metrics,
             diagnostics=diagnostics,
         )
+        control_plane_scopes = frozenset(
+            _scope(value) for value in settings.control_plane_scope_allowlist
+        )
         control_plane_authorizer = ControlPlaneScopeAuthorizer(
             actor_authority=ControlPlaneActorAuthority(),
-            allowed_scopes=frozenset(
-                _scope(value) for value in settings.control_plane_scope_allowlist
-            ),
+            allowed_scopes=control_plane_scopes,
             scope_mode=settings.control_plane_scope_mode,
             repository_access=(
                 repository_access if settings.control_plane_scope_mode == "app" else None
@@ -599,9 +601,7 @@ def _compose_connected_dependencies(
             inventory_installation_ids=(settings.control_plane_inventory_installation_allowlist),
             inventory_mode=settings.control_plane_inventory_mode,
             scope_mode=settings.control_plane_scope_mode,
-            workbench_scopes=frozenset(
-                _scope(value) for value in settings.control_plane_scope_allowlist
-            ),
+            workbench_scopes=control_plane_scopes,
         )
         database_probe = DatabaseReadinessProbe(
             engine,
@@ -701,22 +701,32 @@ def _compose_connected_dependencies(
                         observe_activation=request_authority.observe_activation,
                     ),
                 )
-            config_admission = ConfigAdmissionService(
-                authorizer=control_plane_authorizer,
-                policy_admission=ProcessPolicyAdmission(),
-            )
+            policy_admission = ProcessPolicyAdmission()
             config_management_routes = ConfigManagementRouteDependencies(
                 authenticator=control_plane.authenticator,
                 role_admission=control_plane.role_admission,
                 mutation_admission=control_plane.mutation_admission,
-                admission=config_admission,
+                admission=ConfigAdmissionService(
+                    authorizer=DocumentValidationScopeAuthorizer(
+                        actor_authority=ControlPlaneActorAuthority(),
+                        allowed_scopes=(
+                            None
+                            if settings.control_plane_scope_mode == "app"
+                            else control_plane_scopes
+                        ),
+                    ),
+                    policy_admission=policy_admission,
+                ),
                 queries=ConfigQueryService(
                     authorizer=control_plane_authorizer,
                     store=config_store,
                 ),
                 use_case=ConfigManagementService(
                     authorizer=control_plane_authorizer,
-                    admission=config_admission,
+                    admission=ConfigAdmissionService(
+                        authorizer=control_plane_authorizer,
+                        policy_admission=policy_admission,
+                    ),
                     store=config_store,
                     clock=clock,
                     activation_authorizer=RepositoryActivationAuthorityService(

@@ -8,10 +8,6 @@ from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.workbench_read_models.model import RepositoryDataSnapshot, WorkbenchResult
 
 
-class WorkbenchAuthorizer(Protocol):
-    async def allows_scope(self, *, actor: str, scope: RepositoryScope) -> bool: ...
-
-
 class WorkbenchRepository(Protocol):
     async def load(self, scope: RepositoryScope, *, limit: int) -> RepositoryDataSnapshot: ...
 

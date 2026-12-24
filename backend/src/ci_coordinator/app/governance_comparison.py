@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.governance_baseline import (
     GovernanceBaselinePointer,
     GovernanceBaselineRecord,
@@ -18,7 +19,6 @@ from ci_coordinator.governance_comparison import (
 )
 from ci_coordinator.governance_observation import (
     GovernanceObservation,
-    GovernanceObservationAuthorizer,
     GovernanceObservationForbidden,
     GovernanceObservationUnavailable,
     GovernanceObservationUseCase,
@@ -93,7 +93,7 @@ class GovernanceComparisonService:
     def __init__(
         self,
         *,
-        authorizer: GovernanceObservationAuthorizer,
+        authorizer: ScopeAuthorizer,
         observer: GovernanceObservationUseCase,
         store: GovernanceBaselineStore,
     ) -> None:
