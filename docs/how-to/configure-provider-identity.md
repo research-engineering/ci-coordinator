@@ -30,9 +30,10 @@ Use full exact URLs, not wildcard callbacks or a GitHub App setup URL in place
 of its user authorization callback. The edge must terminate trusted TLS and
 forward webhook/logout bodies and headers unchanged, without interactive SSO
 redirects on those provider routes. Forwarded headers do not establish identity.
-Loopback HTTP is admitted only for the coordinator's local browser origin;
-the Keycloak issuer still requires canonical HTTPS, trusted by the backend,
-and must be reachable from both backend and browser.
+Loopback HTTP (`localhost`, `127.0.0.1` or `[::1]`) is admitted only for the
+coordinator's local browser origin and its callback URLs; the Keycloak issuer
+still requires canonical HTTPS, trusted by the backend, and must be reachable
+from both backend and browser.
 
 ## 2. Register And Install The GitHub App
 

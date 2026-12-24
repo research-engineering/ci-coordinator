@@ -306,8 +306,13 @@ def _authorization_url_is_exact(
 def _redirect_uri(value: object, name: str) -> None:
     _bounded_required_text(value, name, 2_048)
     parsed = urlsplit(cast(str, value))
+    loopback_http = parsed.scheme == "http" and parsed.hostname in {
+        "127.0.0.1",
+        "::1",
+        "localhost",
+    }
     if (
-        parsed.scheme != "https"
+        (parsed.scheme != "https" and not loopback_http)
         or parsed.hostname is None
         or parsed.username is not None
         or parsed.password is not None
@@ -315,7 +320,7 @@ def _redirect_uri(value: object, name: str) -> None:
         or parsed.fragment
         or not parsed.path.startswith("/")
     ):
-        raise ValueError(f"{name} must be an exact HTTPS URL")
+        raise ValueError(f"{name} must be an exact HTTPS or loopback HTTP URL")
 
 
 def _opaque_value(value: object, name: str) -> None:

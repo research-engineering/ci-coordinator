@@ -537,6 +537,26 @@ def test_control_plane_composition_routes_keycloak_through_the_connected_proxy_s
 
 
 @pytest.mark.parametrize(
+    "public_origin",
+    [
+        "https://coordinator.example.test",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+    ],
+)
+def test_control_plane_composition_accepts_every_admitted_public_origin(public_origin: str) -> None:
+    dependencies = runtime_control_plane_composition.compose_control_plane_runtime_dependencies(
+        settings=_non_enforcing_settings(control_plane_identity=True, public_origin=public_origin),
+        engine=object(),  # type: ignore[arg-type]
+        clock=SystemClock(),
+    )
+
+    assert dependencies.keycloak is not None
+    asyncio.run(dependencies.keycloak.aclose())
+
+
+@pytest.mark.parametrize(
     ("failure_stage", "expected_closed"),
     [
         ("github", ["engine"]),
@@ -981,6 +1001,7 @@ def _non_enforcing_settings(
     github_private_key: str | None = None,
     outbound_proxy_url: str | None = None,
     control_plane_identity: bool = False,
+    public_origin: str = "https://coordinator.example.test",
 ) -> NonEnforcingRuntimeSettings:
     github_key = github_private_key or _private_key_pem(rsa.generate_private_key(65537, 2048))
     signing_key = _private_key_pem(ed25519.Ed25519PrivateKey.generate())
@@ -1024,7 +1045,7 @@ def _non_enforcing_settings(
                 "CI_COORDINATOR_KEYCLOAK_BROWSER_CLIENT_ID": "ci-coordinator-admin-ui",
                 "CI_COORDINATOR_KEYCLOAK_BROWSER_CLIENT_SECRET": "k" * 32,
                 "CI_COORDINATOR_KEYCLOAK_API_CLIENT_ID": "ci-coordinator-admin-api",
-                "CI_COORDINATOR_PUBLIC_ORIGIN": "https://coordinator.example.test",
+                "CI_COORDINATOR_PUBLIC_ORIGIN": public_origin,
                 "CI_COORDINATOR_CONTROL_PLANE_SESSION_KEY": "A" * 43,
                 "CI_COORDINATOR_CONTROL_PLANE_SESSION_MAXIMUM_SECONDS": "900",
                 "CI_COORDINATOR_GITHUB_APP_CLIENT_ID": GITHUB_REVIEWER_CLIENT_ID,
