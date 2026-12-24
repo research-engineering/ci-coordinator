@@ -561,6 +561,8 @@ def test_workflow_run_is_preserved_as_an_observation_without_issuing_a_plan(
         ({"run_attempt": 0}, ()),
         ({"run_attempt": "2"}, ()),
         ({"conclusion": "future_provider_conclusion"}, ()),
+        ({"created_at": "0001-01-01T00:00:00+23:59"}, ()),
+        ({"updated_at": "9999-12-31T23:59:59-23:59"}, ()),
     ),
 )
 def test_completed_workflow_run_rejects_inexact_attempt_or_conclusion(
@@ -677,6 +679,8 @@ def test_non_completed_workflow_job_is_an_explicit_noop() -> None:
         {"created_at": "2026-07-13T11:57:00Z"},
         {"started_at": "2026-07-13T12:01:00Z"},
         {"completed_at": "2026-07-13T12:00:00"},
+        {"created_at": "0001-01-01T00:00:00+23:59"},
+        {"completed_at": "9999-12-31T23:59:59-23:59"},
         {"name": "n" * 513},
         {"labels": [f"label-{index}" for index in range(33)]},
         {"labels": ["x" * 129]},

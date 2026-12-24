@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,7 @@ from ci_coordinator.kernel import Clock, StrictJsonError, load_strict_json
 
 _APP_JWT_ALGORITHM = "RS256"
 _APP_JWT_REGISTRY = JWSRegistry(algorithms=[_APP_JWT_ALGORITHM], strict_check_header=True)
+_INSTALLATION_TOKEN = re.compile(r"[\x21-\x7e]{1,4096}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,15 +265,19 @@ def _parse_installation_token(
         return _CredentialUnavailable("token_malformed")
     token = document.get("token")
     expires_at = document.get("expires_at")
-    if type(token) is not str or not token or type(expires_at) is not str:
+    if (
+        type(token) is not str
+        or _INSTALLATION_TOKEN.fullmatch(token) is None
+        or type(expires_at) is not str
+    ):
         return _CredentialUnavailable("token_malformed")
     try:
         parsed_expiry = datetime.fromisoformat(expires_at)
-    except ValueError:
+        if parsed_expiry.tzinfo is None:
+            return _CredentialUnavailable("token_malformed")
+        credential = _InstallationToken(token, parsed_expiry.astimezone(UTC))
+    except (OverflowError, ValueError):
         return _CredentialUnavailable("token_malformed")
-    if parsed_expiry.tzinfo is None:
-        return _CredentialUnavailable("token_malformed")
-    credential = _InstallationToken(token, parsed_expiry.astimezone(UTC))
     if not _token_is_fresh(credential, now):
         return _CredentialUnavailable("token_near_expiry")
     return credential

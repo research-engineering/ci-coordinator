@@ -373,12 +373,42 @@ def test_factory_rejects_malformed_or_version_mismatched_credential_response() -
             },
             "2022-11-28",
         ),
+        *(
+            (
+                {"token": token, "expires_at": (NOW + timedelta(hours=1)).isoformat()},
+                GITHUB_API_VERSION,
+            )
+            for token in ("", "tok\u00e9n", "to ken", "token\r\nx-injected: 1", "t" * 4_097)
+        ),
+        *(
+            ({"token": INSTALLATION_TOKEN, "expires_at": expires_at}, GITHUB_API_VERSION)
+            for expires_at in ("0001-01-01T00:00:00+23:59", "9999-12-31T23:59:59-23:59")
+        ),
     )
     for payload, selected_version in cases:
         result, observed = asyncio.run(_run_credential_failure_case(payload, selected_version))
 
         assert result.kind == "unavailable"
         assert observed == 1
+
+
+@pytest.mark.parametrize("token", ("!~", "t" * 4_096))
+def test_factory_sends_every_admitted_installation_token_unchanged(token: str) -> None:
+    async def scenario() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/access_tokens"):
+                return _token_response(token=token)
+            assert request.headers["Authorization"] == f"Bearer {token}"
+            return _api_response()
+
+        factory = _factory(_private_key(), httpx.MockTransport(handler))
+        try:
+            result = await factory.for_installation(77, repository_id=11).send(_request())
+        finally:
+            await factory.aclose()
+        assert isinstance(result, GitHubResponse)
+
+    asyncio.run(scenario())
 
 
 def test_factory_rejects_duplicate_credential_provenance_header() -> None:
