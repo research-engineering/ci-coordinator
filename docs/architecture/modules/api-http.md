@@ -413,7 +413,11 @@ unchanged. See [browser credential isolation](../../features/browser-credential-
 Login start and callback each own an independent finite process-local token
 bucket and return `429` with `Retry-After` without queueing when exhausted.
 This bounds one process contribution; the ingress owner still owns source-wide
-and replica-wide abuse controls. Uvicorn access logging is disabled so OAuth
+and replica-wide abuse controls. Back-channel logout has no such bucket, because
+anonymous requests would spend it before the signed token is read and a real
+logout would be refused. Its body lane admits eight requests at a time, holds each
+permit from body reception through token verification and revocation, and answers
+the next request with `503` and `overloaded` without queueing. Uvicorn access logging is disabled so OAuth
 `code` and `state` query values do not enter generic access logs. Forwarded
 header trust is disabled; the edge owner validates public hosts and forwarding
 metadata, while application authorization never derives authority from `Host`.

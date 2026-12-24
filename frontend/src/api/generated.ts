@@ -4609,17 +4609,6 @@ export interface operations {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
                 };
             };
-            /** @description Too Many Requests */
-            readonly 429: {
-                headers: {
-                    /** @description Whole seconds before the admission budget refills. */
-                    readonly "Retry-After": number;
-                    readonly [name: string]: unknown;
-                };
-                content: {
-                    readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
-                };
-            };
             /** @description Internal Server Error */
             readonly 500: {
                 headers: {

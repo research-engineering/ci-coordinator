@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, Never
 from unittest.mock import AsyncMock
 
 import pytest
@@ -15,6 +15,7 @@ from control_plane_http_support import (
     human_principal,
 )
 from fastapi import FastAPI, Request
+from http_edge_support import every_http_route_dependency
 from starlette.types import Message, Scope
 
 from ci_coordinator.api.http.app import (
@@ -24,6 +25,7 @@ from ci_coordinator.api.http.app import (
     WORKBENCH_QUERY_REQUEST_CONCURRENCY_LIMIT,
     create_app,
 )
+from ci_coordinator.api.http.body_limits import MAX_CONCURRENT_BODY_REQUESTS
 from ci_coordinator.api.http.dependencies import (
     ConfigManagementRouteDependencies,
     GitHubWebhookRouteDependencies,
@@ -42,12 +44,14 @@ from ci_coordinator.api.http.routers.config_management import (
     CONFIG_EPOCHS_PATH,
     CONFIG_VALIDATIONS_PATH,
 )
+from ci_coordinator.api.http.routers.control_plane_identity import KEYCLOAK_BACK_CHANNEL_LOGOUT_PATH
 from ci_coordinator.api.http.routers.observability import READINESS_PATH, VERSIONED_READINESS_PATH
 from ci_coordinator.api.http.routers.operator_controls import (
     MAX_OPERATOR_OVERRIDE_BODY_BYTES,
     OPERATOR_OVERRIDE_PATH,
 )
 from ci_coordinator.api.http.webhook_ingress import WebhookIngressCommand, WebhookIngressResult
+from ci_coordinator.control_plane_identity import KeycloakEvidenceRejected
 from ci_coordinator.observability import ReadinessStatus, RuntimeMetrics
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 
@@ -99,6 +103,10 @@ class _HeldWork:
     async def __call__(self) -> ReadinessStatus:
         await self._hold()
         return ReadinessStatus(True, ())
+
+    async def verify_back_channel_logout(self, token: str) -> Never:
+        await self._hold()
+        raise KeycloakEvidenceRejected(token)
 
     async def _hold(self) -> None:
         self.entered.put_nowait(None)
@@ -213,6 +221,32 @@ def test_composed_application_reports_provider_failures_in_the_route_contract(
 
     assert asyncio.run(scenario()) == (unavailable, unavailable)
     assert provider.calls == 1
+
+
+def test_composed_application_bounds_concurrent_back_channel_logouts() -> None:
+    work = _HeldWork()
+    app = create_app(
+        every_http_route_dependency({"back_channel_logout_tokens": work}),
+        request_timeout_seconds=30,
+        include_operator_ui=False,
+    )
+    logout = ("POST", KEYCLOAK_BACK_CHANNEL_LOGOUT_PATH, b"logout_token=signed-token")
+
+    rejected, completed = asyncio.run(
+        _request_during_held_work(
+            app,
+            work,
+            held=(logout,) * MAX_CONCURRENT_BODY_REQUESTS,
+            extra=logout,
+            content_type=b"application/x-www-form-urlencoded",
+        )
+    )
+
+    assert rejected == (503, {"ok": False, "error": "overloaded"})
+    assert (
+        completed
+        == [(400, {"ok": False, "error": "invalid_logout"})] * MAX_CONCURRENT_BODY_REQUESTS
+    )
 
 
 def test_composed_application_applies_its_retained_body_budget() -> None:
@@ -336,13 +370,16 @@ async def _request_during_held_work(
     *,
     held: tuple[_HttpRequest, ...],
     extra: _HttpRequest,
+    content_type: bytes = b"application/json",
 ) -> tuple[_Response, list[_Response]]:
     """Fill one bound with held requests, then send one more before releasing them."""
     async with asyncio.timeout(10), asyncio.TaskGroup() as group:
-        tasks = [group.create_task(_send(app, request)) for request in held]
+        tasks = [
+            group.create_task(_send(app, request, content_type=content_type)) for request in held
+        ]
         for _ in held:
             await work.entered.get()
-        overflow = group.create_task(_send(app, extra))
+        overflow = group.create_task(_send(app, extra, content_type=content_type))
         admitted = group.create_task(work.entered.get())
         await asyncio.wait((overflow, admitted), return_when=asyncio.FIRST_COMPLETED)
         admitted.cancel()
@@ -351,7 +388,11 @@ async def _request_during_held_work(
 
 
 async def _send(
-    app: FastAPI, request: _HttpRequest, *, headers: tuple[tuple[bytes, bytes], ...] = ()
+    app: FastAPI,
+    request: _HttpRequest,
+    *,
+    content_type: bytes = b"application/json",
+    headers: tuple[tuple[bytes, bytes], ...] = (),
 ) -> _Response:
     """Send one ASGI request; a body of None never arrives."""
     method, path, body = request
@@ -383,7 +424,7 @@ async def _send(
         "raw_path": path.encode("ascii"),
         "root_path": "",
         "query_string": b"",
-        "headers": [(b"content-type", b"application/json"), *headers],
+        "headers": [(b"content-type", content_type), *headers],
         "client": ("127.0.0.1", 1),
         "server": ("127.0.0.1", 80),
     }

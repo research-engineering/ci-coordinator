@@ -451,6 +451,19 @@ def test_back_channel_logout_preserves_failure_algebra(
     assert response.headers["cache-control"] == "no-store"
 
 
+def test_anonymous_requests_cannot_exhaust_back_channel_logout() -> None:
+    identity, verifier = _Identity(), _LogoutVerifier()
+    client = _client(identity, verifier=verifier)
+
+    anonymous = {client.post(KEYCLOAK_BACK_CHANNEL_LOGOUT_PATH).status_code for _ in range(64)}
+    logout = client.post(KEYCLOAK_BACK_CHANNEL_LOGOUT_PATH, data={"logout_token": "signed-token"})
+
+    assert anonymous == {400}
+    assert logout.status_code == 204
+    assert verifier.calls == ["signed-token"]
+    assert identity.calls == [("back-channel", _logout_evidence())]
+
+
 @pytest.mark.parametrize(
     "content_type",
     [
