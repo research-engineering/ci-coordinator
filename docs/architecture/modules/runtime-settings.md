@@ -323,7 +323,8 @@ so changing or adding a root deployment file still requires explicit review.
 The `ci-coordinator-consumer-lab` console script is also `non_runtime`: its
 trusted bootstrap materializes an exact-commit private source image and then
 produces provider-independent conformance evidence. It cannot start the service
-or receive production authority.
+or receive production authority. `ci-coordinator-capacity-qualification` is
+`non_runtime` for the same reason: it only checks a signed receipt offline.
 
 Admission rejects `unknown` records and requires a bijection between positive
 disposition records and caller-inventory rows over `(callerId, path, kind,

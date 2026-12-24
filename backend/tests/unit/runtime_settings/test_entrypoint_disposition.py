@@ -72,6 +72,7 @@ def test_entrypoint_disposition_exhaustively_covers_the_declared_source_profile(
     )
     expected_scripts = {
         "ci-coordinator-audit-replay": "ci_coordinator.replay_cli:main",
+        "ci-coordinator-capacity-qualification": "ci_coordinator.capacity_qualification.cli:main",
         "ci-coordinator-consumer-lab": "ci_coordinator.consumer_contract_lab.bootstrap:main",
         "ci-coordinator-database-access": "ci_coordinator.database_access_cli:main",
         "ci-coordinator-target-artifacts": "ci_coordinator.target_artifacts.cli:main",

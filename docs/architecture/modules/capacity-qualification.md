@@ -121,6 +121,11 @@ The profile fixes `forced-termination-count` and
 select other environment budgets only when the deployment owner independently
 pins their exact budget-set digest.
 
+`ci-coordinator-capacity-qualification` exposes this admission to an operator.
+It reads the envelope, the public key, and an owner-pinned expectation from
+files, and prints the envelope digest with the sample counts or one fixed code.
+It adds no rule and no authority of its own.
+
 ## 5. Audit Storage Relation
 
 An audit-storage inventory contains an independently identified row for every

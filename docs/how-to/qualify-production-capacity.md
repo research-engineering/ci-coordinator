@@ -115,6 +115,35 @@ error makes the result `UNPROVEN`. Local unit tests, static analysis, and a
 successful smoke deployment are necessary witnesses but are not capacity
 evidence.
 
+## Check The Receipt
+
+The deployment owner pins the expected epoch independently of the signer, in a
+file with exactly these keys. `identity` has the same keys as the `identity` of
+the receipt:
+
+```json
+{
+  "budgetSetDigest": "<sha256 of the approved budget set>",
+  "identity": { "artifactDigest": "sha256:...", "environmentId": "..." },
+  "schemaVersion": "ci-coordinator-capacity-expectation/v1"
+}
+```
+
+Check a received envelope against it, for example in the runtime image:
+
+```sh
+ci-coordinator-capacity-qualification \
+  --receipt capacity-envelope.json \
+  --public-key capacity-signer.pem \
+  --key-id <expected key id> \
+  --expectation capacity-expectation.json
+```
+
+The command reads only these files and prints one JSON line. Exit code `0`
+means `qualified` and gives the digest of the envelope and the sample count of
+every metric. Exit code `2` gives a fixed code: `not_qualified` for the receipt
+or `rejected` for an unusable argument, key, or expectation file.
+
 The current repository supplies an offline decoder and verifier, not a private
 key, measurement producer, signer service, or runtime startup integration. A
 successful `CapacityQualified` value authenticates the supplied bytes and

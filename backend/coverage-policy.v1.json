@@ -24,6 +24,7 @@
       "paths": [
         "src/ci_coordinator/capacity_qualification/admission.py",
         "src/ci_coordinator/capacity_qualification/audit_storage.py",
+        "src/ci_coordinator/capacity_qualification/cli.py",
         "src/ci_coordinator/capacity_qualification/codec.py",
         "src/ci_coordinator/capacity_qualification/model.py",
         "src/ci_coordinator/capacity_qualification/profile.py"
