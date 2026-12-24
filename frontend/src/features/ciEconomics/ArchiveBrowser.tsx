@@ -25,7 +25,12 @@ import { formatCount, formatDateTime, formatInteger } from "../../domain/format"
 import { ArchiveGapRepair, type GapRepairSelection } from "./ArchiveGapRepair";
 import { ArchiveGaps } from "./ArchiveGaps";
 import { ArchiveRetention } from "./ArchiveRetention";
-import { EconomicsPagination, EconomicsRead, EconomicsRefresh } from "./EconomicsControls";
+import {
+  ANALYSIS_OUTDATED,
+  EconomicsPagination,
+  EconomicsRead,
+  EconomicsRefresh,
+} from "./EconomicsControls";
 import { useEconomicsRead } from "./useEconomicsRead";
 
 export interface ArchiveInspection {
@@ -423,10 +428,7 @@ function ArchivePage({
         (result.value.dataRevision !== dataRevision ||
           result.value.configurationRevision !== configurationRevision)
       )
-        return {
-          kind: "unavailable" as const,
-          reason: "archive_changed_since_analytics_refresh_the_analysis",
-        };
+        return { kind: "unavailable" as const, reason: ANALYSIS_OUTDATED };
       return result;
     },
     [query, cursor, dataRevision, configurationRevision, minimumDataRevision],
@@ -634,10 +636,7 @@ function ArchiveDetail({
         (result.value.dataRevision !== dataRevision ||
           result.value.configurationRevision !== configurationRevision)
       )
-        return {
-          kind: "unavailable" as const,
-          reason: "archive_changed_since_analytics_refresh_the_analysis",
-        };
+        return { kind: "unavailable" as const, reason: ANALYSIS_OUTDATED };
       return result;
     },
     [detailQuery, dataRevision, configurationRevision, minimumDataRevision],

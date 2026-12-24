@@ -614,7 +614,7 @@ test("manual refresh does not weaken analytics' frozen configuration/data revisi
   revision = 6;
   await userEvent.click(screen.getByRole("button", { name: "Refresh evidence" }));
   await waitFor(() =>
-    expect(screen.getAllByText("Evidence temporarily unavailable")).toHaveLength(2),
+    expect(screen.getAllByText("The archive changed after this analysis")).toHaveLength(2),
   );
   expect(screen.queryByText(/Step 1: success/)).not.toBeInTheDocument();
 });
