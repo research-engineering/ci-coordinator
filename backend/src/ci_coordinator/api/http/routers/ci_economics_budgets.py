@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 
 from ci_coordinator.api.http.body_limits import BodyLimitPolicy
+from ci_coordinator.api.http.ci_economics_access import declared_access_failure
 from ci_coordinator.api.http.ci_economics_budget_contracts import (
     BudgetPoliciesResponse,
     BudgetPolicyMutationResponse,
@@ -26,7 +27,6 @@ from ci_coordinator.api.http.security import (
     WWW_AUTHENTICATE_OPENAPI,
 )
 from ci_coordinator.api.http.strict_json_route import strict_json_route
-from ci_coordinator.app.ci_economics import CiEconomicsReadForbidden
 from ci_coordinator.ci_economics.budget import ReportBudgetOutcome
 from ci_coordinator.ci_economics.budget_commands import BudgetPolicyCommitted, BudgetPolicyConflict
 from ci_coordinator.ci_economics.budget_payload import BudgetDigest, BudgetKey, BudgetPolicyPayload
@@ -120,11 +120,7 @@ def build_ci_economics_budget_router(dependencies: CiEconomicsBudgetRouteDepende
                 operation_id=body.operation_id, outcome=result.reason, policy=None
             )
             return JSONResponse(response.to_wire_mapping(), status_code=409, headers=_NO_STORE)
-        return (
-            _error(403, "forbidden")
-            if isinstance(result, CiEconomicsReadForbidden)
-            else _error(503, "unavailable")
-        )
+        return _error(*declared_access_failure(result))
 
     @router.get(
         BUDGET_POLICIES_PATH,
@@ -158,11 +154,7 @@ def build_ci_economics_budget_router(dependencies: CiEconomicsBudgetRouteDepende
                 ),
             )
             return JSONResponse(response.to_wire_mapping(), headers=_NO_STORE)
-        return (
-            _error(403, "forbidden")
-            if isinstance(result, CiEconomicsReadForbidden)
-            else _error(503, "unavailable")
-        )
+        return _error(*declared_access_failure(result))
 
     @router.get(
         BUDGET_SIGNALS_PATH,
@@ -209,11 +201,7 @@ def build_ci_economics_budget_router(dependencies: CiEconomicsBudgetRouteDepende
                 next_cursor=result.next_cursor,
             )
             return JSONResponse(response.to_wire_mapping(), headers=_NO_STORE)
-        return (
-            _error(403, "forbidden")
-            if isinstance(result, CiEconomicsReadForbidden)
-            else _error(503, "unavailable")
-        )
+        return _error(*declared_access_failure(result))
 
     return router
 

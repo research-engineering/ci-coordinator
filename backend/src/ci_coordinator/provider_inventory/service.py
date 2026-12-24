@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from typing import Final
 
 from ci_coordinator.kernel import Clock
 from ci_coordinator.provider_inventory.model import (
     InstallationCatalog,
     InstallationCatalogResult,
     InstallationFailure,
+    InstallationReadResult,
     InstallationSummary,
     ProviderInstallationPage,
     ProviderInventoryForbidden,
@@ -24,6 +26,8 @@ from ci_coordinator.provider_inventory.ports import (
     ProviderInventoryAuthorizer,
     ProviderRepositoryReader,
 )
+
+MAXIMUM_CONCURRENT_INSTALLATION_READS: Final = 8
 
 
 class ProviderInventoryService:
@@ -70,9 +74,13 @@ class ProviderInventoryService:
             )
         start = (page - 1) * per_page
         ordered_installation_ids = grant.installation_ids[start : start + per_page]
-        results = await asyncio.gather(
-            *(self._installations.get_installation(value) for value in ordered_installation_ids)
-        )
+        semaphore = asyncio.Semaphore(MAXIMUM_CONCURRENT_INSTALLATION_READS)
+
+        async def read(installation_id: int) -> InstallationReadResult:
+            async with semaphore:
+                return await self._installations.get_installation(installation_id)
+
+        results = await asyncio.gather(*(read(value) for value in ordered_installation_ids))
         installations: list[InstallationSummary] = []
         failures: list[InstallationFailure] = []
         for installation_id, result in zip(ordered_installation_ids, results, strict=True):

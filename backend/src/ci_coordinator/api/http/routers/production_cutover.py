@@ -30,6 +30,7 @@ from ci_coordinator.api.http.security import (
     CONTROL_PLANE_SESSION,
     WWW_AUTHENTICATE_OPENAPI,
 )
+from ci_coordinator.api.http.strict_json_route import bounded_json_route
 from ci_coordinator.app.production_cutover import (
     ProductionAdministrationError,
     ProductionAdministrationResult,
@@ -61,6 +62,8 @@ _ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
     401: {"model": ProductionCutoverErrorBody, "headers": WWW_AUTHENTICATE_OPENAPI},
     422: {"model": ErrorBody | ProductionCutoverErrorBody},
 }
+# A stage command with all 64 admitted provider paths has at most 169 elements.
+_PRODUCTION_JSON_ROUTE = bounded_json_route(maximum_elements=256)
 PRODUCTION_BODY_LIMITS = tuple(
     BodyLimitPolicy(
         path=path,
@@ -97,7 +100,7 @@ PRODUCTION_REQUEST_LIMITS = tuple(
 
 
 def build_production_cutover_router(dependencies: ProductionCutoverRouteDependencies) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=_PRODUCTION_JSON_ROUTE)
 
     @router.post(
         PRODUCTION_STAGE_PATH,

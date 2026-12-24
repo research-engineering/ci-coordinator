@@ -3,6 +3,8 @@ from datetime import timedelta
 
 import pytest
 
+from ci_coordinator.ci_economics.history_checkpoint import HistoryCheckpoint
+from ci_coordinator.ci_economics.history_cursor import HistoryCursor
 from ci_coordinator.ci_economics.history_recent import (
     configure_recent_history,
     prepare_recent_history_cycle,
@@ -67,6 +69,33 @@ def test_completed_recent_frontier_catches_up_without_the_active_seven_day_clip(
     assert prepared.revision == completed.revision
     assert prepared.recent == completed.recent
     assert prepared.checkpoint.cursor.window.created_through <= ARCHIVE_TIME + timedelta(days=7)
+
+
+@pytest.mark.parametrize(
+    "completed_after_floor,next_start_after_floor",
+    [(3600, 3300), (301, 1), (300, 0), (100, 0)],
+)
+def test_next_recent_cycle_rereads_the_overlap_before_its_completed_frontier(
+    completed_after_floor: int, next_start_after_floor: int
+) -> None:
+    frontier = ARCHIVE_TIME + timedelta(seconds=completed_after_floor)
+    cursor = HistoryCursor.start(
+        history_dataset().scope, ARCHIVE_TIME, frontier, cycle_started_at=frontier
+    )
+    completed = replace(
+        history_discovery(),
+        checkpoint=HistoryCheckpoint(cursor, complete=True),
+        next_attempt_at=frontier,
+        recent=RecentHistoryProgress(ARCHIVE_TIME, frontier),
+    )
+    now = frontier + timedelta(seconds=60)
+    prepared = prepare_recent_history_cycle(completed, now)
+    assert prepared is not None
+    assert prepared.checkpoint.cursor.created_from == ARCHIVE_TIME + timedelta(
+        seconds=next_start_after_floor
+    )
+    assert prepared.checkpoint.cursor.created_through == now
+    assert prepared.recent == completed.recent
 
 
 def test_progress_is_utc_second_precision_and_cannot_assert_an_unfinished_future() -> None:

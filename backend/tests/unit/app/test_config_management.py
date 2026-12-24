@@ -45,6 +45,7 @@ from ci_coordinator.config_epochs import (
     ConfigEpochActivationResult,
     ConfigEpochActivationRevisionConflict,
     ConfigEpochActivationTargetUnavailable,
+    ConfigEpochInadmissible,
     ConfigEpochOperationResolution,
     ConfigEpochRegistrationCommitted,
     ConfigEpochRegistrationCreated,
@@ -686,6 +687,35 @@ def test_rollback_requires_an_active_epoch_and_same_scope_admitted_target() -> N
     assert target_missing.state == "target_unavailable"
     assert target_missing_store.calls == ["resolve_operation", "load_active", "load_epoch"]
     assert target_missing_store.prepared is None
+
+
+@pytest.mark.parametrize(
+    ("rejected_read", "error", "state"),
+    [
+        ("load_active", ConfigEpochInadmissible, "coverage_unproven"),
+        ("load_epoch", ConfigEpochInadmissible, "target_unavailable"),
+        ("load_active", ConfigEpochStoreUnavailable, "unavailable"),
+        ("load_epoch", ConfigEpochStoreUnavailable, "unavailable"),
+    ],
+)
+def test_rollback_distinguishes_an_inadmissible_epoch_from_an_unavailable_store(
+    monkeypatch: pytest.MonkeyPatch,
+    rejected_read: Literal["load_active", "load_epoch"],
+    error: type[ConfigEpochStoreUnavailable],
+    state: str,
+) -> None:
+    store = _rollback_store()
+
+    async def reject(*_args: object) -> None:
+        store.calls.append(rejected_read)
+        raise error("test read failed")
+
+    monkeypatch.setattr(store, rejected_read, reject)
+    result = asyncio.run(_service(store, allowed=True).rollback(_rollback_command()))
+
+    assert result.state == state
+    assert store.calls[-1] == rejected_read
+    assert store.prepared is None
 
 
 @pytest.mark.parametrize(

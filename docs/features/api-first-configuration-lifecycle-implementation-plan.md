@@ -45,7 +45,7 @@ owner and no claim is stronger than its assigned evidence.
 
 1. Add `app/config_admission.py` with a closed accepted, invalid, forbidden,
    unavailable result algebra.
-2. Give the service only `ConfigScopeAuthorizer` and `PolicyAdmission`.
+2. Give the service only `ScopeAuthorizer` and `PolicyAdmission`.
 3. Route both validation and registration through this service.
 
 Exit condition: the validation use case's declared runtime dependency topology

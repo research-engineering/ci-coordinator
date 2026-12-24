@@ -1294,8 +1294,8 @@
       ],
       "file": "backend/src/ci_coordinator/config_control/_yaml_document.py",
       "operator": "construct-yaml-before-resource-preflight",
-      "original": "def parse_yaml_document(text: str) -> DocumentParseResult:\n    yaml = _new_yaml_loader()",
-      "replacement": "def parse_yaml_document(text: str) -> DocumentParseResult:\n    _construct_yaml_document(text)\n    yaml = _new_yaml_loader()",
+      "original": "def parse_yaml_document(text: str) -> DocumentParseResult:\n    foreign_break = ",
+      "replacement": "def parse_yaml_document(text: str) -> DocumentParseResult:\n    _construct_yaml_document(text)\n    foreign_break = ",
       "witnessId": "config-policy.construct-yaml-before-resource-preflight",
       "command": [
         "backend/.venv/bin/python",

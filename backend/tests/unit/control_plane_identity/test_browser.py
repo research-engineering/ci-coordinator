@@ -77,6 +77,70 @@ def test_login_persists_only_token_free_identity_and_roles() -> None:
     assert record.expires_at == _NOW + timedelta(minutes=15)
 
 
+def test_session_ends_with_an_id_token_shorter_than_the_configured_maximum() -> None:
+    token_expiry = _NOW + timedelta(minutes=5)
+    provider = _Provider(
+        evidence=KeycloakBrowserEvidence(
+            issuer=_ISSUER,
+            subject="subject",
+            keycloak_session_id="sid-17",
+            roles=frozenset({"read"}),
+            issued_at=_NOW,
+            expires_at=token_expiry,
+            display=DisplayMetadata(None, None),
+        )
+    )
+    sessions = _Sessions()
+
+    completed = _complete_login(_service(provider=provider, sessions=sessions), provider)
+
+    assert completed.principal.expires_at == token_expiry
+    assert [record.expires_at for record in sessions.records.values()] == [token_expiry]
+
+
+def test_repeated_login_revokes_the_previous_session() -> None:
+    provider = _Provider()
+    sessions = _Sessions()
+    service = _service(provider=provider, sessions=sessions)
+    first = _complete_login(service, provider).principal
+    assert asyncio.run(service.authenticate(first.session_handle)) == first
+
+    second = _complete_login(
+        service, provider, previous_session_handle=first.session_handle
+    ).principal
+
+    assert second.session_handle != first.session_handle
+    assert asyncio.run(service.authenticate(first.session_handle)) == IdentityRejected(
+        "unauthenticated"
+    )
+    assert asyncio.run(service.authenticate(second.session_handle)) == second
+
+
+@pytest.mark.parametrize(("elapsed_seconds", "admitted"), [(300, True), (301, False)])
+def test_login_transaction_is_admitted_for_at_most_300_seconds(
+    elapsed_seconds: int, admitted: bool
+) -> None:
+    provider = _Provider()
+    start = _service(provider=provider).start_login()
+    assert isinstance(start, BrowserLoginStart)
+    later = _service(provider=provider, now=_NOW + timedelta(seconds=elapsed_seconds))
+
+    result = asyncio.run(
+        later.complete_login(
+            code="authorization-code",
+            state=provider.state,
+            transaction_cookie=start.transaction_cookie,
+            previous_session_handle=None,
+        )
+    )
+
+    if admitted:
+        assert isinstance(result, BrowserLoginCompleted)
+    else:
+        assert result == IdentityRejected("invalid_login")
+    assert len(provider.exchanges) == int(admitted)
+
+
 def test_login_start_normalizes_aware_expiry_to_utc() -> None:
     offset = timezone(timedelta(hours=2))
 
@@ -397,6 +461,41 @@ def test_expired_back_channel_logout_never_reaches_durable_mutation() -> None:
     assert logouts.calls == []
 
 
+@pytest.mark.parametrize(
+    ("issued_offset", "expires_offset", "admitted"),
+    [
+        (60, 120, True),
+        (61, 120, False),
+        (-100, -60, True),
+        (-100, -61, False),
+    ],
+    ids=(
+        "issued-within-skew",
+        "issued-in-the-future",
+        "expired-within-skew",
+        "expired",
+    ),
+)
+def test_back_channel_logout_enforces_each_time_bound_alone(
+    issued_offset: int, expires_offset: int, admitted: bool
+) -> None:
+    logouts = _Logouts(BackChannelLogoutApplied(1))
+    evidence = BackChannelLogoutEvidence(
+        issuer=_ISSUER,
+        token_id="logout-17",
+        issued_at=_NOW + timedelta(seconds=issued_offset),
+        expires_at=_NOW + timedelta(seconds=expires_offset),
+        target=BackChannelLogoutTarget(subject="subject"),
+    )
+
+    result = asyncio.run(_service(back_channel_logouts=logouts).apply_back_channel_logout(evidence))
+
+    assert result == (
+        BackChannelLogoutCompleted(1) if admitted else IdentityRejected("invalid_logout")
+    )
+    assert len(logouts.calls) == int(admitted)
+
+
 def test_back_channel_logout_rejects_wrong_issuer_and_types_store_failure() -> None:
     wrong_issuer = BackChannelLogoutEvidence(
         issuer="https://other.example.test/realms/coordinator",
@@ -474,6 +573,26 @@ def test_login_diagnostics_never_receive_credentials_or_assert_commit(store_fail
     assert "secret" not in repr(activity)
 
 
+def _complete_login(
+    service: BrowserIdentityService,
+    provider: _Provider,
+    *,
+    previous_session_handle: str | None = None,
+) -> BrowserLoginCompleted:
+    start = service.start_login()
+    assert isinstance(start, BrowserLoginStart)
+    result = asyncio.run(
+        service.complete_login(
+            code="authorization-code",
+            state=provider.state,
+            transaction_cookie=start.transaction_cookie,
+            previous_session_handle=previous_session_handle,
+        )
+    )
+    assert isinstance(result, BrowserLoginCompleted)
+    return result
+
+
 def _service(
     *,
     provider: _Provider | None = None,
@@ -481,13 +600,14 @@ def _service(
     back_channel_logouts: _Logouts | None = None,
     profile_digest: str = _PROFILE,
     activity: IdentityActivityObserver | None = None,
+    now: datetime = _NOW,
 ) -> BrowserIdentityService:
     return BrowserIdentityService(
         provider=provider or _Provider(),
         sessions=sessions or _Sessions(),
         back_channel_logouts=back_channel_logouts or _Logouts(BackChannelLogoutApplied(0)),
         crypto=ControlPlaneIdentityCrypto(bytes(range(32)), entropy=_Entropy()),
-        clock=FixedClock(_NOW),
+        clock=FixedClock(now),
         activity=activity,
         policy=BrowserIdentityPolicy(
             issuer=_ISSUER,
@@ -558,7 +678,9 @@ class _Sessions:
         *,
         previous_handle_digest: bytes | None,
         record: ControlPlaneSessionRecord,
+        evidence_issued_at: datetime,
     ) -> None:
+        del evidence_issued_at
         if self.replace_error is not None:
             raise self.replace_error
         if previous_handle_digest is not None:

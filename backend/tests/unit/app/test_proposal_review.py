@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import cast
 
 import pytest
-from repository_activation_support import ACTOR, SCOPE, review_record
+from repository_activation_support import ACTOR, SCOPE, attestation_for, review_record
 
 import ci_coordinator.app.proposal_review as proposal_review_app
 from ci_coordinator.app.proposal_review import ProposalReviewOutcome, ProposalReviewService
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.config_epochs import ActiveConfigEpoch, ActiveConfigEpochSnapshot
+from ci_coordinator.config_epochs import (
+    ActiveConfigEpoch,
+    ActiveConfigEpochSnapshot,
+    InadmissibleActiveConfigEpoch,
+)
 from ci_coordinator.kernel import FixedClock
 from ci_coordinator.proposal_review import (
     PreparedProposalReview,
@@ -91,6 +95,40 @@ def test_changed_active_baseline_stops_before_provider_io() -> None:
 
     assert outcome.state == "baseline_conflict"
     assert store.calls == ["resolve", "load_active"]
+    assert discovery.calls == 0
+
+
+def test_inadmissible_active_policy_is_reviewed_as_a_complete_replacement() -> None:
+    completed = _completed()
+    active = ActiveConfigEpoch(SCOPE, "9" * 64, 3)
+    command = replace(_command(completed), expected_active=active)
+    store = _Store(active=InadmissibleActiveConfigEpoch(active))
+    attestation = attestation_for(
+        command=command,
+        revision=completed.report.revision,
+        proposal_digest=completed.proposal.proposal_digest,
+    )
+
+    outcome = asyncio.run(
+        _service(True, store, _Discovery(completed)).accept(command, attestation=attestation)
+    )
+
+    assert outcome.state == "accepted"
+    assert outcome.record is not None
+    assert outcome.record.semantic_diff.base_epoch_id == active.epoch_id
+    assert outcome.record.semantic_diff.changed_pointers == ("",)
+
+
+def test_inadmissible_active_policy_still_binds_the_observed_revision() -> None:
+    completed = _completed()
+    active = ActiveConfigEpoch(SCOPE, "9" * 64, 3)
+    command = replace(_command(completed), expected_active=replace(active, revision=2))
+    store = _Store(active=InadmissibleActiveConfigEpoch(active))
+    discovery = _Discovery(completed)
+
+    outcome = _accept(_service(True, store, discovery), command, completed)
+
+    assert outcome.state == "baseline_conflict"
     assert discovery.calls == 0
 
 
@@ -327,7 +365,7 @@ class _Store:
         self,
         *,
         resolution: ProposalReviewResolution = None,
-        active: ActiveConfigEpochSnapshot | None = None,
+        active: ActiveConfigEpochSnapshot | InadmissibleActiveConfigEpoch | None = None,
         write_result: str = "created",
         unavailable_at: str | None = None,
         unknown_commit_once: bool = False,
@@ -345,7 +383,9 @@ class _Store:
         self._raise_if_unavailable("resolve")
         return self.resolution
 
-    async def load_active(self, scope: RepositoryScope) -> ActiveConfigEpochSnapshot | None:
+    async def load_active(
+        self, scope: RepositoryScope
+    ) -> ActiveConfigEpochSnapshot | InadmissibleActiveConfigEpoch | None:
         del scope
         self.calls.append("load_active")
         self._raise_if_unavailable("load_active")

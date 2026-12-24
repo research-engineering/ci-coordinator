@@ -91,7 +91,7 @@ class PublicRequestLimitMiddleware:
         matches = tuple(
             policy
             for matcher, policy in self._matchers
-            if method in policy.methods and matcher.fullmatch(path)
+            if method in policy.methods and matcher.match(path)
         )
         if len(matches) > 1:
             raise RuntimeError("public request-limit policies are ambiguous")

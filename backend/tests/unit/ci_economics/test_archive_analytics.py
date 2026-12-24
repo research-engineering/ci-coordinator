@@ -59,6 +59,19 @@ def test_incomplete_day_never_becomes_a_zero_forecast(population: str) -> None:
         assert result.buckets[0].observed_runner_ms is None
 
 
+def test_known_missing_runs_suppress_the_forecast_but_not_the_observed_slowdown() -> None:
+    snapshot = analytics_snapshot((10000,) * 7 + (14000,) * 23)
+    complete = summarize_archive(snapshot)
+    incomplete = summarize_archive(snapshot, collection_incomplete=True)
+    assert complete.forecast.status == "available"
+    assert incomplete.forecast.status == "unavailable"
+    assert incomplete.forecast.reason == "incomplete_daily_coverage"
+    assert incomplete.forecast.predicted_runner_ms is None
+    assert incomplete.degradation == complete.degradation
+    assert incomplete.degradation.status == "observed_slowdown"
+    assert incomplete.buckets == complete.buckets
+
+
 def test_constant_series_has_real_chronological_calibration_and_evaluation() -> None:
     result = summarize_archive(analytics_snapshot()).forecast
     assert result.status == "available"
@@ -103,6 +116,44 @@ def test_uncalibrated_growth_suppresses_estimate_but_preserves_evaluation() -> N
     assert result.status == "unavailable" and result.reason == "poor_calibration"
     assert result.empirical_coverage_bps == 0 and result.backtest_mae_ms is not None
     assert result.predicted_runner_ms is result.lower_runner_ms is result.upper_runner_ms is None
+
+
+def test_forecast_uses_expanding_mean_largest_prior_error_and_evaluated_folds_only() -> None:
+    # Three jobs a day, so each daily total is three times its value. The largest calibration
+    # error is 3000 on day 15 and the only missed interval is the 15000 total of day 27.
+    values = (1000,) * 14 + (2000,) + (1000,) * 11 + (5000, 1000)
+    result = summarize_archive(analytics_snapshot(values)).forecast
+    assert result.status == "available"
+    first, missed = result.folds[4], result.folds[12]
+    assert first.predicted_runner_ms == 57000 // 18 == 3166
+    assert (first.lower_runner_ms, first.upper_runner_ms) == (166, 6166)
+    assert missed.predicted_runner_ms == 81000 // 26 == 3115
+    assert (missed.lower_runner_ms, missed.upper_runner_ms) == (115, 6115)
+    assert missed.actual_runner_ms == 15000
+    assert result.empirical_coverage_bps == 9000
+    assert result.backtest_mae_ms == 1356
+    assert result.predicted_runner_ms == 99000 // 28 == 3535
+    assert (result.lower_runner_ms, result.upper_runner_ms) == (0, 3535 + 15000 - 3115)
+
+
+@pytest.mark.parametrize(
+    "evaluated,coverage,status,reason",
+    [
+        ((1000, 5000, 1000, 1000), 7500, "unavailable", "poor_calibration"),
+        (
+            (1000, 5000, 1000, 1000, 1000),
+            8000,
+            "available",
+            "conditional_on_unchanged_collection_and_workload",
+        ),
+    ],
+)
+def test_forecast_requires_eighty_percent_of_evaluated_intervals(
+    evaluated: tuple[int, ...], coverage: int, status: str, reason: str
+) -> None:
+    result = summarize_archive(analytics_snapshot((1000,) * 18 + evaluated)).forecast
+    assert result.empirical_coverage_bps == coverage
+    assert (result.status, result.reason) == (status, reason)
 
 
 @pytest.mark.parametrize(

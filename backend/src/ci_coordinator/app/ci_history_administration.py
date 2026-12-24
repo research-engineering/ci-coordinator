@@ -1,12 +1,11 @@
-import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Final, Protocol
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadUnavailable,
 )
+from ci_coordinator.app.ci_economics_access import run_authorized
 from ci_coordinator.ci_economics.history_administration import (
     HistoryAdministrationStore,
     HistoryStatus,
@@ -22,9 +21,8 @@ from ci_coordinator.ci_economics.history_gap_recovery import (
     HistoryGapRepairResult,
     RepairHistoryGaps,
 )
-from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 
 HISTORY_ADMINISTRATION_DEADLINE_SECONDS: Final = 20
 type HistoryAccessFailure = CiEconomicsReadForbidden | CiEconomicsReadUnavailable
@@ -43,9 +41,7 @@ class CiHistoryAdministrationUseCase(Protocol):
 
 
 class CiHistoryAdministrationService:
-    def __init__(
-        self, *, authorizer: CiEconomicsAuthorizer, store: HistoryAdministrationStore
-    ) -> None:
+    def __init__(self, *, authorizer: ScopeAuthorizer, store: HistoryAdministrationStore) -> None:
         self._authorizer = authorizer
         self._store = store
 
@@ -69,7 +65,7 @@ class CiHistoryAdministrationService:
             and result.snapshot.configuration == command.configuration
         ):
             return result
-        return CiEconomicsReadUnavailable()
+        raise RuntimeError("history store returned an undeclared or foreign configuration outcome")
 
     async def status(self, *, actor: str, scope: RepositoryScope) -> HistoryStatusOutcome:
         result = await self._authorized(actor, scope, lambda: self._store.history_status(scope))
@@ -77,7 +73,7 @@ class CiHistoryAdministrationService:
             return result
         if type(result) is HistoryStatus and result.scope == scope:
             return result
-        return CiEconomicsReadUnavailable()
+        raise RuntimeError("history store returned an undeclared or foreign status")
 
     async def repair(
         self, command: RepairHistoryGaps
@@ -88,28 +84,20 @@ class CiHistoryAdministrationService:
         )
         if isinstance(result, (CiEconomicsReadForbidden, CiEconomicsReadUnavailable)):
             return result
-        try:
-            result = HistoryGapRepairResult.model_validate(result)
-        except (TypeError, ValueError):
-            return CiEconomicsReadUnavailable()
+        result = HistoryGapRepairResult.model_validate(result)
         if result.operation_id != command.operation_id or (
             result.receipt is not None and result.receipt.request != command.request
         ):
-            return CiEconomicsReadUnavailable()
+            raise RuntimeError("history gap repair receipt crosses command scope")
         return result
 
     async def _authorized[T](
         self, actor: str, scope: RepositoryScope, operation: Callable[[], Awaitable[T]]
     ) -> T | HistoryAccessFailure:
-        if type(scope) is not RepositoryScope:
-            raise TypeError("history administration requires an exact scope")
-        try:
-            async with asyncio.timeout(HISTORY_ADMINISTRATION_DEADLINE_SECONDS):
-                allowed = await self._authorizer.allows_scope(actor=actor, scope=scope)
-                if allowed is False:
-                    return CiEconomicsReadForbidden()
-                if allowed is not True:
-                    return CiEconomicsReadUnavailable()
-                return await operation()
-        except (RepositoryAccessUnavailable, CiEconomicsStoreUnavailable, TimeoutError):
-            return CiEconomicsReadUnavailable()
+        return await run_authorized(
+            self._authorizer,
+            actor=actor,
+            scope=scope,
+            deadline_seconds=HISTORY_ADMINISTRATION_DEADLINE_SECONDS,
+            operation=operation,
+        )

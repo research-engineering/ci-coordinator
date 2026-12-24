@@ -1,12 +1,11 @@
-import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadUnavailable,
 )
+from ci_coordinator.app.ci_economics_access import run_authorized
 from ci_coordinator.ci_economics.analytics_configuration import (
     ConfigurePurposeSettings,
     PurposeSettingsConflict,
@@ -16,9 +15,8 @@ from ci_coordinator.ci_economics.analytics_configuration import (
     PurposeSettingsSnapshot,
 )
 from ci_coordinator.ci_economics.archive_analytics_models import AnalyticsUnavailable
-from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 
 type PurposeAccessFailure = CiEconomicsReadForbidden | CiEconomicsReadUnavailable
 PURPOSE_SETTINGS_DEADLINE_SECONDS = 20
@@ -43,7 +41,7 @@ class PurposeSettingsUseCase(Protocol):
 
 
 class PurposeSettingsService:
-    def __init__(self, *, authorizer: CiEconomicsAuthorizer, store: PurposeSettingsStore) -> None:
+    def __init__(self, *, authorizer: ScopeAuthorizer, store: PurposeSettingsStore) -> None:
         self._authorizer = authorizer
         self._store = store
 
@@ -55,7 +53,7 @@ class PurposeSettingsService:
         if type(result) is PurposeSettingsSnapshot:
             result = PurposeSettingsSnapshot.model_validate(result)
             if (result.scope, result.generation) != (query.scope, query.generation):
-                return CiEconomicsReadUnavailable()
+                raise RuntimeError("purpose settings response crosses query scope")
             return result
         if type(result) in {
             AnalyticsUnavailable,
@@ -63,7 +61,7 @@ class PurposeSettingsService:
             CiEconomicsReadUnavailable,
         }:
             return result
-        return CiEconomicsReadUnavailable()
+        raise RuntimeError("purpose settings store returned an undeclared outcome")
 
     async def configure(self, command: ConfigurePurposeSettings) -> PurposeWriteOutcome:
         command = ConfigurePurposeSettings.model_validate(command)
@@ -72,7 +70,7 @@ class PurposeSettingsService:
         )
         if type(result) is PurposeSettingsSaved:
             if result.snapshot != command.successor() or type(result.replayed) is not bool:
-                return CiEconomicsReadUnavailable()
+                raise RuntimeError("purpose settings receipt crosses command scope")
             return result
         if type(result) in {
             PurposeSettingsConflict,
@@ -80,24 +78,15 @@ class PurposeSettingsService:
             CiEconomicsReadUnavailable,
         }:
             return result
-        return CiEconomicsReadUnavailable()
+        raise RuntimeError("purpose settings store returned an undeclared outcome")
 
     async def _authorized[T](
         self, actor: str, scope: RepositoryScope, operation: Callable[[], Awaitable[T]]
     ) -> T | PurposeAccessFailure:
-        try:
-            async with asyncio.timeout(PURPOSE_SETTINGS_DEADLINE_SECONDS):
-                allowed = await self._authorizer.allows_scope(actor=actor, scope=scope)
-                if allowed is False:
-                    return CiEconomicsReadForbidden()
-                if allowed is not True:
-                    return CiEconomicsReadUnavailable()
-                return await operation()
-        except (
-            RepositoryAccessUnavailable,
-            CiEconomicsStoreUnavailable,
-            TimeoutError,
-            ValueError,
-            TypeError,
-        ):
-            return CiEconomicsReadUnavailable()
+        return await run_authorized(
+            self._authorizer,
+            actor=actor,
+            scope=scope,
+            deadline_seconds=PURPOSE_SETTINGS_DEADLINE_SECONDS,
+            operation=operation,
+        )

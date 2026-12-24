@@ -23,6 +23,11 @@ const STATES = {
     icon: ServerOff,
     title: "Connection failed",
   },
+  overloaded: {
+    description: "Other repository reads are running. Retry shortly.",
+    icon: ServerOff,
+    title: "Service is busy",
+  },
   unauthenticated: {
     description: "Your session could not be verified. Sign in again.",
     icon: KeyRound,

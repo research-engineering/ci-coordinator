@@ -167,6 +167,7 @@ def build_operator_controls_router(
             },
             status.HTTP_403_FORBIDDEN: {"model": OverrideErrorResponse},
             status.HTTP_409_CONFLICT: {"model": OverrideErrorResponse},
+            status.HTTP_413_CONTENT_TOO_LARGE: {"model": OverrideErrorResponse},
             status.HTTP_503_SERVICE_UNAVAILABLE: {"model": OverrideErrorResponse},
             status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": ErrorBody},
         },
@@ -243,9 +244,8 @@ async def _admit_override_request(
     if not dependencies.mutation_admission.admits(request, authentication):
         return ForbiddenIdentity()
     if isinstance(authentication, BreakGlassPrincipal):
-        return (
-            authentication if kind in {"force_full_ci", "disable_omission"} else ForbiddenIdentity()
-        )
+        # The override use case limits this actor and records every refusal.
+        return authentication
     required_roles: frozenset[ControlPlaneRole] = (
         frozenset({"activate", "override"})
         if kind == "enable_omission"

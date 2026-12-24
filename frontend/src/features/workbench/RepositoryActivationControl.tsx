@@ -437,6 +437,8 @@ function attestationFailureLabel(kind: RepositoryAttestationFailure): string {
       return "Administrator session expired";
     case "forbidden":
       return "Configure role and repository maintain permission are required";
+    case "reviewer_forbidden":
+      return "GitHub did not confirm maintain or admin permission";
     case "blocked":
       return "Proposal is no longer reviewable";
     case "stale":
@@ -455,6 +457,8 @@ function attestationFailureLabel(kind: RepositoryAttestationFailure): string {
       return "Verification service is unavailable";
     case "rate_limited":
       return "GitHub rate limited the verification request";
+    case "invalid_request":
+      return "Verification request was rejected";
     case "invalid_callback":
     case "replayed":
       return "GitHub verification callback was rejected";

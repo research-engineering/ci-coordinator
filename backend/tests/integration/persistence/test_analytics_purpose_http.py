@@ -18,9 +18,9 @@ from ci_coordinator.api.http.dependencies import (
     PurposeSettingsRouteDependencies,
 )
 from ci_coordinator.app.analytics_configuration import PurposeSettingsService
-from ci_coordinator.app.ci_economics import CiEconomicsAuthorizer
 from ci_coordinator.app.ci_history_analytics import CiHistoryAnalyticsService
 from ci_coordinator.ci_economics.archive_analytics_models import PurposeEntry
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.persistence.analytics_purpose_store import TransactionalPurposeSettingsStore
 from ci_coordinator.persistence.ci_history_analytics import TransactionalHistoryAnalyticsStore
 from ci_coordinator.persistence.ci_history_unit_of_work import PostgresPurposeUnitOfWork
@@ -37,7 +37,7 @@ def test_http_configuration_hot_applies_without_callback_and_reauthenticates_rep
 ) -> None:
     async def scenario() -> None:
         engine = create_postgres_engine(runtime_postgres_database_url)
-        authorizer = AsyncMock(spec=CiEconomicsAuthorizer)
+        authorizer = AsyncMock(spec=ScopeAuthorizer)
         authorizer.allows_scope.return_value = True
         authenticator = StaticControlPlaneAuthenticator(human_principal())
         roles = StaticRoleAdmission()

@@ -20,6 +20,7 @@ from ci_coordinator.config_epochs import (
     ConfigEpochRegistrationConflict,
     ConfigEpochRegistrationCreated,
     ConfigEpochReplayCommand,
+    InadmissibleActiveConfigEpoch,
     PreparedConfigEpochActivation,
 )
 from ci_coordinator.control_plane_identity import (
@@ -257,9 +258,12 @@ class _PostgresProposalReviewRepository:
             self._mark_rollback_required()
             raise StoreUnavailable("repository attestation retirement failed") from error
 
-    async def load_active(self, scope: RepositoryScope) -> ActiveConfigEpochSnapshot | None:
+    async def load_active(
+        self,
+        scope: RepositoryScope,
+    ) -> ActiveConfigEpochSnapshot | InadmissibleActiveConfigEpoch | None:
         self._ensure_active()
-        return await self._config_epochs.load_active(scope)
+        return await self._config_epochs.load_replaceable_active(scope)
 
     async def load_activation_candidate(
         self,
@@ -341,7 +345,7 @@ class _PostgresProposalReviewRepository:
             if resolution is not None:
                 return resolution
 
-            active = await self._config_epochs.load_active(command.scope)
+            active = await self._config_epochs.load_replaceable_active(command.scope)
             active_pointer = None if active is None else active.active
             if active_pointer != command.expected_active:
                 return ProposalReviewBaselineConflict(active=active_pointer)
@@ -444,7 +448,7 @@ class _PostgresProposalReviewRepository:
             None if expected_active is None else expected_active.revision
         ):
             return False
-        active = await self._config_epochs.load_active(command.scope)
+        active = await self._config_epochs.load_replaceable_active(command.scope)
         if (None if active is None else active.active) != expected_active:
             return False
         now = await self.current_time()

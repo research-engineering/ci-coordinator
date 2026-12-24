@@ -137,6 +137,11 @@ inferred from unit tests.
 
 ## 7. Phase 3: Shadow Evidence
 
+This phase cannot start yet. Candidate plans require an active policy with a
+`dynamicCi` section, and no supported command can activate one until
+[CI-018](../ROADMAP.md) delivers review of a registered custom policy. Until
+then every plan is FullCI and no shadow comparison is recorded.
+
 Activate an admitted repository policy only after configuration registration,
 review, CAS activation, and rollback have been exercised. Continue running all
 native validation. Collect baseline-versus-candidate reconciliation evidence

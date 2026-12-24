@@ -56,7 +56,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "83593347e5e0d02106b37386434f55251f5eb7e4659b5b97853dce807e188819"
+          "sourceSha256": "ddfbd0c7cdc6d331b782e5670528db4e6758e41c9ab1e5a2ed7ce013eb1f4149"
         },
         {
           "requirementId": "REQ-CI-DEV-001",
@@ -217,7 +217,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "b96a5bef5a3d1f08c65c6affdf75e78da98ec8f83d5df4823cc618b1f75714ce"
+          "sourceSha256": "96dd5a5d123c1c3bd35a137f86ad94f4aacf16c11a75fb5373d6b5007f2dac42"
         },
         {
           "requirementId": "REQ-CI-CORE-002",
@@ -291,7 +291,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "e9bf3f77a85e2a91af57a7e84c3bd552ba36c7b7935ba64f06b0356ff0bd70e5"
+          "sourceSha256": "44bcf63ce419336d26a4928c3c6ce490df402157ee4ab7936a972de35af952fa"
         }
       ]
     },
@@ -302,10 +302,42 @@
       "blueprintLine": 325,
       "risk": "Invalid identity, role or scope reaches an effect-capable port",
       "applicability": "partial",
-      "rationale": "Native controls assert unauthorized and invalid-scope requests are typed and effect-free. Full route/credential-plane closure remains a separate assertion inventory.",
+      "rationale": "Native controls assert unauthorized and invalid-scope requests are typed and effect-free. One matrix over the mounted route table accounts for every operation and asserts which roles reach each control-plane operation. Operations with another credential, or none, are only named there, so no closure across all credential planes is claimed.",
       "ownerPath": "docs/specs/ci-coordinator-runtime/requirements.v1.json",
       "revisitWhen": "Reopen when any route, credential plane, request policy or port authority changes.",
       "bindings": [
+        {
+          "requirementId": "REQ-CI-CONTROL-001",
+          "witnessPath": "backend/tests/unit/api/http/test_control_plane_authority_matrix.py",
+          "assertion": "test_every_mounted_operation_declares_its_caller_authority",
+          "commandIds": [
+            "python.test"
+          ],
+          "executionModes": [
+            "pull-request",
+            "merge-group",
+            "manual"
+          ],
+          "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
+          "evidenceState": "configured-not-executed",
+          "sourceSha256": "a9712e0cbc65fe86c6007a9713a63b9e39a3172a208f89b2d3c9f94beb3648c8"
+        },
+        {
+          "requirementId": "REQ-CI-CONTROL-001",
+          "witnessPath": "backend/tests/unit/api/http/test_control_plane_authority_matrix.py",
+          "assertion": "test_only_the_declared_roles_reach_an_operation",
+          "commandIds": [
+            "python.test"
+          ],
+          "executionModes": [
+            "pull-request",
+            "merge-group",
+            "manual"
+          ],
+          "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
+          "evidenceState": "configured-not-executed",
+          "sourceSha256": "a9712e0cbc65fe86c6007a9713a63b9e39a3172a208f89b2d3c9f94beb3648c8"
+        },
         {
           "requirementId": "REQ-CI-RUNTIME-021",
           "witnessPath": "backend/tests/unit/api_contract/test_controls.py",
@@ -394,7 +426,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "e9bf3f77a85e2a91af57a7e84c3bd552ba36c7b7935ba64f06b0356ff0bd70e5"
+          "sourceSha256": "44bcf63ce419336d26a4928c3c6ce490df402157ee4ab7936a972de35af952fa"
         }
       ]
     },
@@ -698,7 +730,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "cc406a59d9fc97f4837021540cca7d50196ca4f2eb853a017344a02dd0dafe5d"
+          "sourceSha256": "95e89ab29f526472c9c966878ba39c6d91cb55f468efc10f2582af019e71909f"
         }
       ]
     },
@@ -2207,7 +2239,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "68eae32fe33678c232e42b77e9d17039dd3b370b60ce8681e948cd4f93293548"
+          "sourceSha256": "7cf57aa2cbe6fb41ecbd3986c6936627c1d98c7120984b3c64a9b43451ed9bf2"
         },
         {
           "requirementId": "REQ-CI-RUNTIME-005",
@@ -2397,7 +2429,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "87937e9186504b9b4545e6a389f2ee740998d6b95408d6f73739620a189b485b"
+          "sourceSha256": "953860977cb2045a2eb3ebf3b345d28e9491f81f3a6035db4419c99b798a4ce6"
         }
       ]
     },
@@ -2455,7 +2487,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "317fcba65d23083376702666c871ab2e947c46945443eedae8cdd645b38cef3a"
+          "sourceSha256": "2bf0dae46a305a02552092f22480127920a90768e236e272f28af1d0a40c72bf"
         }
       ]
     },
@@ -2542,7 +2574,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "d158062a883ec1ce62e3e297169a9079a8ee6a38a4de258982b6585d45a4549c"
+          "sourceSha256": "bb2cefd09e80d93cfb7450f6abede73181b32348c05c3dc9a9b8566da81d3e72"
         }
       ]
     },

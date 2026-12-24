@@ -22,6 +22,10 @@ class ConfigEpochStoreUnavailable(RuntimeError):
     """The config epoch capability cannot complete a store operation."""
 
 
+class ConfigEpochInadmissible(ConfigEpochStoreUnavailable):
+    """Current policy admission rejects the retained config epoch."""
+
+
 class ConfigEpochRepository(Protocol):
     async def register(self, draft: ValidatedEpochDraft) -> ConfigEpochRegistrationResult:
         pass

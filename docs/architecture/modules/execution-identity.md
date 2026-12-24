@@ -209,12 +209,11 @@ and includes that digest plus every non-catalog planning fact in `policyHash`.
 The catalog digest is a configured-policy identity only. It is not evidence of
 provider inventory completeness.
 
-Every verified planning-evidence payload embeds the complete configured
-`ValidationCatalog`. Config producer feasibility therefore measures the exact
-canonical catalog as a necessary byte lower bound: catalog overflow proves
-that the enclosing audit payload must overflow. Passing this lower bound does
-not prove that the complete payload fits, so runtime admission remains
-mandatory.
+A verified planning-evidence payload retains `validationCatalogHash` and the
+`configEpochId` of the immutable policy, not the catalog itself. Config producer
+feasibility limits the canonical size of the configured `ValidationCatalog` as a
+[plain product bound](config-control.md#9-producer-feasibility); it proves nothing
+about the audit payload, so runtime admission remains mandatory.
 
 `project_dynamic_ci_planning` exposes the shared immutable
 `ValidationCatalog` from `ci_coordinator.validation_contract`. It recomputes

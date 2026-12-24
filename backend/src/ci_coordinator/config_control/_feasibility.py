@@ -1,3 +1,9 @@
+"""Product limit on the canonical size of one configured validation catalog.
+
+The published v1 identifiers name an audit projection, but retained planning
+evidence holds only the catalog hash; no audit limit follows from this bound.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

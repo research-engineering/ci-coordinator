@@ -28,6 +28,12 @@ class TrustedWebhook:
     verifier_version: str = VERIFIER_VERSION
 
 
+def has_canonical_webhook_signature(headers: Mapping[str, HeaderValue]) -> bool:
+    """Check only the shape of the one signature field; it proves nothing about the body."""
+    signature, _ = _single_header_value(headers, SIGNATURE_HEADER)
+    return signature is not None and _is_canonical_signature(signature)
+
+
 def verify_webhook(
     headers: Mapping[str, HeaderValue],
     raw_body: bytes,

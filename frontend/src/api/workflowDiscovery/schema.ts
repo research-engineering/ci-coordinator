@@ -24,8 +24,10 @@ const nonNegativeInteger = z.number().int().min(0).max(MAX_SAFE_INTEGER);
 const identifier = boundedText(128);
 const text = boundedText(MAX_TEXT_BYTES);
 const nullableText = text.nullable();
+// The server reports an empty `if` as declared syntax, apart from an absent one.
+const condition = boundedText(MAX_TEXT_BYTES, true).nullable();
 const workflowPath = boundedText(MAX_WORKFLOW_PATH_BYTES).refine(
-  (value) => /^\.github\/workflows\/[^/]+\.(?:yml|yaml)$/.test(value),
+  (value) => /^\.github\/workflows\/[^/]*\.(?:yml|yaml)$/.test(value),
   "workflow path is not admitted",
 );
 const category = z.enum(["identity", "invocation", "graph", "authority", "execution", "semantics"]);
@@ -92,7 +94,7 @@ const matrixDimension = z.strictObject({
 });
 const step = z
   .strictObject({
-    condition: nullableText,
+    condition,
     hasRun: z.boolean(),
     index: nonNegativeInteger,
     name: nullableText,
@@ -108,7 +110,7 @@ const step = z
 const job = z
   .strictObject({
     concurrency: concurrency.nullable(),
-    condition: nullableText,
+    condition,
     environment: nullableText,
     jobId: boundedText(128),
     matrix: canonicalObjects(matrixDimension, (entry) => entry.name).nullable(),

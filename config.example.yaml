@@ -52,6 +52,8 @@ repository:
           cpuWeight: 1
           wallWeight: 1
           operatorWeight: 1
+  # Rules are validated and stored, but the running service does not evaluate them yet:
+  # it reports no missing or failed signal from this section (ROADMAP.md, CI-073).
   rules:
     - name: default-branch-full-check
       on:

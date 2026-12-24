@@ -22,10 +22,13 @@ export function admitWorkbenchScope(candidate: WorkbenchScope): WorkbenchScope |
   return workbenchScopeSchema.safeParse(candidate).success ? candidate : undefined;
 }
 
+const overloadSchema = z.strictObject({ error: z.literal("overloaded"), ok: z.literal(false) });
+
 export type WorkbenchResult =
   | { readonly kind: "ready"; readonly snapshot: WorkbenchSnapshot }
   | { readonly kind: "unauthenticated" }
   | { readonly kind: "forbidden" }
+  | { readonly kind: "overloaded" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "invalid-response" }
   | { readonly kind: "network-failure" };
@@ -48,7 +51,7 @@ export async function fetchWorkbenchSnapshot(
     );
     if (response.status === 401) return { kind: "unauthenticated" };
     if (response.status === 403) return { kind: "forbidden" };
-    if (response.status === 503) return { kind: "unavailable" };
+    if (response.status === 503) return await serviceFailure(response);
     if (response.status !== 200) return { kind: "invalid-response" };
     const snapshot = workbenchSnapshotSchema.parse(await response.json());
     if (
@@ -61,4 +64,10 @@ export async function fetchWorkbenchSnapshot(
   } catch (error) {
     return caughtFailure(error, signal);
   }
+}
+
+// Only the service itself reports overload; any other 503 body stays an outage.
+async function serviceFailure(response: Response): Promise<WorkbenchResult> {
+  const body: unknown = await response.json().catch(() => undefined);
+  return { kind: overloadSchema.safeParse(body).success ? "overloaded" : "unavailable" };
 }

@@ -6,7 +6,9 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from enum import StrEnum
+from string import punctuation
 from typing import Any, Final, cast, override
+from urllib.parse import quote
 
 import httpx2 as httpx
 from authlib.integrations.httpx_client import (  # type: ignore[import-untyped]
@@ -37,6 +39,7 @@ _MAXIMUM_TOKEN_RESPONSE_BYTES = 65_536
 _TOKEN_RESPONSE_LIMITS = JsonResourceLimits(max_depth=4, max_nodes=128)
 _CLIENT_AUTH_METHOD: Final = "client_secret_basic"
 _REJECTED_CODE_ERROR: Final = "invalid_grant"
+_FORM_DECODING_LITERALS: Final = " " + punctuation.replace("%", "").replace("+", "")
 
 
 class _HttpAdmissionFailure(RuntimeError):
@@ -140,6 +143,14 @@ class _BoundedOAuth2Client(AsyncOAuth2Client):  # type: ignore[misc]
             await response.aclose()
 
 
+def _basic_auth_secret(client_secret: str) -> str:
+    """Escape what the RFC 6749 section 2.3.1 form decoding of Basic credentials would change.
+
+    Every other secret keeps its exact bytes on the wire.
+    """
+    return quote(client_secret, safe=_FORM_DECODING_LITERALS)
+
+
 class _KeycloakHttpClient:
     def __init__(
         self,
@@ -154,7 +165,7 @@ class _KeycloakHttpClient:
             raise ValueError("Keycloak transport and outbound proxy are mutually exclusive")
         self._client = _BoundedOAuth2Client(
             client_id=client_id,
-            client_secret=client_secret,
+            client_secret=_basic_auth_secret(client_secret),
             token_endpoint_auth_method=_CLIENT_AUTH_METHOD,
             redirect_uri=redirect_uri,
             scope="openid",

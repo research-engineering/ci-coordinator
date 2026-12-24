@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
 import ci_coordinator.config_control as config_control
+from ci_coordinator.config_control import ValidatedEpochDraft, admit_policy_document
 from ci_coordinator.config_control.planning_projection import (
     __all__ as planning_projection_public_symbols,
 )
@@ -14,6 +18,7 @@ from ci_coordinator.planning_core import PlanningPolicy
 from ._epoch_support import (
     admitted_dynamic_epoch as _admitted_dynamic_epoch,
 )
+from ._epoch_support import dynamic_policy_source as _dynamic_policy_source
 
 
 def test_admitted_projection_binds_closed_catalog_to_planning_policy() -> None:
@@ -52,6 +57,61 @@ def test_projection_has_a_bounded_typed_public_contract() -> None:
         "ValidationObligation",
         "project_dynamic_ci_planning",
     } == set(planning_projection_public_symbols)
+
+
+def _hybrid(rules: list[dict[str, Any]]) -> None:
+    rules[0]["mode"] = "hybrid"
+
+
+def _wider_window(rules: list[dict[str, Any]]) -> None:
+    rules[0]["timing"] = {
+        "expectedSignalTimeoutSeconds": 7200,
+        "absenceVerificationWindowSeconds": 600,
+        "absencePollLookbackSeconds": 7200,
+        "lateFindingWindowSeconds": 172800,
+        "mutableDecisionWindowSeconds": 600,
+    }
+
+
+def _other_signal(rules: list[dict[str, Any]]) -> None:
+    rules[0]["expectedSignals"][0]["name"] = "Another CI"
+
+
+def _preceding_overlapping_rule(rules: list[dict[str, Any]]) -> None:
+    rules.insert(0, {**rules[0], "name": "first", "mode": "hybrid"})
+
+
+@pytest.mark.parametrize(
+    "change", [_hybrid, _wider_window, _other_signal, _preceding_overlapping_rule]
+)
+def test_policy_rules_change_the_epoch_but_no_runtime_planning_fact(
+    change: Callable[[list[dict[str, Any]]], None],
+) -> None:
+    # Rules are recorded, not evaluated. Evaluating them (ROADMAP CI-073) must also
+    # update the guides, the example policy and the proposal screen that say so.
+    baseline = _admitted_dynamic_epoch()
+    document = json.loads(_dynamic_policy_source())
+    change(document["repository"]["rules"])
+    changed = admit_policy_document(json.dumps(document).encode(), "json")
+    assert isinstance(changed, ValidatedEpochDraft)
+    assert changed.epoch_hash != baseline.epoch_hash
+
+    before, after = (project_dynamic_ci_planning(draft) for draft in (baseline, changed))
+    assert before is not None and after is not None
+    assert (
+        replace(
+            after,
+            _admitted_epoch=baseline,
+            epoch_id=baseline.epoch_id,
+            compiled_policy_hash=baseline.epoch_hash,
+        )
+        == before
+    )
+
+    document["repository"]["dynamicCi"] = None
+    observe_only = admit_policy_document(json.dumps(document).encode(), "json")
+    assert isinstance(observe_only, ValidatedEpochDraft)
+    assert project_dynamic_ci_planning(observe_only) is None
 
 
 def test_projection_rejects_compiled_catalog_with_copied_epoch_identity() -> None:

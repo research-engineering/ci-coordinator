@@ -70,6 +70,13 @@ The projection is public only from
 re-exported by the `config_control` package root, whose `__all__` is the frozen
 policy-admission result ABI owned by `policy-admission-result-profile.v1.json`.
 
+`contracts.py` declares `ScopeAuthorizer` beside `RepositoryScope`: the one port
+that answers whether an actor may use a repository scope. Every use case takes
+this port instead of a local copy. `ProposalReviewAuthorizer` (exact attested
+command) and `ActivityRepositoryAuthorizer` (activity error algebra) have the
+same shape but another meaning, so they stay separate. The port is outside the
+package root for the same ABI reason.
+
 ## 3. Admission Pipeline
 
 ```text
@@ -127,7 +134,7 @@ check order.
 | semantic predicates, pointer classes, path grammar, compatibility classifications  | `repository-policy-semantics.v1.json`              |
 | compiled policy structure                                                           | `compiled-repository-policy.schema.v1.json`        |
 | public result algebra, exact fields, identities, immutability, Python projection    | `policy-admission-result-profile.v1.json`          |
-| finite producer variants, sentinels, measurement, and feasibility failure           | `config-producer-feasibility-profile.v1.json`      |
+| configured catalog size limit, measurement, and feasibility failure                 | `config-producer-feasibility-profile.v1.json`      |
 | canonical JSON and SHA-256 bytes                                                    | `modules/kernel.md` and `kernel.canonical-json/v1` |
 
 The profile-owned `recursive-default-projection/v1` algorithm applies JSON
@@ -177,6 +184,14 @@ or events, before constructing the full host object. JSON receives a
 string-aware preflight before `json.loads`; YAML receives an event preflight
 before safe construction.
 
+YAML 1.2 defines only LF and CR as line breaks, while the admitted parser also
+ends a line at U+0085, U+2028 and U+2029, as YAML 1.1 did. A break inside a scalar
+could change a name, and a break inside a comment could turn its tail into a
+setting. Admission therefore rejects each raw occurrence in a YAML source with
+`parse.invalid_syntax` before it reads any event. This is an admitted monotonic
+strengthening: the escaped forms in a double-quoted scalar and the same characters
+in JSON strings keep their exact value.
+
 All collection cardinalities are schema-bounded. Under the kernel tree measure,
 the exact maximum normalized document contains 28,787 nodes; the profile limit
 32,768 admits the complete schema domain with 3,981 nodes of explicit slack.
@@ -203,6 +218,14 @@ Rule array order is therefore behavior and compilation preserves it. Rule names
 are unique and branch values within one rule are unique. Overlap between rules
 is legal and resolves by the explicit first-match relation; it is not silently
 reclassified as a set.
+
+`SelectedRule` defines how a consumer must read the rules; no runtime consumer
+exists yet. The running service interprets only `dynamicCi`. Rule mode, timing,
+expected signals and omitted signals are admitted, compiled, hashed, shown in a
+review diff and compared for equality by rollback coverage. Changing them changes
+no plan, provider request, reconciliation record or metric: reconciliation takes
+its signals from the issued plan and its windows from process settings. Rule
+evaluation is open work under [CI-073](../../../ROADMAP.md).
 
 An admitted epoch may have `dynamicCi = null`. That is ordinary observe-only
 state, not a projection error: the dynamic planner returns no candidate and the
@@ -257,7 +280,11 @@ This narrows the former admission language. Diagnostics retain
 parameters and the existing whitespace-diagnostic precedence. Historical bytes
 and hashes are never rewritten. Durable loads repeat source admission, so an
 old invalid pattern now requires explicit replacement instead of silent
-reinterpretation; the application takes its missing-active-candidate path.
+reinterpretation; the application takes its missing-active-candidate path. A
+reviewed proposal can
+[replace such an active epoch](config-epoch-lifecycle.md#41-inadmissible-active-epoch).
+Repeated loads of an unchanged epoch reuse the process-local decision defined in
+section 8.
 Direct callers bypassing re-admission are not thereby given a total recovery
 guarantee, and live signed fallback remains a separate qualification.
 
@@ -342,30 +369,57 @@ canonical normalized and compiled bytes, contract identities, and content
 identities. Every collection is transitively immutable. Its output bytes
 satisfy the profile limits before success returns.
 
-## 9. Producer Feasibility
-
-For the current dynamic-CI producer:
+`epoch_integrity.py` owns the durable-boundary proof that one draft is exactly
+what admission returns for its source. Admission is a pure function, so one
+backend process decides an equal draft once, whether it accepts or rejects it:
 
 ```text
-P = audit-json-resource-profile.v1.json
-Bp = audit-persistence-byte-profile.v1.json
-ConfigVariants(c) = every reachable selected, omitted, mixed, fallback,
-  advice, fixture-union, and context-present branch shape
-MinExternalEnvelope(v) = v with fixed-width identities preserved and every
-  externally owned variable string replaced by its valid minimum sentinel
-MaxConfigFloorBytes(c) =
-  max(length(canonical_json_utf8(MinExternalEnvelope(v)))
-      for v in ConfigVariants(c))
-
-NecessaryAdmission(c) requires:
-  MaxProducerNodes(c) <= P.maxNodes
-  and MaxConfigFloorBytes(c) <= Bp.maxPayloadCanonicalBytes
+Accept(D) iff admit_policy_document(source(D)) = D
+Decided(D) = the Accept(D) that this process completed and still retains | absent
 ```
 
-The profile owners supply constants; executable projection witnesses own the
-source-to-runtime relation. Exceeding the floor proves rejection is necessary.
-Passing it is not sufficient because external runtime strings remain unbounded
-by repository policy. Runtime audit admission remains mandatory.
+`Decided` compares a SHA-256 digest over every draft field, because the contract
+identities are stored columns that `epochId` does not bind. Changing any stored
+field therefore gives an undecided draft, which admission rejects. An admission
+that raises instead of returning decides nothing. The process keeps at most 1,024
+digests with their decisions, evicts the least recently used one, and retains no
+policy bytes. The isolated admission worker records its result, so registration
+does not repeat the same work on the event loop.
+
+The first load of an epoch that this process has neither admitted nor loaded
+still runs admission on the event loop: after a restart, or after eviction. That
+cost is accepted once per epoch and process, also for a retained epoch that
+admission now rejects. The single no-queue admission worker cannot serve reads,
+because concurrent plan requests would be refused and fall back to FullCI.
+
+## 9. Producer Feasibility
+
+`config-producer-feasibility-profile.v1.json` owns one product limit on the size
+of the configured catalog:
+
+```text
+CatalogBytes(c) = length(canonical_json_utf8(
+  {obligations, witnesses, executionProfiles} of compiled dynamicCi(c)))
+
+Feasible(c) iff dynamicCi(c) = null
+  or not planningEnabled(c)
+  or CatalogBytes(c) <= byteAdmission.limit
+```
+
+The limit bounds the catalog that every plan request loads, plans and verifies.
+It is not a consequence of audit storage. A planning-evidence audit payload
+retains `validationCatalogHash` and other identities, never the catalog, so its
+size does not grow with the catalog. The catalog itself stays recoverable from
+the immutable epoch that `configEpochId` names. Runtime audit admission is
+separate and remains mandatory.
+
+The `audit` words in the diagnostic code, rule, profile and projection
+identifiers, and the `proof` text of the published v1 profile, come from an
+earlier premise that the payload embeds the catalog. This section supersedes that
+premise. The identifiers and the profile bytes stay unchanged, because every
+retained epoch records the profile identity: a new version would make every
+active epoch [inadmissible](config-epoch-lifecycle.md#41-inadmissible-active-epoch).
+A later profile version must correct them together with a versioned reader.
 
 ## 10. Proof Obligations
 
@@ -398,6 +452,7 @@ ci_coordinator/config_control/_semantics.py
 ci_coordinator/config_control/_feasibility.py
 ci_coordinator/config_control/_compiler.py
 ci_coordinator/config_control/_admission.py
+ci_coordinator/config_control/epoch_integrity.py
 ci_coordinator/config_control/planning_projection.py
 ci_coordinator/config_control/_resources.py
 ci_coordinator/config_control/resources/*.json
@@ -414,7 +469,7 @@ ordering law.
 `_rules.py` owns input structural admission, recursive default projection,
 normalized validation, and required normalized pointers. `_semantics.py` owns
 only predicates and diagnostics from the semantics profile. `_feasibility.py`
-owns only the finite producer-recipe projection, resource measurement, and
+owns only the configured catalog projection, its size measurement, and the
 feasibility diagnostic from the producer-feasibility profile. Parser support
 contains no normalized-policy DTO. `planning_projection.py` owns only the
 verified compiled-epoch to typed-planning projection; it neither parses source

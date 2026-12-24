@@ -130,6 +130,7 @@ type CiEconomicsErrorCode = Literal[
     "unauthenticated",
     "forbidden",
     "not_found",
+    "overloaded",
     "unavailable",
 ]
 

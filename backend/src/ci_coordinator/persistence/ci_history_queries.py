@@ -11,6 +11,7 @@ from ci_coordinator.persistence._schema_ci_history_control import (
     ci_history_rechecks,
     ci_history_scans,
 )
+from ci_coordinator.persistence.canonical_row import decoding_stored_row
 from ci_coordinator.persistence.ci_history_control_codec import (
     decode_history_dataset,
     decode_history_scan,
@@ -73,6 +74,11 @@ async def history_status(connection: AsyncConnection, scope: RepositoryScope) ->
     row = (await connection.execute(statement)).mappings().one_or_none()
     if row is None:
         raise ValueError("history defaults are unavailable")
+    return _decode_status(row, scope)
+
+
+@decoding_stored_row()
+def _decode_status(row: RowMapping, scope: RepositoryScope) -> HistoryStatus:
     return HistoryStatus(
         scope,
         decode_history_defaults(_columns(row, ci_history_defaults, "defaults")),

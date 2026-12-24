@@ -91,6 +91,7 @@ def test_security_repository_and_export_share_one_nonqueuing_budget() -> None:
             await middleware(_scope("/api/v1/activity/security/export"), receive, send)
             assert calls == 4
             assert messages[0]["status"] == 503
+            assert messages[1]["body"] == b'{"ok":false,"error":"overloaded"}'
         finally:
             release.set()
             await asyncio.gather(*pending)

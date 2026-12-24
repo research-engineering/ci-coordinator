@@ -1,7 +1,6 @@
 from typing import Protocol
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadUnavailable,
 )
@@ -22,6 +21,7 @@ from ci_coordinator.ci_economics.catalog import require_catalog_digest, require_
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.ci_economics.reports import require_report_sample_key
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.kernel.canonical_json import MAX_SAFE_JSON_INTEGER
 
 type BudgetAccessFailure = CiEconomicsReadForbidden | CiEconomicsReadUnavailable
@@ -51,7 +51,7 @@ class CiEconomicsBudgetUseCase(Protocol):
 
 
 class CiEconomicsBudgetService:
-    def __init__(self, *, authorizer: CiEconomicsAuthorizer, store: BudgetPolicyStore) -> None:
+    def __init__(self, *, authorizer: ScopeAuthorizer, store: BudgetPolicyStore) -> None:
         self._authorizer = authorizer
         self._store = store
 
@@ -68,7 +68,7 @@ class CiEconomicsBudgetService:
             return result
         if type(result) is BudgetPolicyCommitted and result.policy == command.next_policy:
             return result
-        return CiEconomicsReadUnavailable()
+        raise RuntimeError("budget store returned an undeclared or foreign outcome")
 
     async def list_policies(self, *, actor: str, scope: RepositoryScope) -> BudgetPolicyListResult:
         if type(scope) is not RepositoryScope:
@@ -87,9 +87,11 @@ class CiEconomicsBudgetService:
                 for policy in policies
             )
         ):
-            return CiEconomicsReadUnavailable()
+            raise RuntimeError("budget store returned undeclared or foreign policies")
         keys = tuple(policy.policy_key for policy in policies)
-        return policies if keys == tuple(sorted(set(keys))) else CiEconomicsReadUnavailable()
+        if keys != tuple(sorted(set(keys))):
+            raise RuntimeError("budget store returned repeated or unordered policies")
+        return policies
 
     async def list_signals(
         self,
@@ -144,5 +146,5 @@ class CiEconomicsBudgetService:
                 for item in page.items
             )
         ):
-            return CiEconomicsReadUnavailable()
+            raise RuntimeError("budget store returned an undeclared or foreign signal page")
         return page

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
+from typing import Literal
 
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse, Response
@@ -10,6 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from ci_coordinator.api.http.correlation import scope_correlation_id
 from ci_coordinator.api.http.dependencies import ObservabilityRouteDependencies
 from ci_coordinator.api.http.model_contracts import ResponseModel
+from ci_coordinator.api.http.security import WWW_AUTHENTICATE_HEADER, WWW_AUTHENTICATE_OPENAPI
 from ci_coordinator.observability import health
 
 HEALTH_PATH = "/healthz"
@@ -28,6 +30,11 @@ class ReadinessResponse(HealthResponse):
     pass
 
 
+class MetricsUnavailableResponse(ResponseModel):
+    ok: Literal[False]
+    error: Literal["unavailable"]
+
+
 def build_observability_router(dependencies: ObservabilityRouteDependencies) -> APIRouter:
     router = APIRouter()
 
@@ -43,9 +50,15 @@ def build_observability_router(dependencies: ObservabilityRouteDependencies) -> 
     @router.get(
         VERSIONED_READINESS_PATH,
         response_model=ReadinessResponse,
+        responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ReadinessResponse}},
         operation_id="get_versioned_readiness",
     )
-    @router.get(READINESS_PATH, response_model=ReadinessResponse, operation_id="get_readiness")
+    @router.get(
+        READINESS_PATH,
+        response_model=ReadinessResponse,
+        responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ReadinessResponse}},
+        operation_id="get_readiness",
+    )
     async def get_readiness() -> JSONResponse:
         readiness = await dependencies.readiness()
         response = ReadinessResponse(
@@ -69,7 +82,15 @@ def build_observability_router(dependencies: ObservabilityRouteDependencies) -> 
             200: {
                 "content": {"text/plain": {}},
                 "description": "Prometheus text exposition.",
-            }
+            },
+            401: {
+                "description": "The metrics bearer is missing or wrong. The body is empty.",
+                "headers": WWW_AUTHENTICATE_OPENAPI,
+            },
+            503: {
+                "model": MetricsUnavailableResponse,
+                "description": "The deadline expired, or the exposition failed with an empty body.",
+            },
         },
     )
     async def get_metrics(request: Request) -> Response:
@@ -77,10 +98,7 @@ def build_observability_router(dependencies: ObservabilityRouteDependencies) -> 
         if authenticator is not None and not authenticator.authenticate(request):
             return Response(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                headers={
-                    "Cache-Control": "no-store",
-                    "WWW-Authenticate": "Bearer",
-                },
+                headers={"Cache-Control": "no-store", **WWW_AUTHENTICATE_HEADER},
             )
         try:
             snapshot = dependencies.metrics.snapshot()

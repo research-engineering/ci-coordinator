@@ -81,16 +81,22 @@ def test_source_schema_rejects_a_path_that_the_output_schema_cannot_represent() 
         parse_target_artifacts_source(_bytes(source))
 
 
-def test_source_schema_and_decoder_reject_a_backslash_in_a_workflow_path() -> None:
+def test_decoders_reject_a_backslash_that_the_published_schemas_still_admit() -> None:
+    """A published schema version keeps its domain; the decoder is the narrower owner."""
     content = SOURCE_PATH.read_bytes()
     workflow = b".github/workflows/ci-coordinator-bootstrap.yml"
     assert workflow in content
     foreign = content.replace(workflow, b".github/workflows/nested\\\\bootstrap.yml")
 
-    assert _schema_valid("target-artifacts-source.schema.v1.json", json.loads(content))
-    assert not _schema_valid("target-artifacts-source.schema.v1.json", json.loads(foreign))
+    assert _schema_valid("target-artifacts-source.schema.v1.json", json.loads(foreign))
     with pytest.raises(TargetArtifactsAdmissionError):
         parse_target_artifacts_source(foreign)
+
+    registry = render_target_artifacts(parse_target_artifacts_source(content)).execution_registry
+    assert parse_target_execution_registry(registry) is not None
+    foreign = registry.replace(workflow, b".github/workflows/nested\\\\bootstrap.yml")
+    assert _schema_valid("target-execution-registry.schema.v1.json", json.loads(foreign))
+    assert parse_target_execution_registry(foreign) is None
 
 
 def test_graph_decoder_admits_a_complete_large_repository_projection() -> None:

@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import Field, field_validator
 
 from ci_coordinator.api.http.body_limits import BodyLimitPolicy
+from ci_coordinator.api.http.contracts import ErrorBody, InvalidRequestBody, browser_failure
 from ci_coordinator.api.http.control_plane_authentication import (
     authenticate_and_admit_roles,
     cookie_values,
@@ -55,6 +56,7 @@ REPOSITORY_ATTESTATION_PUBLIC_REQUEST_LIMITS = (
 )
 
 _WORKBENCH_PATH = "/workbench"
+_GITHUB_ISSUER = "https://github.com/login/oauth"
 _NO_STORE = {"Cache-Control": "no-store"}
 _CALLBACK_QUERY_CONTRACT = {
     "parameters": [
@@ -69,6 +71,12 @@ _CALLBACK_QUERY_CONTRACT = {
             "in": "query",
             "required": True,
             "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"},
+        },
+        {
+            "name": "iss",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string", "const": _GITHUB_ISSUER},
         },
     ]
 }
@@ -127,10 +135,12 @@ type RepositoryAttestationErrorCode = Literal[
     "epoch_conflict",
     "forbidden",
     "invalid_callback",
+    "invalid_request",
     "operation_conflict",
     "overloaded",
     "rate_limited",
     "replayed",
+    "reviewer_forbidden",
     "stale",
     "unauthenticated",
     "unavailable",
@@ -160,6 +170,7 @@ def build_repository_attestation_router(
             status.HTTP_403_FORBIDDEN: {"model": RepositoryAttestationErrorResponse},
             status.HTTP_409_CONFLICT: {"model": RepositoryAttestationErrorResponse},
             status.HTTP_413_CONTENT_TOO_LARGE: {"model": RepositoryAttestationErrorResponse},
+            status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": InvalidRequestBody},
             status.HTTP_503_SERVICE_UNAVAILABLE: {"model": RepositoryAttestationErrorResponse},
         },
     )
@@ -249,16 +260,21 @@ def build_repository_attestation_router(
         status_code=status.HTTP_303_SEE_OTHER,
         responses={
             status.HTTP_303_SEE_OTHER: {"description": "Return to the workbench."},
-            status.HTTP_400_BAD_REQUEST: {"model": RepositoryAttestationErrorResponse},
+            status.HTTP_400_BAD_REQUEST: browser_failure(RepositoryAttestationErrorResponse),
             status.HTTP_401_UNAUTHORIZED: {
-                "model": RepositoryAttestationErrorResponse,
+                **browser_failure(RepositoryAttestationErrorResponse),
                 "headers": WWW_AUTHENTICATE_OPENAPI,
             },
-            status.HTTP_403_FORBIDDEN: {"model": RepositoryAttestationErrorResponse},
-            status.HTTP_409_CONFLICT: {"model": RepositoryAttestationErrorResponse},
-            status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": RepositoryAttestationErrorResponse},
-            status.HTTP_429_TOO_MANY_REQUESTS: {"model": RepositoryAttestationErrorResponse},
-            status.HTTP_503_SERVICE_UNAVAILABLE: {"model": RepositoryAttestationErrorResponse},
+            status.HTTP_403_FORBIDDEN: browser_failure(RepositoryAttestationErrorResponse),
+            status.HTTP_409_CONFLICT: browser_failure(RepositoryAttestationErrorResponse),
+            status.HTTP_422_UNPROCESSABLE_CONTENT: browser_failure(
+                RepositoryAttestationErrorResponse
+            ),
+            status.HTTP_429_TOO_MANY_REQUESTS: browser_failure(RepositoryAttestationErrorResponse),
+            status.HTTP_500_INTERNAL_SERVER_ERROR: browser_failure(ErrorBody),
+            status.HTTP_503_SERVICE_UNAVAILABLE: browser_failure(
+                RepositoryAttestationErrorResponse
+            ),
         },
         openapi_extra=_CALLBACK_QUERY_CONTRACT,
     )
@@ -280,7 +296,17 @@ def build_repository_attestation_router(
         principal = admission.principal
         query = _exact_callback_query(request)
         transactions = cookie_values(request, dependencies.transaction_cookie_name)
-        if type(principal) is not KeycloakHumanPrincipal or query is None or len(transactions) != 1:
+        if type(principal) is not KeycloakHumanPrincipal or len(transactions) != 1:
+            return _error(status.HTTP_400_BAD_REQUEST, "invalid_callback")
+        if query is None:
+            # GitHub also returns here without a code when the reviewer cancels.
+            state = _abandoned_state(request)
+            if state is not None:
+                await dependencies.service.abandon(
+                    principal=principal,
+                    transaction_cookie=transactions[0],
+                    state=state,
+                )
             return _error(status.HTTP_400_BAD_REQUEST, "invalid_callback")
         outcome = await dependencies.service.complete(
             principal=principal,
@@ -290,6 +316,8 @@ def build_repository_attestation_router(
         )
         if outcome.state == "invalid":
             response: Response = _error(status.HTTP_400_BAD_REQUEST, "invalid_callback")
+        elif outcome.state == "reviewer_forbidden":
+            response = _error(status.HTTP_400_BAD_REQUEST, "reviewer_forbidden")
         elif outcome.state == "replayed":
             response = _error(status.HTTP_409_CONFLICT, "replayed")
         elif outcome.state == "unavailable":
@@ -367,9 +395,11 @@ def _admission_error(admission: object) -> JSONResponse | None:
 
 def _exact_callback_query(request: Request) -> tuple[str, str] | None:
     pairs = request.query_params.multi_items()
-    if len(pairs) != 2 or {name for name, _ in pairs} != {"code", "state"}:
-        return None
     values = dict(pairs)
+    if len(values) != len(pairs) or values.keys() - {"iss"} != {"code", "state"}:
+        return None
+    if values.get("iss", _GITHUB_ISSUER) != _GITHUB_ISSUER:
+        return None
     code = values["code"]
     state = values["state"]
     if (
@@ -382,6 +412,14 @@ def _exact_callback_query(request: Request) -> tuple[str, str] | None:
     ):
         return None
     return code, state
+
+
+def _abandoned_state(request: Request) -> str | None:
+    """Return the state of an unusable callback unless it names another issuer."""
+    states = request.query_params.getlist("state")
+    if len(states) != 1 or request.query_params.getlist("iss") not in ([], [_GITHUB_ISSUER]):
+        return None
+    return states[0]
 
 
 def _error(status_code: int, error: RepositoryAttestationErrorCode) -> JSONResponse:

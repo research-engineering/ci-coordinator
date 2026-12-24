@@ -202,6 +202,48 @@ def test_yaml_syntax_locations_use_profile_owned_scalar_units(
     )
 
 
+@pytest.mark.parametrize("character", ["\x85", "\u2028", "\u2029"], ids=["nel", "ls", "ps"])
+@pytest.mark.parametrize(
+    ("template", "line", "column"),
+    [
+        ("{a: 1, # note<break>b: 2\n}\n", 1, 14),
+        ("a: first<break>  second\n", 1, 9),
+        ("a:\r\n  'first<break>second'\n", 2, 9),
+        ('"first<break>second": 1\n', 1, 7),
+    ],
+    ids=["comment", "plain", "single-quoted", "key"],
+)
+def test_yaml_rejects_line_breaks_that_yaml_1_2_does_not_define(
+    character: str,
+    template: str,
+    line: int,
+    column: int,
+) -> None:
+    assert_failure(
+        policy_failure(template.replace("<break>", character).encode(), "yaml-1.2"),
+        "parse.invalid_syntax",
+        parameters={"format": "yaml-1.2", "line": line, "column": column},
+    )
+
+
+@pytest.mark.parametrize(
+    ("escape", "character"),
+    [
+        ("\\N", "\x85"),
+        ("\\L", "\u2028"),
+        ("\\P", "\u2029"),
+        ("\\x85", "\x85"),
+        ("\\u2028", "\u2028"),
+        ("\\u2029", "\u2029"),
+    ],
+)
+def test_escaped_line_separators_keep_their_exact_scalar(escape: str, character: str) -> None:
+    source = f'"first{escape}second"\n'.encode()
+    assert parsed_value(parse_policy_document(source, "yaml-1.2")) == f"first{character}second"
+    raw = f'"first{character}second"'.encode()
+    assert parsed_value(parse_policy_document(raw, "json")) == f"first{character}second"
+
+
 def test_yaml_duplicate_detection_uses_folded_unicode_scalars() -> None:
     source = f'"\\uD83D\\uDE00": 1\n"{chr(0x1F600)}": 2\n'.encode()
     assert_failure(policy_failure(source, "yaml-1.2"), "parse.duplicate_key")

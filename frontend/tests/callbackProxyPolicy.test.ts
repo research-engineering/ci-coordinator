@@ -8,6 +8,7 @@ function query(fields: Record<string, string>) {
   return new URLSearchParams(fields).toString();
 }
 const valid = { code: "one", state, iss: "https://identity.example/realms/operators" };
+const githubIssuer = "https://github.com/login/oauth";
 
 test.each([1, 1024])("Keycloak forwards %i Unicode codepoints with a required issuer", (length) => {
   expect(
@@ -86,9 +87,23 @@ test.each([
   { code: "\u00e9", state },
   { code: "one", state: `${state}\n` },
   { code: "one", state, iss: valid.iss },
+  { code: "one", state, iss: "" },
+  { code: "one", state, iss: `${githubIssuer}/` },
   { code: "one", state, session_state: "x" },
-])("GitHub rejects Keycloak-only or invalid fields %j", (fields) => {
+  { code: "one", state, iss: githubIssuer, session_state: "x" },
+  { state, iss: githubIssuer },
+  { code: "one", iss: githubIssuer },
+])("GitHub rejects Keycloak-only or invalid fields %j", (fields: Record<string, string>) => {
   expect(proxyRequestIsAdmitted("GET", `${github}?${query(fields)}`)).toBe(false);
+});
+test("GitHub forwards its optional exact issuer once", () => {
+  const callback = `${github}?${query({ code: "one", state, iss: githubIssuer })}`;
+  expect(proxyRequestIsAdmitted("GET", callback)).toBe(true);
+  for (const name of ["iss", "%69ss"]) {
+    expect(
+      proxyRequestIsAdmitted("GET", `${callback}&${name}=${encodeURIComponent(githubIssuer)}`),
+    ).toBe(false);
+  }
 });
 test.each(["POST", "PUT", "DELETE", undefined])("callbacks reject method %s", (method) => {
   expect(proxyRequestIsAdmitted(method, `${keycloak}?${query(valid)}`)).toBe(false);

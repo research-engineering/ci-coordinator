@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Literal, Protocol
 
 from ci_coordinator.config_control import RepositoryScope, ValidatedEpochDraft
+from ci_coordinator.config_epochs import InadmissibleActiveConfigEpoch
 from ci_coordinator.kernel import Clock
 from ci_coordinator.proposal_review import (
     ProposalReviewAttestationConflict,
@@ -24,6 +25,7 @@ from ci_coordinator.proposal_review import (
     SemanticDiffLimitExceeded,
     compare_policy_drafts,
     prepare_proposal_review,
+    replace_inadmissible_policy,
 )
 from ci_coordinator.workflow_discovery import (
     WorkflowDiscoveryCompleted,
@@ -154,9 +156,13 @@ class ProposalReviewService:
             return ProposalReviewOutcome("stale")
 
         try:
-            semantic_diff = compare_policy_drafts(
-                None if active is None else active.draft,
-                proposal.admission,
+            semantic_diff = (
+                replace_inadmissible_policy(active.active, proposal.admission)
+                if isinstance(active, InadmissibleActiveConfigEpoch)
+                else compare_policy_drafts(
+                    None if active is None else active.draft,
+                    proposal.admission,
+                )
             )
         except SemanticDiffLimitExceeded:
             return ProposalReviewOutcome("diff_limit")

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from contextlib import suppress
 from dataclasses import dataclass
 from typing import cast
 
@@ -29,6 +28,15 @@ class _Snapshot:
     obtained_at: float
 
 
+@dataclass(frozen=True, slots=True)
+class _FailedRefresh:
+    reason: JwksUnavailable
+    failed_at: float
+
+
+type _RefreshResult = _Snapshot | _FailedRefresh
+
+
 class CachingJwksProvider:
     """Return only a current matching key set; stale keys are never a fallback."""
 
@@ -43,7 +51,7 @@ class CachingJwksProvider:
         self._config = config
         self._lock = asyncio.Lock()
         self._snapshot: _Snapshot | None = None
-        self._refresh_task: asyncio.Task[_Snapshot | JwksUnavailable] | None = None
+        self._refresh_task: asyncio.Task[_RefreshResult] | None = None
         self._refresh_allowed_at = 0.0
         self._closed = False
 
@@ -57,6 +65,7 @@ class CachingJwksProvider:
             snapshot = self._matching_snapshot(key_id, now)
             if snapshot is not None:
                 return snapshot.key_set
+            self._retire_failed_refresh()
             task = self._refresh_task
             if task is None:
                 if now < self._refresh_allowed_at:
@@ -74,6 +83,7 @@ class CachingJwksProvider:
                 return _unavailable("fetch_unavailable", "JWKS provider is closed")
             if self._has_current_snapshot(now):
                 return None
+            self._retire_failed_refresh()
             task = self._refresh_task
             if task is None:
                 if now < self._refresh_allowed_at:
@@ -85,29 +95,27 @@ class CachingJwksProvider:
         async with self._lock:
             if self._has_current_snapshot(self._clock.now()):
                 return None
-        if isinstance(refresh_result, JwksUnavailable):
-            return refresh_result
+        if isinstance(refresh_result, _FailedRefresh):
+            return refresh_result.reason
         return _unavailable("fetch_unavailable", "JWKS snapshot is no longer current")
 
     async def aclose(self) -> None:
         """Stop the shared refresh owner and reject every later lookup."""
         async with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            self._snapshot = None
             task = self._refresh_task
-            self._refresh_task = None
-        if task is not None and not task.done():
-            task.cancel()
+            if not self._closed:
+                self._closed = True
+                self._snapshot = None
+                if task is not None:
+                    task.cancel()
         if task is not None:
-            with suppress(asyncio.CancelledError):
-                await task
+            # Waiting never absorbs a cancellation of the closer itself, such as its deadline.
+            await asyncio.wait({task})
 
     async def _settle_refresh(
         self,
-        task: asyncio.Task[_Snapshot | JwksUnavailable],
-        refresh_result: _Snapshot | JwksUnavailable,
+        task: asyncio.Task[_RefreshResult],
+        refresh_result: _RefreshResult,
         key_id: str,
     ) -> ActionsOidcJwkSet | JwksUnavailable:
         await self._publish_refresh(task, refresh_result)
@@ -116,27 +124,39 @@ class CachingJwksProvider:
             snapshot = self._matching_snapshot(key_id, now)
             if snapshot is not None:
                 return snapshot.key_set
-        if isinstance(refresh_result, JwksUnavailable):
-            return refresh_result
+        if isinstance(refresh_result, _FailedRefresh):
+            return refresh_result.reason
         return _unavailable("signing_key_unavailable", "OIDC signing key is unavailable")
 
     async def _publish_refresh(
         self,
-        task: asyncio.Task[_Snapshot | JwksUnavailable],
-        refresh_result: _Snapshot | JwksUnavailable,
+        task: asyncio.Task[_RefreshResult],
+        refresh_result: _RefreshResult,
     ) -> None:
-        now = self._clock.now()
         async with self._lock:
             if self._closed or self._refresh_task is not task:
                 return
-            self._refresh_task = None
-            if isinstance(refresh_result, _Snapshot):
-                self._snapshot = refresh_result
-                self._refresh_allowed_at = (
-                    refresh_result.obtained_at + self._config.minimum_refresh_interval_seconds
-                )
-            else:
-                self._refresh_allowed_at = now + self._config.failure_backoff_seconds
+            self._settle_refresh_task(refresh_result)
+
+    def _retire_failed_refresh(self) -> None:
+        """Settle a failure that every waiter abandoned, so its age cannot renew the backoff."""
+        task = self._refresh_task
+        if task is not None and task.done():
+            refresh_result = task.result()
+            if isinstance(refresh_result, _FailedRefresh):
+                self._settle_refresh_task(refresh_result)
+
+    def _settle_refresh_task(self, refresh_result: _RefreshResult) -> None:
+        self._refresh_task = None
+        if isinstance(refresh_result, _Snapshot):
+            self._snapshot = refresh_result
+            self._refresh_allowed_at = (
+                refresh_result.obtained_at + self._config.minimum_refresh_interval_seconds
+            )
+        else:
+            self._refresh_allowed_at = (
+                refresh_result.failed_at + self._config.failure_backoff_seconds
+            )
 
     def _matching_snapshot(self, key_id: str, now: float) -> _Snapshot | None:
         snapshot = self._snapshot
@@ -157,7 +177,13 @@ class CachingJwksProvider:
             < snapshot.obtained_at + self._config.maximum_cache_age_seconds
         )
 
-    async def _refresh(self) -> _Snapshot | JwksUnavailable:
+    async def _refresh(self) -> _RefreshResult:
+        result = await self._fetch_snapshot()
+        if isinstance(result, JwksUnavailable):
+            return _FailedRefresh(result, self._clock.now())
+        return result
+
+    async def _fetch_snapshot(self) -> _Snapshot | JwksUnavailable:
         try:
             result = await self._transport.fetch()
             obtained_at = self._clock.now()

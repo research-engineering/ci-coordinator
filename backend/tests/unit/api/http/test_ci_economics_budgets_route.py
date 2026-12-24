@@ -261,10 +261,7 @@ def test_connected_budget_routes_share_owned_no_queue_admission(mutation: bool) 
                             "POST" if mutation else "GET", path, json=_BODY if mutation else None
                         )
                     assert response.status_code == 503
-                    assert response.json() == {
-                        "ok": False,
-                        "error": "overloaded" if mutation else "unavailable",
-                    }
+                    assert response.json() == {"ok": False, "error": "overloaded"}
                     assert calls == capacity
             finally:
                 release.set()

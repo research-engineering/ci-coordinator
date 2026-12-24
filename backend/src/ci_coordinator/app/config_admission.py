@@ -10,13 +10,9 @@ from ci_coordinator.config_control import (
     PolicyAdmissionResult,
     PolicyDiagnostic,
     PolicySourceFormat,
-    RepositoryScope,
     ValidatedEpochDraft,
 )
-
-
-class ConfigScopeAuthorizer(Protocol):
-    async def allows_scope(self, *, actor: str, scope: RepositoryScope) -> bool: ...
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 
 
 class PolicyAdmissionUnavailable(RuntimeError):
@@ -85,7 +81,7 @@ class ConfigAdmissionService:
     def __init__(
         self,
         *,
-        authorizer: ConfigScopeAuthorizer,
+        authorizer: ScopeAuthorizer,
         policy_admission: PolicyAdmission,
     ) -> None:
         self._authorizer = authorizer

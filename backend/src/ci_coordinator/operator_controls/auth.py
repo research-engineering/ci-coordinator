@@ -63,3 +63,28 @@ class ControlPlaneScopeAuthorizer:
         if type(allowed) is not bool:
             raise RepositoryAccessUnavailable()
         return allowed
+
+
+class DocumentValidationScopeAuthorizer:
+    """Authorize the scope named by a policy document without provider I/O.
+
+    This is not repository access: every operation that reads or changes repository
+    state must use `ControlPlaneScopeAuthorizer`. App scope mode has no local
+    repository set, so there `allowed_scopes` is None and any administrator may validate.
+    """
+
+    def __init__(
+        self,
+        *,
+        actor_authority: ActorAuthority,
+        allowed_scopes: frozenset[RepositoryScope] | None,
+    ) -> None:
+        if allowed_scopes is not None and type(allowed_scopes) is not frozenset:
+            raise ValueError("document validation requires frozen repository scopes")
+        self._actor_authority = actor_authority
+        self._allowed_scopes = allowed_scopes
+
+    async def allows_scope(self, *, actor: str, scope: RepositoryScope) -> bool:
+        return self._actor_authority.is_administrator(actor) and (
+            self._allowed_scopes is None or scope in self._allowed_scopes
+        )

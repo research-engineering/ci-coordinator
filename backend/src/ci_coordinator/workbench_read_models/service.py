@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.workbench_read_models.model import (
     ReplayView,
     RepositoryWorkbenchSnapshot,
@@ -13,7 +14,6 @@ from ci_coordinator.workbench_read_models.model import (
 from ci_coordinator.workbench_read_models.ports import (
     ReplayVerification,
     ReplayVerificationProbe,
-    WorkbenchAuthorizer,
     WorkbenchReadError,
     WorkbenchRepository,
 )
@@ -23,7 +23,7 @@ class RepositoryWorkbenchService:
     def __init__(
         self,
         *,
-        authorizer: WorkbenchAuthorizer,
+        authorizer: ScopeAuthorizer,
         repository: WorkbenchRepository,
         replay_probe: ReplayVerificationProbe,
     ) -> None:

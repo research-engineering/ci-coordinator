@@ -112,6 +112,7 @@ export const governanceObservationErrorSchema: z.ZodType<GovernanceObservationEr
     error: z.enum([
       "unauthenticated",
       "forbidden",
+      "overloaded",
       "unavailable",
       "rate_limited",
       "not_found",

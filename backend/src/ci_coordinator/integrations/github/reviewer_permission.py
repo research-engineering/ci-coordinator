@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.control_plane_identity import GitHubReviewerEvidence, ReviewerPermission
@@ -23,6 +24,7 @@ from ci_coordinator.integrations.github.app_transport_profile import GITHUB_API_
 from ci_coordinator.integrations.github.contracts import GitHubOutcome
 from ci_coordinator.proposal_review import GitHubReviewerRejected, GitHubReviewerUnavailable
 
+_BUILT_IN_ROLES = frozenset({"admin", "maintain", "none", "read", "triage", "write"})
 _LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 
 
@@ -128,7 +130,13 @@ async def _resolve_reviewer(
     observed_id = None if user is None else positive_safe_integer(user.get("id"))
     observed_login = None if user is None else user.get("login")
     permission = (
-        None if value is None else _permission(value.get("permission"), value.get("role_name"))
+        None
+        if value is None or user is None
+        else _permission(
+            value.get("permission"),
+            value.get("role_name"),
+            object_or_none(user.get("permissions")),
+        )
     )
     if observed_id != reviewer_user_id or observed_login != reviewer_login or permission is None:
         raise GitHubReviewerRejected("GitHub reviewer permission changed or is unavailable")
@@ -139,9 +147,20 @@ async def _resolve_reviewer(
     )
 
 
-def _permission(permission: object, role_name: object) -> ReviewerPermission | None:
+def _permission(
+    permission: object,
+    role_name: object,
+    base_permissions: Mapping[str, object] | None,
+) -> ReviewerPermission | None:
     if role_name == "admin" and permission == "admin":
         return "admin"
     if role_name == "maintain" and permission == "write":
+        return "maintain"
+    if type(role_name) is not str or role_name in _BUILT_IN_ROLES or base_permissions is None:
+        return None
+    # A custom role has its own name; only the explicit base permission can prove its level.
+    if permission == "admin" and base_permissions.get("admin") is True:
+        return "admin"
+    if permission == "write" and base_permissions.get("maintain") is True:
         return "maintain"
     return None

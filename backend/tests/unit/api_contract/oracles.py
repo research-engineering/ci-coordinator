@@ -165,6 +165,8 @@ def _validate_policy_response(response: Response, ports: Ports) -> None:
                     "phase": item.phase,
                     "ruleId": item.rule_id,
                     "instancePointer": item.instance_pointer,
+                    "line": item.parameters.get("line"),
+                    "column": item.parameters.get("column"),
                 }
                 for item in admitted
             ],

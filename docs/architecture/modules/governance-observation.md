@@ -133,6 +133,7 @@ validated runtime configuration and equivalent resource witnesses.
 | provider 404                                            | not found                                |
 | documented rate limit                                   | rate limited with bounded retry metadata |
 | provider timeout, TLS, DNS, or non-success              | unavailable                              |
+| concurrent GitHub-backed reads at their limit           | overloaded before provider I/O           |
 | caller or task cancellation                             | propagated; no observation               |
 | missing API-version provenance                          | provider binding mismatch                |
 | provider identity cannot form the admitted request path | malformed provider response              |

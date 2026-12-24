@@ -52,7 +52,10 @@ from ci_coordinator.observability import (
     RuntimeDiagnosticObserver,
     RuntimeMetrics,
 )
-from ci_coordinator.operator_controls.auth import RepositoryAccessReader
+from ci_coordinator.operator_controls.auth import (
+    ControlPlaneScopeAuthorizer,
+    RepositoryAccessReader,
+)
 from ci_coordinator.persistence.activity_repository import PostgresActivityStore
 from ci_coordinator.persistence.ci_history_adapters import TransactionalHistoryStore
 from ci_coordinator.persistence.ci_observation_adapters import TransactionalObservationStore
@@ -94,6 +97,7 @@ from ci_coordinator.runtime_settings.contracts import (
 from ci_coordinator.runtime_settings.contracts import (
     is_workflow_path_identity as settings_workflow_path_is_admitted,
 )
+from ci_coordinator.workflow_discovery import WorkflowDiscoveryService
 
 EXAMPLE_KEYCLOAK_ISSUER = "https://auth.example.test/realms/coordinator"
 GITHUB_REVIEWER_CLIENT_ID = "Iv1SyntheticClient01"
@@ -289,6 +293,27 @@ def test_observation_composes_background_membership_and_independent_bounds(
     assert routes.activity.service._observer is cleanup._store
     assert routes.activity.authenticator is routes.ci_history.authenticator
     assert routes.activity.role_admission is routes.ci_history.role_admission
+
+
+def test_reviewer_step_up_shares_the_control_plane_scope_admission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = Mock(wraps=create_app)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "create_app", factory)
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(
+        _non_enforcing_settings(control_plane_identity=True)
+    )
+    asyncio.run(resources.aclose())
+    routes = factory.call_args.args[0]
+    assert type(routes) is HttpRouteDependencies
+    assert routes.repository_attestation is not None and routes.workflow_discovery is not None
+    step_up = routes.repository_attestation.service
+    discovery = routes.workflow_discovery.use_case
+    assert type(step_up) is RepositoryAttestationService
+    assert type(discovery) is WorkflowDiscoveryService
+    assert type(step_up._authorizer) is ControlPlaneScopeAuthorizer
+    assert step_up._authorizer is discovery._authorizer
 
 
 def test_connected_composition_uses_the_github_runner_snapshot_provider(
@@ -601,6 +626,26 @@ def test_control_plane_composition_routes_keycloak_through_the_connected_proxy_s
         )
 
     assert observed["outbound_proxy_url"] == "http://proxy.example.test:3128"
+
+
+@pytest.mark.parametrize(
+    "public_origin",
+    [
+        "https://coordinator.example.test",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+    ],
+)
+def test_control_plane_composition_accepts_every_admitted_public_origin(public_origin: str) -> None:
+    dependencies = runtime_control_plane_composition.compose_control_plane_runtime_dependencies(
+        settings=_non_enforcing_settings(control_plane_identity=True, public_origin=public_origin),
+        engine=object(),  # type: ignore[arg-type]
+        clock=SystemClock(),
+    )
+
+    assert dependencies.keycloak is not None
+    asyncio.run(dependencies.keycloak.aclose())
 
 
 @pytest.mark.parametrize(
@@ -1075,6 +1120,7 @@ def _non_enforcing_settings(
     github_private_key: str | None = None,
     outbound_proxy_url: str | None = None,
     control_plane_identity: bool = False,
+    public_origin: str = "https://coordinator.example.test",
 ) -> NonEnforcingRuntimeSettings:
     github_key = github_private_key or _private_key_pem(rsa.generate_private_key(65537, 2048))
     signing_key = _private_key_pem(ed25519.Ed25519PrivateKey.generate())
@@ -1118,7 +1164,7 @@ def _non_enforcing_settings(
                 "CI_COORDINATOR_KEYCLOAK_BROWSER_CLIENT_ID": "ci-coordinator-admin-ui",
                 "CI_COORDINATOR_KEYCLOAK_BROWSER_CLIENT_SECRET": "k" * 32,
                 "CI_COORDINATOR_KEYCLOAK_API_CLIENT_ID": "ci-coordinator-admin-api",
-                "CI_COORDINATOR_PUBLIC_ORIGIN": "https://coordinator.example.test",
+                "CI_COORDINATOR_PUBLIC_ORIGIN": public_origin,
                 "CI_COORDINATOR_CONTROL_PLANE_SESSION_KEY": "A" * 43,
                 "CI_COORDINATOR_CONTROL_PLANE_SESSION_MAXIMUM_SECONDS": "900",
                 "CI_COORDINATOR_GITHUB_APP_CLIENT_ID": GITHUB_REVIEWER_CLIENT_ID,

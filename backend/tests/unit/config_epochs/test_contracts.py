@@ -1,18 +1,24 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from collections import OrderedDict
+from contextlib import nullcontext
+from dataclasses import fields, replace
+from typing import Any
 
 import pytest
 
 from ci_coordinator.config_control import (
+    PolicyAdmissionResult,
     RepositoryScope,
     ValidatedEpochDraft,
     admit_policy_document,
+    epoch_integrity,
 )
 from ci_coordinator.config_control.epoch_integrity import (
     EpochDraftIntegrityError,
     assert_admitted_epoch_draft,
+    record_admitted_epoch_draft,
 )
 from ci_coordinator.config_epochs import (
     ActiveConfigEpoch,
@@ -29,6 +35,132 @@ def test_epoch_registration_rejects_a_shape_valid_forged_draft() -> None:
     assert assert_admitted_epoch_draft(draft) is draft
     with pytest.raises(EpochDraftIntegrityError, match="does not match"):
         assert_admitted_epoch_draft(replace(draft, epoch_id="0" * 64))
+
+
+def test_equal_drafts_repeat_admission_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    draft = _admitted_draft()
+    admissions = _observe_admissions(monkeypatch)
+
+    for _ in range(10):
+        loaded = replace(draft)
+        assert assert_admitted_epoch_draft(loaded) is loaded
+
+    assert admissions == [draft.source_bytes]
+
+
+def test_recorded_admission_is_not_repeated(monkeypatch: pytest.MonkeyPatch) -> None:
+    draft = _admitted_draft()
+    admissions = _observe_admissions(monkeypatch)
+
+    record_admitted_epoch_draft(draft)
+
+    assert assert_admitted_epoch_draft(replace(draft)) == draft
+    assert admissions == []
+
+
+@pytest.mark.parametrize("name", [field.name for field in fields(ValidatedEpochDraft)])
+def test_proved_draft_does_not_admit_a_draft_with_any_changed_field(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    draft = _admitted_draft()
+    _observe_admissions(monkeypatch)
+    record_admitted_epoch_draft(draft)
+    value = getattr(draft, name)
+    changed: Any
+    if name == "source_format":
+        changed = "yaml-1.2"
+    elif name == "scope":
+        changed = RepositoryScope(value.installation_id, value.repository_id + 1)
+    elif type(value) is bytes:
+        changed = value + b" "
+    elif name in {"source_hash", "document_hash", "epoch_hash", "epoch_id"}:
+        changed = "0" * 64
+    else:
+        changed = value + "-changed"
+
+    with pytest.raises(EpochDraftIntegrityError, match="does not match"):
+        assert_admitted_epoch_draft(replace(draft, **{name: changed}))
+    assert assert_admitted_epoch_draft(replace(draft)) == draft
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        pytest.param({"document_profile_id": "superseded/v0"}, id="reproduced-differently"),
+        pytest.param({"source_bytes": b"{}"}, id="source-rejected"),
+    ],
+)
+def test_rejected_draft_stays_rejected_without_repeated_admission(
+    monkeypatch: pytest.MonkeyPatch,
+    changed: dict[str, Any],
+) -> None:
+    draft = _admitted_draft()
+    rejected = replace(draft, **changed)
+    admissions = _observe_admissions(monkeypatch)
+
+    for _ in range(10):
+        with pytest.raises(EpochDraftIntegrityError, match="does not match"):
+            assert_admitted_epoch_draft(replace(rejected))
+
+    assert admissions == [rejected.source_bytes]
+    assert assert_admitted_epoch_draft(draft) is draft
+    with pytest.raises(EpochDraftIntegrityError, match="does not match"):
+        assert_admitted_epoch_draft(rejected)
+    assert admissions == [rejected.source_bytes, draft.source_bytes]
+
+
+def test_failed_admission_is_not_retained_as_a_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
+    draft = _admitted_draft()
+    admissions = _observe_admissions(monkeypatch)
+
+    def exhausted(source: bytes, source_format: str) -> PolicyAdmissionResult:
+        raise MemoryError
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(epoch_integrity, "admit_policy_document", exhausted)
+        with pytest.raises(MemoryError):
+            assert_admitted_epoch_draft(draft)
+
+    assert assert_admitted_epoch_draft(draft) is draft
+    assert admissions == [draft.source_bytes]
+
+
+@pytest.mark.parametrize("admitted", [True, False])
+def test_decision_retention_is_bounded_and_evicts_the_least_recently_used(
+    monkeypatch: pytest.MonkeyPatch,
+    admitted: bool,
+) -> None:
+    first, second, third = (_admitted_draft(name) for name in ("first", "second", "third"))
+    if not admitted:
+        first, second, third = (
+            replace(draft, epoch_id="0" * 64) for draft in (first, second, third)
+        )
+    admissions = _observe_admissions(monkeypatch)
+    monkeypatch.setattr(epoch_integrity, "MAX_DECIDED_EPOCH_DRAFTS", 2)
+
+    for draft in (first, second, first, third, first, second):
+        with nullcontext() if admitted else pytest.raises(EpochDraftIntegrityError):
+            assert_admitted_epoch_draft(draft)
+
+    assert admissions == [
+        first.source_bytes,
+        second.source_bytes,
+        third.source_bytes,
+        second.source_bytes,
+    ]
+
+
+def _observe_admissions(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    admissions: list[bytes] = []
+
+    def admit(source: bytes, source_format: str) -> PolicyAdmissionResult:
+        admissions.append(source)
+        return admit_policy_document(source, source_format)
+
+    monkeypatch.setattr(epoch_integrity, "_admission_by_draft", OrderedDict())
+    monkeypatch.setattr(epoch_integrity, "admit_policy_document", admit)
+    return admissions
 
 
 def test_prepared_activation_binds_exact_command_facts_and_is_single_use() -> None:
@@ -154,7 +286,7 @@ def test_activation_replay_rejects_hybrid_or_malformed_selector(
         )
 
 
-def _admitted_draft() -> ValidatedEpochDraft:
+def _admitted_draft(name: str = "repo") -> ValidatedEpochDraft:
     source = (
         b'{"schemaVersion":"ci-repository-policy/v1","repository":'
         b'{"installationId":1,"repositoryId":2,"owner":"acme","name":"repo",'
@@ -167,7 +299,7 @@ def _admitted_draft() -> ValidatedEpochDraft:
         b'"workflowFile":"ci.yml","source":"native",'
         b'"requiredConclusion":"success","required":true}],'
         b'"omittedSignals":[]}]}}'
-    )
+    ).replace(b'"name":"repo"', f'"name":"{name}"'.encode())
     result = admit_policy_document(source, "json")
     assert type(result) is ValidatedEpochDraft
     return result

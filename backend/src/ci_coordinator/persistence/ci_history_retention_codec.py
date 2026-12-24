@@ -17,6 +17,7 @@ from ci_coordinator.ci_economics.observation_payload import ObservationPositiveI
 from ci_coordinator.ci_economics.payload_model import EconomicsPayloadModel
 from ci_coordinator.persistence.canonical_row import (
     decode_canonical_object,
+    decoding_stored_row,
     encode_canonical_object,
 )
 
@@ -68,6 +69,7 @@ def encode_history_retention(retention: ArchiveDetailRetention) -> dict[str, obj
     }
 
 
+@decoding_stored_row()
 def decode_history_retention(row: Mapping[str, object] | RowMapping) -> ArchiveDetailRetention:
     columns = _RetentionColumns.model_validate(
         {name: row.get(name) for name in _RetentionColumns.model_fields}
@@ -102,6 +104,7 @@ def encode_history_defaults(defaults: HistoryDefaults) -> dict[str, object]:
     }
 
 
+@decoding_stored_row()
 def decode_history_defaults(row: Mapping[str, object] | RowMapping) -> HistoryDefaults:
     if row.get("singleton") is not True:
         raise ValueError("history defaults require the exact singleton identity")

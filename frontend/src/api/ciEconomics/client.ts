@@ -36,6 +36,7 @@ type CiEconomicsFailure =
   | { readonly kind: "unauthenticated" }
   | { readonly kind: "forbidden" }
   | { readonly kind: "not-found" }
+  | { readonly kind: "overloaded" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "invalid-response" }
   | { readonly kind: "network-failure" };
@@ -168,6 +169,8 @@ async function failure(response: Response, allowNotFound: boolean): Promise<CiEc
   if (!isJsonResponse(response)) return { kind: "invalid-response" };
   try {
     const admitted = ciEconomicsErrorSchema.parse(await response.json());
+    if (expected === "unavailable" && admitted.error === "overloaded")
+      return { kind: "overloaded" };
     if (admitted.error !== expected) return { kind: "invalid-response" };
     return { kind: expected === "not_found" ? "not-found" : expected };
   } catch {

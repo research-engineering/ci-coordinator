@@ -110,12 +110,18 @@ or attacker-directed provider response cannot establish `Trusted(token)`.
 The provider stores at most one refresh task. Callers await it through a shield,
 so cancellation of one waiter cannot cancel the shared request. A cancelled
 transport result is typed failure, is never cached, and is backoff-throttled.
+Every failure keeps its completion time: backoff starts there, and a failure
+that no waiter consumed is retired by the next lookup instead of being returned
+or starting a new backoff.
 Replacement is whole-snapshot only: no request observes a partially merged or
 mutated key set.
 
 Close is a terminal lifecycle transition. It marks the provider closed before
 cancelling and draining any shared refresh, clears the cached snapshot, and
-rejects all later `get` and `probe` work with typed unavailability. A refresh
+rejects all later `get` and `probe` work with typed unavailability. Cancelling
+the closer, for example at the runtime cleanup deadline, is never absorbed: the
+drain stops waiting and the HTTP transport close does not start. A later close
+waits for the same refresh again. A refresh
 that completes after close cannot publish a replacement. Its HTTP transport
 retains one shielded close task and rejects later direct fetches before I/O.
 Repeated close observes the original task outcome: success stays successful;
@@ -162,9 +168,12 @@ cache transition logic.
   ids reject the response;
 - exactly 64 raw entries are admitted when otherwise valid, while 65 are
   rejected before per-entry filtering;
-- cancellation of one waiter does not cancel another caller's shared refresh.
+- cancellation of one waiter does not cancel another caller's shared refresh;
+- a refresh failure abandoned by every waiter neither delays recovery beyond its
+  own backoff nor is returned after it;
 - close drains an in-flight refresh, rejects later work, publishes no late
   snapshot, and remains idempotent.
+- a close cancelled while the refresh drains does not start the transport close.
 - a partially failed HTTP close becomes successful on repeat without releasing
   the independently observed remaining resource;
 - cancellation of all close waiters leaves an unobserved terminal failure.

@@ -35,6 +35,7 @@ from ci_coordinator.proposal_review.model import (
     ProposalReviewWriteResult,
 )
 from ci_coordinator.proposal_review.ports import (
+    GitHubReviewerForbidden,
     GitHubReviewerPermissionReader,
     GitHubReviewerProvider,
     GitHubReviewerRejected,
@@ -51,6 +52,7 @@ from ci_coordinator.proposal_review.semantic_diff import (
     SemanticDiffLimitExceeded,
     compare_policy_drafts,
     decode_policy_semantic_diff,
+    replace_inadmissible_policy,
 )
 
 __all__ = [
@@ -59,6 +61,7 @@ __all__ = [
     "PROPOSAL_REVIEW_ACCEPTED_EVENT_TYPE",
     "SEMANTIC_DIFF_VERSION",
     "AttestedConfigActivationResult",
+    "GitHubReviewerForbidden",
     "GitHubReviewerPermissionReader",
     "GitHubReviewerProvider",
     "GitHubReviewerRejected",
@@ -96,4 +99,5 @@ __all__ = [
     "decode_policy_semantic_diff",
     "is_pair_owned_proposal_review_event_type",
     "prepare_proposal_review",
+    "replace_inadmissible_policy",
 ]

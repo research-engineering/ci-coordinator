@@ -8,6 +8,7 @@ from types import MappingProxyType
 from typing import Literal
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from ci_coordinator.control_plane_identity import KeycloakUnavailable
 from ci_coordinator.integrations.keycloak import jwks as jwks_module
@@ -208,6 +209,19 @@ def test_jwks_discards_unsupported_or_noncanonical_keys(field: str, value: objec
 
     with pytest.raises(KeycloakUnavailable):
         _decode([key])
+
+
+# Only pytest turns this library warning into an error, which would hide a missing size check.
+@pytest.mark.filterwarnings("ignore::joserfc.errors.SecurityWarning")
+@pytest.mark.parametrize("key_size", [1024, 2047])
+def test_jwks_discards_an_rsa_key_below_the_minimum_modulus(key_size: int) -> None:
+    undersized = public_jwk(
+        key=rsa.generate_private_key(public_exponent=65537, key_size=key_size), kid="undersized"
+    )
+
+    with pytest.raises(KeycloakUnavailable):
+        _decode([undersized])
+    assert set(_decode([undersized, public_jwk()])) == {KID}
 
 
 def test_jwks_rejects_duplicate_admitted_kid_even_for_distinct_members() -> None:

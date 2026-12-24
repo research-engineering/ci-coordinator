@@ -182,6 +182,7 @@ Purged(x) -/-> EligibleAgain(x)
 | `budget_ports.py`, `app/ci_economics_budgets.py`             | capability-owned storage contract and current scope authorization            |
 | `profile.py` and bundled JSON                                | strict resource and retention policy                                         |
 | `app/ci_economics.py`                                        | cross-capability collection and query sequencing                             |
+| `app/ci_economics_access.py`                                 | shared scope authorization, deadline and declared-unavailability boundary    |
 | `integrations/github/ci_economics_provider.py`               | bounded stable provider reads                                                |
 | `persistence/ci_economics_*`                                 | immutable evidence, claim CAS, retention, and attestation                    |
 | `api/http` projections                                       | authenticated bounded transport only                                         |

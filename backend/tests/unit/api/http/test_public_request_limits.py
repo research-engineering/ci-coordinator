@@ -90,6 +90,45 @@ def test_public_request_limit_rejects_without_queueing_and_refills() -> None:
     assert sent[1]["body"] == b'{"ok":false,"error":"rate_limited"}'
 
 
+def test_public_request_limit_shares_one_bucket_across_equivalent_paths() -> None:
+    calls = 0
+    sent: list[Message] = []
+
+    async def downstream(_: Scope, __: Receive, ___: Send) -> None:
+        nonlocal calls
+        calls += 1
+
+    async def receive() -> Message:
+        raise AssertionError("rate admission must not read the request")
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    middleware = PublicRequestLimitMiddleware(
+        downstream,
+        policies=(
+            PublicRequestLimitPolicy(
+                path="/oauth/start",
+                methods=frozenset({"GET"}),
+                burst=1,
+                refill_rate_per_second=1.0,
+                rejection_response={"ok": False},
+            ),
+        ),
+        clock=lambda: 0.0,
+    )
+
+    asyncio.run(
+        middleware({"type": "http", "method": "GET", "path": "/oauth/start"}, receive, send)
+    )
+    asyncio.run(
+        middleware({"type": "http", "method": "GET", "path": "/oauth/start\n"}, receive, send)
+    )
+
+    assert calls == 1
+    assert sent[0]["status"] == 429
+
+
 def test_public_request_limit_is_method_aware_and_has_bounded_state() -> None:
     calls = 0
 

@@ -7,7 +7,6 @@ from ci_economics.budget_factories import budget_command
 from ci_economics.report_factories import stored_report
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadUnavailable,
 )
@@ -17,6 +16,7 @@ from ci_coordinator.ci_economics.budget_ports import BudgetPolicyStore
 from ci_coordinator.ci_economics.budget_signal import BudgetSignal, BudgetSignalPage
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 
 
 async def _invoke(service: CiEconomicsBudgetService, operation: str) -> object:
@@ -34,7 +34,7 @@ async def _invoke(service: CiEconomicsBudgetService, operation: str) -> object:
 @pytest.mark.parametrize("allowed", [False, True])
 def test_budget_access_authorizes_before_storage(operation: str, allowed: bool) -> None:
     async def scenario() -> None:
-        authorizer, store = AsyncMock(spec=CiEconomicsAuthorizer), AsyncMock(spec=BudgetPolicyStore)
+        authorizer, store = AsyncMock(spec=ScopeAuthorizer), AsyncMock(spec=BudgetPolicyStore)
         authorizer.allows_scope.return_value = allowed
         command = budget_command()
         expected = {
@@ -70,7 +70,7 @@ def test_storage_failure_is_not_empty_evidence_and_cancellation_propagates(
     operation: str, cancelled: bool
 ) -> None:
     async def scenario() -> None:
-        authorizer, store = AsyncMock(spec=CiEconomicsAuthorizer), AsyncMock(spec=BudgetPolicyStore)
+        authorizer, store = AsyncMock(spec=ScopeAuthorizer), AsyncMock(spec=BudgetPolicyStore)
         authorizer.allows_scope.return_value = True
         getattr(store, operation).side_effect = (
             asyncio.CancelledError() if cancelled else CiEconomicsStoreUnavailable("offline")
@@ -89,7 +89,7 @@ def test_storage_failure_is_not_empty_evidence_and_cancellation_propagates(
 @pytest.mark.parametrize("operand", ["installation", "repository", "type"])
 def test_adapter_output_is_rebound_to_the_requested_scope(operation: str, operand: str) -> None:
     async def scenario() -> None:
-        authorizer, store = AsyncMock(spec=CiEconomicsAuthorizer), AsyncMock(spec=BudgetPolicyStore)
+        authorizer, store = AsyncMock(spec=ScopeAuthorizer), AsyncMock(spec=BudgetPolicyStore)
         authorizer.allows_scope.return_value = True
         policy = budget_command().next_policy
         scope = RepositoryScope(
@@ -104,17 +104,15 @@ def test_adapter_output_is_rebound_to_the_requested_scope(operation: str, operan
             "list_signals": BudgetSignalPage((signal,), None),
         }[operation]
         getattr(store, operation).return_value = {} if operand == "type" else result
-        assert isinstance(
-            await _invoke(CiEconomicsBudgetService(authorizer=authorizer, store=store), operation),
-            CiEconomicsReadUnavailable,
-        )
+        with pytest.raises(RuntimeError, match="budget store returned"):
+            await _invoke(CiEconomicsBudgetService(authorizer=authorizer, store=store), operation)
 
     asyncio.run(scenario())
 
 
 def test_policy_revision_conflict_is_a_confirmed_outcome() -> None:
     async def scenario() -> None:
-        authorizer, store = AsyncMock(spec=CiEconomicsAuthorizer), AsyncMock(spec=BudgetPolicyStore)
+        authorizer, store = AsyncMock(spec=ScopeAuthorizer), AsyncMock(spec=BudgetPolicyStore)
         authorizer.allows_scope.return_value = True
         store.configure_policy.return_value = BudgetPolicyConflict("revision_conflict")
         assert await _invoke(
@@ -127,7 +125,7 @@ def test_policy_revision_conflict_is_a_confirmed_outcome() -> None:
 @pytest.mark.parametrize("operand", ["key", "revision", "outcome", "cursor", "limit"])
 def test_signal_query_cannot_receive_an_unrequested_page(operand: str) -> None:
     async def scenario() -> None:
-        authorizer, store = AsyncMock(spec=CiEconomicsAuthorizer), AsyncMock(spec=BudgetPolicyStore)
+        authorizer, store = AsyncMock(spec=ScopeAuthorizer), AsyncMock(spec=BudgetPolicyStore)
         authorizer.allows_scope.return_value = True
         command = budget_command()
         signal = BudgetSignal.evaluate(command.next_policy, stored_report())
@@ -138,15 +136,15 @@ def test_signal_query_cannot_receive_an_unrequested_page(operand: str) -> None:
             else (signal,)
         )
         store.list_signals.return_value = BudgetSignalPage(items, None)
-        result = await CiEconomicsBudgetService(authorizer=authorizer, store=store).list_signals(
-            actor=command.actor,
-            scope=command.scope,
-            after_cursor=signal.signal_id if operand == "cursor" else None,
-            limit=1,
-            policy_key="other" if operand == "key" else command.policy_key,
-            revision=2 if operand == "revision" else None,
-            outcome="breached" if operand == "outcome" else None,
-        )
-        assert isinstance(result, CiEconomicsReadUnavailable)
+        with pytest.raises(RuntimeError, match="foreign signal page"):
+            await CiEconomicsBudgetService(authorizer=authorizer, store=store).list_signals(
+                actor=command.actor,
+                scope=command.scope,
+                after_cursor=signal.signal_id if operand == "cursor" else None,
+                limit=1,
+                policy_key="other" if operand == "key" else command.policy_key,
+                revision=2 if operand == "revision" else None,
+                outcome="breached" if operand == "outcome" else None,
+            )
 
     asyncio.run(scenario())

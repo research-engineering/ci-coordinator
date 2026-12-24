@@ -30,9 +30,10 @@ Use full exact URLs, not wildcard callbacks or a GitHub App setup URL in place
 of its user authorization callback. The edge must terminate trusted TLS and
 forward webhook/logout bodies and headers unchanged, without interactive SSO
 redirects on those provider routes. Forwarded headers do not establish identity.
-Loopback HTTP is admitted only for the coordinator's local browser origin;
-the Keycloak issuer still requires canonical HTTPS, trusted by the backend,
-and must be reachable from both backend and browser.
+Loopback HTTP (`localhost`, `127.0.0.1` or `[::1]`) is admitted only for the
+coordinator's local browser origin and its callback URLs; the Keycloak issuer
+still requires canonical HTTPS, trusted by the backend, and must be reachable
+from both backend and browser.
 
 ## 2. Register And Install The GitHub App
 
@@ -145,7 +146,12 @@ CI_COORDINATOR_GITHUB_APP_CLIENT_SECRET_FILE=/run/secrets/github-app-client-secr
 
 Provision an independent random 32-byte session key encoded as canonical
 unpadded base64url (43 characters). It, the browser client secret and the GitHub
-OAuth secret must be distinct. Follow the
+OAuth secret must be distinct. Supply the browser client secret exactly as
+Keycloak shows it, without URL-encoding it yourself: Keycloak form-decodes Basic
+credentials, so the coordinator escapes `+`, `%` and non-ASCII characters. An
+earlier coordinator version did not, so a deployment may have stored a URL-encoded
+copy of the secret to make sign-in work. Replace that copy with the exact Keycloak
+value in the same step as the upgrade; the encoded copy no longer matches. Follow the
 [file-secret constraints and mounts](deploy-container.md#mount-secret-files),
 then restart the owned service. Never pass the secret values to the frontend.
 

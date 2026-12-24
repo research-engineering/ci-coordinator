@@ -51,7 +51,7 @@
       "properties": {
         "path": {
           "type": "string",
-          "pattern": "^\\.github/workflows/[^/\\\\]+\\.ya?ml$",
+          "pattern": "^\\.github/workflows/[^/]+\\.ya?ml$",
           "maxLength": 256
         },
         "sha256": {
@@ -96,7 +96,7 @@
         "profileId": {"$ref": "#/$defs/identifier"},
         "workflowPath": {
           "type": "string",
-          "pattern": "^\\.github/workflows/[^/\\\\]+\\.ya?ml$",
+          "pattern": "^\\.github/workflows/[^/]+\\.ya?ml$",
           "maxLength": 256
         },
         "jobId": {
@@ -135,7 +135,7 @@
       "properties": {
         "workflowPath": {
           "type": "string",
-          "pattern": "^\\.github/workflows/[^/\\\\]+\\.ya?ml$",
+          "pattern": "^\\.github/workflows/[^/]+\\.ya?ml$",
           "maxLength": 256
         },
         "executionKind": {"enum": ["witness-shards", "native-job-set"]},
@@ -156,7 +156,7 @@
           "type": "string",
           "anyOf": [
             {"const": "$/.github/workflows/trusted-plan-request.yml"},
-            {"pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9_.-]{1,100}/\\.github/workflows/[^/\\\\]+\\.ya?ml@[0-9a-f]{40}$"}
+            {"pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9_.-]{1,100}/\\.github/workflows/[^/]+\\.ya?ml@[0-9a-f]{40}$"}
           ],
           "maxLength": 512
         },

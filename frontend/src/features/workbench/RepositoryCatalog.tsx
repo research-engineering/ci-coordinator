@@ -375,6 +375,7 @@ function CatalogFailure({
       "invalid-response": "Repositories response rejected",
       "network-failure": "Repositories connection failed",
       unauthenticated: "Repositories authentication required",
+      overloaded: "Repositories service is busy; retry shortly",
       unavailable: "Repositories unavailable",
       "rate-limited": "GitHub rate limit reached",
       "not-found": "Installation not found",

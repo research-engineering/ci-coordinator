@@ -906,7 +906,7 @@ export interface components {
              * Error
              * @enum {string}
              */
-            readonly error: "invalid_request" | "unauthenticated" | "forbidden" | "unavailable";
+            readonly error: "invalid_request" | "unauthenticated" | "forbidden" | "overloaded" | "unavailable";
             /**
              * Ok
              * @default false
@@ -1425,7 +1425,7 @@ export interface components {
             readonly totalJobCount: number;
         };
         /** @enum {string} */
-        readonly CiEconomicsErrorCode: "unauthenticated" | "forbidden" | "not_found" | "unavailable";
+        readonly CiEconomicsErrorCode: "unauthenticated" | "forbidden" | "not_found" | "overloaded" | "unavailable";
         /** CiEconomicsErrorResponse */
         readonly CiEconomicsErrorResponse: {
             readonly error: components["schemas"]["CiEconomicsErrorCode"];
@@ -2381,7 +2381,7 @@ export interface components {
         /** @enum {string} */
         readonly GovernanceChangedCoordinate: "api_version" | "repository.owner_id" | "repository.owner" | "repository.name" | "repository.full_name" | "repository.default_branch" | "rules";
         /** @enum {string} */
-        readonly GovernanceComparisonErrorCode: "unauthenticated" | "forbidden" | "stale" | "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch" | "observation_limit_exceeded";
+        readonly GovernanceComparisonErrorCode: "unauthenticated" | "forbidden" | "stale" | "overloaded" | "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch" | "observation_limit_exceeded";
         /** GovernanceComparisonErrorResponse */
         readonly GovernanceComparisonErrorResponse: {
             readonly error: components["schemas"]["GovernanceComparisonErrorCode"];
@@ -2411,7 +2411,7 @@ export interface components {
             readonly state: "unbaselined" | "compared";
         };
         /** @enum {string} */
-        readonly GovernanceObservationErrorCode: "unauthenticated" | "forbidden" | "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch" | "observation_limit_exceeded";
+        readonly GovernanceObservationErrorCode: "unauthenticated" | "forbidden" | "overloaded" | "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch" | "observation_limit_exceeded";
         /** GovernanceObservationErrorResponse */
         readonly GovernanceObservationErrorResponse: {
             readonly error: components["schemas"]["GovernanceObservationErrorCode"];
@@ -2928,11 +2928,6 @@ export interface components {
             /** Jobs */
             readonly jobs: number;
         };
-        /** HTTPValidationError */
-        readonly HTTPValidationError: {
-            /** Detail */
-            readonly detail?: readonly components["schemas"]["ValidationError"][];
-        };
         /** InstallationCatalogResponse */
         readonly InstallationCatalogResponse: {
             /** Complete */
@@ -3002,7 +2997,7 @@ export interface components {
             readonly code: "invalid_request";
         };
         /** @enum {string} */
-        readonly InventoryErrorCode: "unauthenticated" | "forbidden" | "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch" | "suspended" | "unsupported_account_type";
+        readonly InventoryErrorCode: "unauthenticated" | "forbidden" | "overloaded" | "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch" | "suspended" | "unsupported_account_type";
         /** @enum {string} */
         readonly InventoryFailureReason: "unavailable" | "rate_limited" | "not_found" | "malformed_provider_response" | "provider_binding_mismatch";
         /** JobAggregate */
@@ -3609,8 +3604,10 @@ export interface components {
         readonly PolicyDiagnosticBody: {
             /** Code */
             readonly code: string;
+            readonly column: components["schemas"]["JsonSafePositiveInteger"] | null;
             /** Instancepointer */
             readonly instancePointer: string;
+            readonly line: components["schemas"]["JsonSafePositiveInteger"] | null;
             readonly phase: components["schemas"]["PolicyPhase"];
             /** Ruleid */
             readonly ruleId: string;
@@ -3825,7 +3822,7 @@ export interface components {
             readonly runnerClassDigest: components["schemas"]["_Digest"];
         };
         /** @enum {string} */
-        readonly RepositoryAttestationErrorCode: "already_reviewed" | "legacy_new_operation_unsupported" | "baseline_conflict" | "blocked" | "diff_limit" | "epoch_conflict" | "forbidden" | "invalid_callback" | "operation_conflict" | "overloaded" | "rate_limited" | "replayed" | "stale" | "unauthenticated" | "unavailable";
+        readonly RepositoryAttestationErrorCode: "already_reviewed" | "legacy_new_operation_unsupported" | "baseline_conflict" | "blocked" | "diff_limit" | "epoch_conflict" | "forbidden" | "invalid_callback" | "invalid_request" | "operation_conflict" | "overloaded" | "rate_limited" | "replayed" | "reviewer_forbidden" | "stale" | "unauthenticated" | "unavailable";
         /** RepositoryAttestationErrorResponse */
         readonly RepositoryAttestationErrorResponse: {
             readonly error: components["schemas"]["RepositoryAttestationErrorCode"];
@@ -4108,26 +4105,13 @@ export interface components {
             /** Unknownid */
             readonly unknownId: string;
         };
-        /** ValidationError */
-        readonly ValidationError: {
-            /** Context */
-            readonly ctx?: Record<string, never>;
-            /** Input */
-            readonly input?: unknown;
-            /** Location */
-            readonly loc: readonly (string | number)[];
-            /** Message */
-            readonly msg: string;
-            /** Error Type */
-            readonly type: string;
-        };
         /** WorkbenchErrorResponse */
         readonly WorkbenchErrorResponse: {
             /**
              * Error
              * @enum {string}
              */
-            readonly error: "unauthenticated" | "forbidden" | "unavailable";
+            readonly error: "unauthenticated" | "forbidden" | "overloaded" | "unavailable";
             /**
              * Ok
              * @constant
@@ -4303,13 +4287,13 @@ export interface operations {
                     readonly "application/json": components["schemas"]["ActivityErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                    readonly "application/json": components["schemas"]["InvalidRequestBody"];
                 };
             };
             /** @description Internal Server Error */
@@ -4390,13 +4374,13 @@ export interface operations {
                     readonly "application/json": components["schemas"]["ActivityErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                    readonly "application/json": components["schemas"]["InvalidRequestBody"];
                 };
             };
             /** @description Internal Server Error */
@@ -4474,13 +4458,13 @@ export interface operations {
                     readonly "application/json": components["schemas"]["ActivityErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                    readonly "application/json": components["schemas"]["InvalidRequestBody"];
                 };
             };
             /** @description Internal Server Error */
@@ -4558,13 +4542,13 @@ export interface operations {
                     readonly "application/json": components["schemas"]["ActivityErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                    readonly "application/json": components["schemas"]["InvalidRequestBody"];
                 };
             };
             /** @description Internal Server Error */
@@ -4627,17 +4611,6 @@ export interface operations {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
                 };
             };
-            /** @description Too Many Requests */
-            readonly 429: {
-                headers: {
-                    /** @description Whole seconds before the admission budget refills. */
-                    readonly "Retry-After": number;
-                    readonly [name: string]: unknown;
-                };
-                content: {
-                    readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
-                };
-            };
             /** @description Internal Server Error */
             readonly 500: {
                 headers: {
@@ -4686,6 +4659,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Too Many Requests */
@@ -4697,6 +4671,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Internal Server Error */
@@ -4706,6 +4681,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ErrorBody"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Service Unavailable */
@@ -4715,6 +4691,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
         };
@@ -4739,6 +4716,15 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneLogoutResponse"];
+                };
+            };
+            /** @description Bad Request */
+            readonly 400: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
                 };
             };
             /** @description Unauthorized */
@@ -4822,6 +4808,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Too Many Requests */
@@ -4833,6 +4820,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Internal Server Error */
@@ -4842,6 +4830,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ErrorBody"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Service Unavailable */
@@ -4851,6 +4840,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
         };
@@ -5640,6 +5630,7 @@ export interface operations {
         readonly parameters: {
             readonly query: {
                 readonly code: string;
+                readonly iss?: "https://github.com/login/oauth";
                 readonly state: string;
             };
             readonly header?: never;
@@ -5662,6 +5653,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Unauthorized */
@@ -5673,6 +5665,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Forbidden */
@@ -5682,6 +5675,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Conflict */
@@ -5691,6 +5685,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Unprocessable Content */
@@ -5700,6 +5695,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Too Many Requests */
@@ -5709,6 +5705,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Internal Server Error */
@@ -5718,6 +5715,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ErrorBody"];
+                    readonly "text/html": string;
                 };
             };
             /** @description Service Unavailable */
@@ -5727,6 +5725,7 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
+                    readonly "text/html": string;
                 };
             };
         };
@@ -5800,13 +5799,13 @@ export interface operations {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                    readonly "application/json": components["schemas"]["InvalidRequestBody"];
                 };
             };
             /** @description Internal Server Error */
@@ -7689,13 +7688,13 @@ export interface operations {
                     readonly "application/json": components["schemas"]["EconomicsSourceErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                    readonly "application/json": components["schemas"]["InvalidRequestBody"];
                 };
             };
             /** @description Internal Server Error */

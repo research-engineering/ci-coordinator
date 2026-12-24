@@ -524,3 +524,23 @@ test.each(["organization", "repository"] as const)(
     expect(pages).toEqual([1, 2, 2]);
   },
 );
+
+test("a saturated catalog is reported as busy and recovers on retry", async () => {
+  let saturated = true;
+  renderCatalog(async (request) => {
+    if (saturated)
+      return Response.json(
+        { error: "overloaded", ok: false, retryAfterSeconds: null },
+        { status: 503 },
+      );
+    return Response.json(
+      new URL(request.url).pathname.endsWith("/installations")
+        ? installationCatalogFixture()
+        : repositoryPageFixture(),
+    );
+  });
+  expect(await screen.findByText("Repositories service is busy; retry shortly.")).toBeVisible();
+  saturated = false;
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("ci-coordinator")).toBeVisible();
+});

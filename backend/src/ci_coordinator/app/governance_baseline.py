@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.governance_baseline import (
     GovernanceBaselineCommand,
     GovernanceBaselineConflict,
@@ -80,10 +81,6 @@ class GovernanceBaselineApprovalOutcome:
             raise ValueError("successful governance baseline outcome requires a record")
 
 
-class GovernanceBaselineAuthorizer(Protocol):
-    async def allows_scope(self, *, actor: str, scope: RepositoryScope) -> bool: ...
-
-
 class GovernanceBaselineUseCase(Protocol):
     async def read_active(
         self,
@@ -102,7 +99,7 @@ class GovernanceBaselineService:
     def __init__(
         self,
         *,
-        authorizer: GovernanceBaselineAuthorizer,
+        authorizer: ScopeAuthorizer,
         observer: GovernanceObservationUseCase,
         store: GovernanceBaselineStore,
         clock: Clock,
