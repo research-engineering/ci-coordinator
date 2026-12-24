@@ -142,7 +142,10 @@ ci-coordinator-capacity-qualification \
 The command reads only these files and prints one JSON line. Exit code `0`
 means `qualified` and gives the digest of the envelope and the sample count of
 every metric. Exit code `2` gives a fixed code: `not_qualified` for the receipt
-or `rejected` for an unusable argument, key, or expectation file.
+or `rejected` for an unusable argument, key, or expectation file. A key file
+without an Ed25519 public key is `public_key_invalid`;
+`capacity_signature_invalid` means that the supplied key did not sign the
+receipt.
 
 The current repository supplies an offline decoder and verifier, not a private
 key, measurement producer, signer service, or runtime startup integration. A

@@ -5,6 +5,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from ci_coordinator.capacity_qualification.cli import main
 from ci_coordinator.kernel import FixedClock, sha256_hex
@@ -24,6 +27,16 @@ _EXPECTATION: dict[str, object] = {
     "identity": _RECEIPT.identity.to_mapping(),
     "schemaVersion": "ci-coordinator-capacity-expectation/v1",
 }
+_OTHER_KEY_PEM = (
+    Ed25519PrivateKey.generate()
+    .public_key()
+    .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+)
+_ELLIPTIC_KEY_PEM = (
+    ec.generate_private_key(ec.SECP256R1())
+    .public_key()
+    .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+)
 
 
 @pytest.fixture
@@ -92,7 +105,7 @@ def test_command_reports_the_fixed_code_of_a_rejected_receipt(
     elif damage == "oversized":
         receipt.write_bytes(_ENVELOPE + b" " * 262_144)
     elif damage == "other-key":
-        Path(arguments["--public-key"]).write_bytes(b"not a key")
+        Path(arguments["--public-key"]).write_bytes(_OTHER_KEY_PEM)
     elif damage == "other-key-id":
         arguments["--key-id"] = "another-owner"
     elif damage == "other-deployment":
@@ -126,6 +139,21 @@ def test_command_rejects_an_invalid_expectation(
     assert _run(arguments, capsysbinary) == (
         2,
         {"code": "capacity_expectation_invalid", "status": "rejected"},
+    )
+
+
+@pytest.mark.parametrize(
+    "public_key",
+    [b"", b"not a key", _ELLIPTIC_KEY_PEM, CAPACITY_PUBLIC_KEY_PEM + b"\n" * 262_144],
+    ids=["empty", "text", "other-algorithm", "oversized"],
+)
+def test_command_rejects_an_unusable_public_key(
+    arguments: dict[str, str], capsysbinary: pytest.CaptureFixture[bytes], public_key: bytes
+) -> None:
+    Path(arguments["--public-key"]).write_bytes(public_key)
+    assert _run(arguments, capsysbinary) == (
+        2,
+        {"code": "public_key_invalid", "status": "rejected"},
     )
 
 

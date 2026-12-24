@@ -14,7 +14,12 @@ from ci_coordinator.capacity_qualification.admission import (
 )
 from ci_coordinator.capacity_qualification.codec import decode_capacity_expectation
 from ci_coordinator.capacity_qualification.profile import CAPACITY_QUALIFICATION_PROFILE
-from ci_coordinator.kernel import Clock, SystemClock, canonical_json
+from ci_coordinator.kernel import (
+    Clock,
+    SystemClock,
+    admit_ed25519_public_key,
+    canonical_json,
+)
 
 _MAXIMUM_INPUT_BYTES = CAPACITY_QUALIFICATION_PROFILE.limits.maximum_envelope_bytes
 
@@ -46,9 +51,12 @@ def main(argv: Sequence[str] | None = None, *, clock: Clock | None = None) -> in
             expectation = decode_capacity_expectation(_read(arguments.expectation))
         except (TypeError, ValueError) as error:
             raise _CommandRejected("capacity_expectation_invalid") from error
+        public_key_pem = _read(arguments.public_key)
+        if admit_ed25519_public_key(public_key_pem) is None:
+            raise _CommandRejected("public_key_invalid")
         result = admit_capacity_receipt(
             _read_receipt(arguments.receipt),
-            public_key_pem=_read(arguments.public_key),
+            public_key_pem=public_key_pem,
             expected_key_id=arguments.key_id,
             expectation=expectation,
             clock=SystemClock() if clock is None else clock,
