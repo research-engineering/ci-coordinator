@@ -102,6 +102,48 @@ test("lost reply retains an immutable retry command and prevents duplicate in-fl
   expect(commands).toHaveLength(2);
   expect(commands[1]).toEqual(commands[0]);
 });
+test.each([
+  ["unauthenticated", 401],
+  ["forbidden", 403],
+] as const)(
+  "a typed %s refusal rejects a first save but not a save with an unknown outcome",
+  async (error, status) => {
+    const commands: ObservationCommand[] = [];
+    const replies = ["refused", "lost", "refused", "replayed"];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        const command: ObservationCommand = await request.json();
+        commands.push(command);
+        const reply = replies.shift();
+        if (reply === "refused") return Response.json({ ok: false, error }, { status });
+        if (reply === "lost") throw new TypeError("offline");
+        return Response.json({ ...observationMutation(command), outcome: "replayed" });
+      }),
+    );
+    render(<ObservationEditor {...props} />);
+    const toggle = screen.getByRole("checkbox", { name: "Observation enabled" });
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole("button", { name: "Save observation" }));
+    expect(await screen.findByText(/^Configuration access was rejected/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry same operation" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Reload saved configuration" }));
+
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole("button", { name: "Save observation" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Retry same operation" }));
+    await waitFor(() => expect(commands).toHaveLength(3));
+    const retry = await screen.findByRole("button", { name: "Retry same operation" });
+    expect(screen.getByText(/^Save outcome unknown/)).toBeVisible();
+    expect(screen.queryByText(/^Configuration access was rejected/)).toBeNull();
+    expect(toggle).toBeDisabled();
+    await userEvent.click(retry);
+    await screen.findByText("Saved revision 2");
+    expect(commands).toHaveLength(4);
+    expect(commands[1]?.operationId).not.toBe(commands[0]?.operationId);
+    expect(commands.slice(2)).toEqual([commands[1], commands[1]]);
+  },
+);
 test.each(["revision_conflict", "operation_conflict", "capacity_reached"])(
   "a rejected %s write cannot repeat without explicit reload",
   async (outcome) => {

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import type { PurposeSettingsCommand } from "../src/api/ciEconomics/purposeSettingsSchema";
@@ -11,6 +11,7 @@ import { purposeCommand, purposeQuery, purposeSnapshot } from "./purposeSettings
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -120,6 +121,131 @@ test.each(["lost", "ambiguous"])(
     expect(commands[1]).toEqual(commands[0]);
   },
 );
+
+/** One panel whose saves get the given replies in order; reads return `server.snapshot`. */
+async function editSettings(
+  ...replies: ((command: PurposeSettingsCommand) => Response | Promise<Response>)[]
+) {
+  const server = {
+    snapshot: purposeSnapshot(),
+    commands: [] as PurposeSettingsCommand[],
+    saved: vi.fn(),
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      if (request.method !== "PUT")
+        return Response.json({
+          outcome: "available",
+          snapshot: server.snapshot,
+          unavailable: null,
+        });
+      const command = (await request.json()) as PurposeSettingsCommand;
+      server.commands.push(command);
+      const reply = replies.shift();
+      if (!reply) throw new Error("unexpected save");
+      return reply(command);
+    }),
+  );
+  render(
+    <PurposeSettingsPanel
+      query={purposeQuery}
+      session={controlPlaneSessionFixture()}
+      active
+      onSaved={server.saved}
+    />,
+  );
+  await addRow();
+  return server;
+}
+const reply = (outcome: "committed" | "replayed") => (command: PurposeSettingsCommand) =>
+  Response.json({
+    operationId: command.operationId,
+    outcome,
+    snapshot: purposeSnapshot(command),
+  });
+const saveSettings = () =>
+  userEvent.click(screen.getByRole("button", { name: "Save analytics settings" }));
+
+test.each([
+  ["unauthenticated", 401],
+  ["forbidden", 403],
+] as const)(
+  "a typed %s refusal rejects a first save but not a save with an unknown outcome",
+  async (error, status) => {
+    const refuse = () => Response.json({ ok: false, error }, { status });
+    await editSettings(refuse);
+    await saveSettings();
+    expect(await screen.findByText("Configuration access rejected.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry same operation" })).toBeNull();
+    cleanup();
+
+    const lost = () => Promise.reject(new TypeError("lost response"));
+    const { commands } = await editSettings(lost, refuse, reply("replayed"));
+    await saveSettings();
+    await userEvent.click(await screen.findByRole("button", { name: "Retry same operation" }));
+    await waitFor(() => expect(commands).toHaveLength(2));
+    const retry = await screen.findByRole("button", { name: "Retry same operation" });
+    expect(screen.getByText(/^Save outcome unknown/)).toBeVisible();
+    expect(screen.queryByText("Configuration access rejected.")).toBeNull();
+    expect(screen.getByLabelText("Exact job name 1")).toBeDisabled();
+    await userEvent.click(retry);
+    await screen.findByText("Saved analytics settings, revision 1.");
+    expect(commands).toEqual([commands[0], commands[0], commands[0]]);
+  },
+);
+
+test.each([
+  ["before", -1, "Saved analytics settings, revision 1."],
+  ["at", 0, "Save outcome unknown. Retry the same operation before editing."],
+] as const)(
+  "a save answered %s the session expiry reports only an outcome its session may confirm",
+  async (_, offsetMs, message) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-09-12T10:00:00Z") });
+    const pending = Promise.withResolvers<void>();
+    const { commands, saved } = await editSettings(async (command) => {
+      await pending.promise;
+      return reply("committed")(command);
+    });
+    await saveSettings();
+    await waitFor(() => expect(commands).toHaveLength(1));
+    vi.setSystemTime(Date.parse("2026-09-12T11:00:00Z") + offsetMs);
+    await act(async () => pending.resolve());
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(saved).toHaveBeenCalledTimes(offsetMs < 0 ? 1 : 0);
+    if (offsetMs === 0)
+      expect(screen.getByRole("button", { name: "Retry same operation" })).toBeDisabled();
+  },
+);
+
+test("newer saved settings keep the draft and block saving until an explicit reload", async () => {
+  const server = await editSettings(reply("committed"));
+  expect(screen.getByRole("button", { name: "Save analytics settings" })).toBeEnabled();
+  server.snapshot = purposeSnapshot({
+    ...purposeCommand(),
+    expectedRevision: 1,
+    entries: [{ workflowId: 18, jobName: "Mypy", purposes: ["typecheck"] }],
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Refresh evidence" }));
+  expect(
+    await screen.findByText("Newer settings are available. Your draft is unchanged."),
+  ).toBeVisible();
+  const job = () => screen.getByLabelText("Exact job name 1");
+  await waitFor(() => expect(job()).toBeEnabled());
+  expect(job()).toHaveValue("Ruff");
+  expect(screen.getByRole("button", { name: "Save analytics settings" })).toBeDisabled();
+  await userEvent.type(job(), "{Enter}");
+  expect(server.commands).toHaveLength(0);
+
+  await userEvent.click(screen.getByRole("button", { name: "Reload saved settings" }));
+  expect(screen.queryByText(/^Newer settings are available/)).toBeNull();
+  expect(job()).toHaveValue("Mypy");
+  await userEvent.click(screen.getByRole("checkbox", { name: "lint" }));
+  await saveSettings();
+  await waitFor(() => expect(server.commands).toHaveLength(1));
+  expect(server.commands[0]?.expectedRevision).toBe(2);
+  await screen.findByText("Saved analytics settings, revision 3.");
+});
 
 test("read-only administrator cannot save and duplicate mapping remains invalid", async () => {
   vi.stubGlobal(
