@@ -21,10 +21,6 @@ class WorkflowDiscoveryUseCase(Protocol):
     ) -> WorkflowDiscoveryOutcome: ...
 
 
-class WorkflowDiscoveryAuthorizer(Protocol):
-    async def allows_scope(self, *, actor: str, scope: RepositoryScope) -> bool: ...
-
-
 class WorkflowSnapshotReader(Protocol):
     async def read(
         self,

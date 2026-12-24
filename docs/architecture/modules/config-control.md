@@ -70,6 +70,13 @@ The projection is public only from
 re-exported by the `config_control` package root, whose `__all__` is the frozen
 policy-admission result ABI owned by `policy-admission-result-profile.v1.json`.
 
+`contracts.py` declares `ScopeAuthorizer` beside `RepositoryScope`: the one port
+that answers whether an actor may use a repository scope. Every use case takes
+this port instead of a local copy. `ProposalReviewAuthorizer` (exact attested
+command) and `ActivityRepositoryAuthorizer` (activity error algebra) have the
+same shape but another meaning, so they stay separate. The port is outside the
+package root for the same ABI reason.
+
 ## 3. Admission Pipeline
 
 ```text

@@ -28,6 +28,7 @@ from ci_coordinator.ci_economics.catalog import (
 )
 from ci_coordinator.ci_economics.read_models import RecordedAttemptEconomics
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.observability import RuntimeMetrics
 
 type CollectionItemOutcome = Literal[
@@ -48,10 +49,6 @@ COLLECTION_ITEM_OUTCOMES: Final[tuple[CollectionItemOutcome, ...]] = (
     "terminal_conflict",
 )
 _COLLECTION_ITEM_OUTCOME_SET: Final = frozenset(COLLECTION_ITEM_OUTCOMES)
-
-
-class CiEconomicsAuthorizer(Protocol):
-    async def allows_scope(self, *, actor: str, scope: RepositoryScope) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,7 +152,7 @@ class CiEconomicsReadService:
     def __init__(
         self,
         *,
-        authorizer: CiEconomicsAuthorizer,
+        authorizer: ScopeAuthorizer,
         query: CiEconomicsQuery,
     ) -> None:
         self._authorizer = authorizer

@@ -3,7 +3,6 @@ from collections.abc import Callable
 from typing import Protocol
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadUnavailable,
 )
@@ -17,6 +16,7 @@ from ci_coordinator.ci_economics.archive_analytics_models import (
 )
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 
 ANALYTICS_DEADLINE_SECONDS = 20
@@ -39,7 +39,7 @@ class CiHistoryAnalyticsService:
     def __init__(
         self,
         *,
-        authorizer: CiEconomicsAuthorizer,
+        authorizer: ScopeAuthorizer,
         store: HistoryAnalyticsStore,
         purpose_mapping: Callable[[RepositoryScope, int], PurposeMapping | None] | None = None,
     ) -> None:

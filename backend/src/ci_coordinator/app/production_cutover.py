@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Literal, Protocol
 
-from ci_coordinator.app.config_admission import ConfigScopeAuthorizer
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.config_epochs import ConfigEpochRepository, ConfigEpochStoreUnavailable
 from ci_coordinator.kernel import hash_object
 from ci_coordinator.production_admission import ProductionAdmissionGrant
@@ -64,7 +64,7 @@ class ProductionCutoverService:
     def __init__(
         self,
         *,
-        authorizer: ConfigScopeAuthorizer,
+        authorizer: ScopeAuthorizer,
         store: ProductionCutoverStore,
         epochs: ConfigEpochRepository,
         verifier: ProductionReceiptVerifier,

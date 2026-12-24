@@ -12,7 +12,6 @@ from ci_coordinator.app.config_admission import (
     ConfigAdmissionInvalid,
     ConfigAdmissionUnavailable,
     ConfigAdmissionUseCase,
-    ConfigScopeAuthorizer,
 )
 from ci_coordinator.config_control import (
     PolicyDiagnostic,
@@ -20,6 +19,7 @@ from ci_coordinator.config_control import (
     RepositoryScope,
     ValidatedEpochDraft,
 )
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.config_epochs import (
     ActiveConfigEpochSnapshot,
     ConfigEpochActivationApplied,
@@ -218,7 +218,7 @@ class ConfigManagementService:
     def __init__(
         self,
         *,
-        authorizer: ConfigScopeAuthorizer,
+        authorizer: ScopeAuthorizer,
         admission: ConfigAdmissionUseCase,
         store: ConfigEpochStore,
         clock: Clock,

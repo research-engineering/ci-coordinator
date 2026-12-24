@@ -11,13 +11,13 @@ import pytest
 from production_admission_support import PRODUCTION_KEY_ID
 from production_cutover_support import ProductionCutoverFixture, production_cutover_fixture
 
-from ci_coordinator.app.config_admission import ConfigScopeAuthorizer
 from ci_coordinator.app.production_cutover import (
     ProductionAdministrationError,
     ProductionAdministrationResult,
     ProductionCutoverService,
 )
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.config_epochs import (
     ActiveConfigEpoch,
     ActiveConfigEpochSnapshot,
@@ -117,7 +117,7 @@ def harness(evidence_seed: ProductionCutoverFixture) -> _Harness:
         active_authority_id=fixture.signed.grant.authority_id,
         active_subject_digest=fixture.staged.scope_grant.admission_subject_digest,
     )
-    authorizer = create_autospec(ConfigScopeAuthorizer, instance=True, spec_set=True)
+    authorizer = create_autospec(ScopeAuthorizer, instance=True, spec_set=True)
     authorizer.allows_scope.return_value = True
     store = create_autospec(ProductionCutoverStore, instance=True, spec_set=True)
     store.resolve.return_value = None

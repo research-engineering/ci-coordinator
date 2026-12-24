@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from ci_coordinator.app.ci_economics import CiEconomicsAuthorizer
 from ci_coordinator.ci_economics.discovery import (
     MAX_DISCOVERY_PAGES,
     ProviderRunDiscoveryPage,
@@ -20,6 +19,7 @@ from ci_coordinator.ci_economics.sources import (
     ProviderSourceRegistrationResult,
 )
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.kernel.canonical_json import MAX_SAFE_JSON_INTEGER
 
 
@@ -86,7 +86,7 @@ class CiEconomicsSourceService:
     def __init__(
         self,
         *,
-        authorizer: CiEconomicsAuthorizer,
+        authorizer: ScopeAuthorizer,
         resolver: ProviderSourceResolver,
         registration: ProviderSourceRegistration,
     ) -> None:

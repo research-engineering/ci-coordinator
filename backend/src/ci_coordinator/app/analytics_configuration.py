@@ -3,7 +3,6 @@ from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadUnavailable,
 )
@@ -18,6 +17,7 @@ from ci_coordinator.ci_economics.analytics_configuration import (
 from ci_coordinator.ci_economics.archive_analytics_models import AnalyticsUnavailable
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 
 type PurposeAccessFailure = CiEconomicsReadForbidden | CiEconomicsReadUnavailable
@@ -43,7 +43,7 @@ class PurposeSettingsUseCase(Protocol):
 
 
 class PurposeSettingsService:
-    def __init__(self, *, authorizer: CiEconomicsAuthorizer, store: PurposeSettingsStore) -> None:
+    def __init__(self, *, authorizer: ScopeAuthorizer, store: PurposeSettingsStore) -> None:
         self._authorizer = authorizer
         self._store = store
 

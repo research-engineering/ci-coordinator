@@ -1,7 +1,6 @@
 from typing import Protocol
 
 from ci_coordinator.app.ci_economics import (
-    CiEconomicsAuthorizer,
     CiEconomicsReadForbidden,
     CiEconomicsReadUnavailable,
 )
@@ -22,6 +21,7 @@ from ci_coordinator.ci_economics.catalog import require_catalog_digest, require_
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.ci_economics.reports import require_report_sample_key
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.kernel.canonical_json import MAX_SAFE_JSON_INTEGER
 
 type BudgetAccessFailure = CiEconomicsReadForbidden | CiEconomicsReadUnavailable
@@ -51,7 +51,7 @@ class CiEconomicsBudgetUseCase(Protocol):
 
 
 class CiEconomicsBudgetService:
-    def __init__(self, *, authorizer: CiEconomicsAuthorizer, store: BudgetPolicyStore) -> None:
+    def __init__(self, *, authorizer: ScopeAuthorizer, store: BudgetPolicyStore) -> None:
         self._authorizer = authorizer
         self._store = store
 

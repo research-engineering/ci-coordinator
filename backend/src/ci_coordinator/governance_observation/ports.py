@@ -20,9 +20,5 @@ class GovernanceObservationUseCase(Protocol):
     ) -> GovernanceObservationOutcome: ...
 
 
-class GovernanceObservationAuthorizer(Protocol):
-    async def allows_scope(self, *, actor: str, scope: RepositoryScope) -> bool: ...
-
-
 class GovernanceStateReader(Protocol):
     async def read(self, *, scope: RepositoryScope) -> GovernanceReadResult: ...
