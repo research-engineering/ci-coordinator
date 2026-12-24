@@ -17,8 +17,7 @@ This changes the operative route representation only. Requirement meaning,
 claim level, command argv, environment ownership, selective-planning semantics,
 and merge authority do not move. The migration intentionally removes the stale
 binding-local copy of requirement `nonClaims`: projected prose comes from the
-canonical requirement source, and the report exposes the exact normalization
-count.
+canonical requirement source.
 
 ## 2. Problem
 
