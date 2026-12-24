@@ -93,6 +93,9 @@ witness remains necessary; a bundler-only pass is insufficient.
   timing samples. Each day states how many of its retained attempts have complete
   job evidence, and an incomplete day has its own marker shape. Forecast periods
   have no fabricated observation support.
+- A job duration signal names its baseline mean, samples and date, the workflow
+  versions and trigger events it compares, and a change of that mix within the
+  period. When only the latest transitions are listed, it states their total.
 - Historical records use keyset pagination. After returning from a run or
   another view, the filter form shows the filter still applied to the listed
   records. Jobs and available details are loaded for an explicit selected

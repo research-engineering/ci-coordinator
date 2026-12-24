@@ -9,7 +9,7 @@ import {
 import type { HistoryStatus } from "../../api/ciEconomics/historyStatusSchema";
 import type { ControlPlaneSession } from "../../api/controlPlaneIdentity/schema";
 import type { WorkbenchScope } from "../../api/workbench/client";
-import { formatDateTime } from "../../domain/format";
+import { formatCount, formatDateTime } from "../../domain/format";
 import { AnalyticsSources } from "./AnalyticsSources";
 import { EconomicsError, EconomicsRead, EconomicsRefresh } from "./EconomicsControls";
 import { ForecastChart } from "./ForecastChart";
@@ -20,6 +20,7 @@ import { useHistoryStatus } from "./useHistoryStatus";
 
 const number = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const dayMs = 86400000;
+const SHOWN_TRANSITIONS = 8;
 const reasons = {
   dataset_unavailable: "Enable Actions history for this repository first.",
   generation_changed: "The archive generation changed. Refresh the page.",
@@ -411,9 +412,17 @@ function AnalyticsEvidence({
           ) : (
             <p>Observed duration change only. Its cause is unclassified.</p>
           )}
+          {report.query.workflowId !== null && report.query.jobName !== null ? (
+            <SlowdownBasis report={report} />
+          ) : null}
+          {slowdown.events.length > SHOWN_TRANSITIONS ? (
+            <p>
+              Latest {SHOWN_TRANSITIONS} of {number.format(slowdown.events.length)} transitions.
+            </p>
+          ) : null}
           {slowdown.events.length ? (
             <ul>
-              {slowdown.events.slice(-8).map((event) => (
+              {slowdown.events.slice(-SHOWN_TRANSITIONS).map((event) => (
                 <li key={event.key}>
                   {event.day.slice(0, 10)}: {event.state.replaceAll("_", " ")} (
                   {number.format(event.meanDurationMs / 1000)} s)
@@ -432,6 +441,33 @@ function AnalyticsEvidence({
           ) : null}
         </section>
       </div>
+    </>
+  );
+}
+
+/** What the duration signal was measured against, as reported by the server. */
+function SlowdownBasis({ report }: { readonly report: AnalyticsReport }) {
+  const { cohort, degradation } = report;
+  return (
+    <>
+      <p>
+        Compared attempts: {formatCount(cohort.knownWorkflowVersions, "known workflow version")},{" "}
+        {formatCount(cohort.eventCount, "trigger event")}
+        {cohort.unknownWorkflowAttempts > 0
+          ? `; workflow version unknown for ${formatCount(cohort.unknownWorkflowAttempts, "attempt")}`
+          : ""}
+        .
+        {cohort.observedDefinitionChanges
+          ? " This mix changed within the period, so durations may not be comparable."
+          : ""}
+      </p>
+      {degradation.baselineMeanMs !== null && degradation.baselineUntil !== null ? (
+        <p>
+          Baseline mean: {number.format(degradation.baselineMeanMs / 1000)} s from{" "}
+          {formatCount(degradation.baselineSamples, "sample")} before{" "}
+          {degradation.baselineUntil.slice(0, 10)} (UTC).
+        </p>
+      ) : null}
     </>
   );
 }

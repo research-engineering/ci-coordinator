@@ -357,6 +357,70 @@ test.each([
   },
 );
 
+async function openJobSignal() {
+  render(<AnalyticsPanel scope={scope} onHistory={vi.fn()} />);
+  await userEvent.type(await screen.findByRole("spinbutton", { name: "Workflow ID" }), "17");
+  await userEvent.type(screen.getByRole("textbox", { name: "Exact job name" }), "Ruff");
+  await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+  await screen.findByText("Runs before job filters", { selector: "dt" });
+  return screen.getByRole("region", { name: "Job duration signal" });
+}
+
+test.each([8, 9])(
+  "a duration signal discloses its baseline, its cohort and %i transitions",
+  async (count) => {
+    serveReport((report) => {
+      report.cohort = {
+        ...report.cohort,
+        knownWorkflowVersions: 3,
+        unknownWorkflowAttempts: 1,
+        eventCount: 2,
+        observedDefinitionChanges: true,
+      };
+      report.degradation = {
+        ...report.degradation,
+        status: "recovered",
+        reason: "observed_duration_only",
+        baselineUntil: "2026-09-08T00:00:00Z",
+        baselineMeanMs: 61_500,
+        baselineSamples: 1_021,
+        events: Array.from({ length: count }, (_, index) => ({
+          key: index.toString(16).repeat(64),
+          day: `2026-09-${10 + index}T00:00:00Z`,
+          state: index % 2 === 0 ? "observed_slowdown" : "recovered",
+          meanDurationMs: 90_000,
+        })),
+      };
+    });
+    const signal = await openJobSignal();
+    expect(
+      within(signal).getByText("Baseline mean: 61.5 s from 1,021 samples before 2026-09-08 (UTC)."),
+    ).toBeVisible();
+    expect(
+      within(signal).getByText(
+        "Compared attempts: 3 known workflow versions, 2 trigger events; workflow version unknown for 1 attempt. This mix changed within the period, so durations may not be comparable.",
+      ),
+    ).toBeVisible();
+    const days = within(signal)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent.slice(0, 10));
+    expect(days).toHaveLength(8);
+    expect(days.at(-1)).toBe(`2026-09-${9 + count}`);
+    expect(within(signal).queryAllByText("Latest 8 of 9 transitions.")).toHaveLength(count - 8);
+  },
+);
+
+test("a duration signal without a baseline or recorded changes claims neither", async () => {
+  serveReport((report) => {
+    report.cohort = { ...report.cohort, knownWorkflowVersions: 1, unknownWorkflowAttempts: 0 };
+  });
+  const signal = await openJobSignal();
+  expect(
+    within(signal).getByText("Compared attempts: 1 known workflow version, 1 trigger event."),
+  ).toBeVisible();
+  expect(signal).not.toHaveTextContent(/Baseline mean|transitions/);
+});
+
 test("incomplete, unavailable and conflicting attempts are disclosed beside the totals", async () => {
   serveReport((report) => {
     const bucket = report.buckets[0];
