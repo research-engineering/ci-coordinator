@@ -3,8 +3,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { RetainedReport } from "../src/api/ciEconomics/measurementSchema";
-import { RegisteredRuns } from "../src/features/ciEconomics/RegisteredRuns";
 import { SourceDiscoveryPanel } from "../src/features/ciEconomics/SourceDiscoveryPanel";
+import { useSourceRegistration } from "../src/features/ciEconomics/useSourceRegistration";
 import { ciEconomicsAttemptPageFixture } from "./ciEconomicsFixture";
 import { EconomicsConsole } from "./consoleSelectionHarness";
 import { budgetSignals } from "./economicsBudgetFixture";
@@ -242,7 +242,7 @@ test("registered runs continue from the last listed attempt and reset to the fir
       );
     }),
   );
-  render(<RegisteredRuns scope={scope} />);
+  render(<EconomicsConsole scope={scope} authorityRevision={1} session={session} />);
   await screen.findByRole("button", { name: "Inspect run 4201, attempt 2" });
   await userEvent.click(screen.getByRole("button", { name: "Next page" }));
   await screen.findByRole("button", { name: "Inspect run 4200, attempt 2" });
@@ -274,7 +274,11 @@ test("discovery reads consecutive provider pages and discloses only a truncated 
       });
     }),
   );
-  render(<SourceDiscoveryPanel scope={scope} session={session} />);
+  function Discovery() {
+    const registration = useSourceRegistration(session);
+    return <SourceDiscoveryPanel scope={scope} session={session} registration={registration} />;
+  }
+  render(<Discovery />);
   fireEvent.change(screen.getByLabelText("Created from (UTC)"), {
     target: { value: "2026-09-08T00:00:00" },
   });
@@ -387,6 +391,30 @@ test.each(replacements)(
   },
 );
 
+test("another economics tab keeps a pending registration and shows its outcome on return", async () => {
+  const pending = Promise.withResolvers<Response>();
+  const { registrations } = await submitRegistration(() => pending.promise);
+  await userEvent.click(screen.getByRole("tab", { name: "Registered runs" }));
+  await screen.findByText("No retained runs.");
+  expect(registrations[0]?.signal.aborted).toBe(false);
+  await act(async () => {
+    pending.resolve(
+      Response.json(
+        {
+          schemaVersion: "ci-economics-source-registration/v2",
+          source: economicsSource(4101),
+          outcome: "registered",
+        },
+        { status: 201 },
+      ),
+    );
+  });
+  await userEvent.click(screen.getByRole("tab", { name: "Discover runs" }));
+  const outcome = await screen.findByText("Registered for collection");
+  expect(outcome.parentElement).toHaveTextContent("Run 4101, attempt 2");
+  expect(registrations).toHaveLength(1);
+});
+
 test("a repository change still abandons a pending registration without a message", async () => {
   const pending = Promise.withResolvers<Response>();
   const { registrations, changeRepository } = await submitRegistration(() => pending.promise);
@@ -436,7 +464,7 @@ test("comparison subtracts the selected treatment from the selected baseline", a
       );
     }),
   );
-  render(<RegisteredRuns scope={scope} />);
+  render(<EconomicsConsole scope={scope} authorityRevision={1} session={session} />);
   for (const [run, role] of [
     [4201, "Use as baseline"],
     [4202, "Use as treatment"],
@@ -446,7 +474,11 @@ test("comparison subtracts the selected treatment from the selected baseline", a
     );
     await userEvent.click(await screen.findByRole("button", { name: /^Inspect report/ }));
     await userEvent.click(await screen.findByRole("button", { name: role }));
-    await userEvent.click(screen.getByRole("button", { name: "Registered runs" }));
+    if (role === "Use as baseline") {
+      await userEvent.click(screen.getByRole("tab", { name: "Discover runs" }));
+      await userEvent.click(screen.getByRole("tab", { name: "Registered runs" }));
+      expect(screen.getByRole("button", { name: "Compare 1/2" })).toBeDisabled();
+    } else await userEvent.click(screen.getByRole("button", { name: "Registered runs" }));
   }
   await userEvent.click(screen.getByRole("button", { name: "Compare 2/2" }));
   for (const reduction of [5, 10, 25])
