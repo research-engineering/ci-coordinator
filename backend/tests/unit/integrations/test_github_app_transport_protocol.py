@@ -54,6 +54,8 @@ from ._github_app_transport_support import (
     _token_response,
 )
 
+REVIEWER_TOKEN = "reviewer-token-must-not-leak"
+
 
 def test_factory_rejects_unsafe_installation_id_before_any_provider_request() -> None:
     factory = _factory(_private_key(), httpx.MockTransport(_api_response_handler))
@@ -633,7 +635,7 @@ def test_user_transport_enforces_the_exact_read_only_capability_without_io(
 
         factory = _factory(_private_key(), httpx.MockTransport(handler))
         try:
-            result = await factory.for_reviewer("reviewer-secret").send(candidate)
+            result = await factory.for_reviewer(REVIEWER_TOKEN).send(candidate)
         finally:
             await factory.aclose()
         assert isinstance(result, GitHubTransportFailure)
@@ -643,7 +645,7 @@ def test_user_transport_enforces_the_exact_read_only_capability_without_io(
 
     assert result.kind == "unavailable"
     assert observed == 0
-    assert "user-secret" not in repr(result)
+    assert REVIEWER_TOKEN not in repr(result)
 
 
 @pytest.mark.parametrize(
