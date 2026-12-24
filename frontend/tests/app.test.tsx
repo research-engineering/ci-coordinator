@@ -869,29 +869,31 @@ test("selected repository metadata does not follow navigation to another reposit
 });
 
 test("invalidates personalized repository evidence at session expiry", async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  let expired = false;
   let installationCalls = 0;
-  const expiresAt = Date.now() + 750;
   sessionStorage.setItem(
     "ci-coordinator.session-return.v1",
-    JSON.stringify({ version: 1, attemptedAt: Date.now(), returnTo: null }),
+    JSON.stringify({ version: 1, attemptedAt: now, returnTo: null }),
   );
   renderApp(async (request) => {
     const path = requestUrl(request).pathname;
     if (path === "/api/v1/auth/session") {
-      if (Date.now() >= expiresAt)
-        return Response.json({ ok: false, error: "unauthenticated" }, { status: 401 });
+      if (expired) return Response.json({ ok: false, error: "unauthenticated" }, { status: 401 });
       return Response.json(
-        controlPlaneSessionFixture({ expiresAt: new Date(expiresAt).toISOString() }),
+        controlPlaneSessionFixture({ expiresAt: new Date(now + 60_000).toISOString() }),
       );
     }
     if (path === "/api/v1/workbench/installations") {
       installationCalls += 1;
-      return Date.now() < expiresAt
-        ? Response.json(installationCatalogFixture())
-        : Response.json(
+      return expired
+        ? Response.json(
             { error: "unauthenticated", ok: false, retryAfterSeconds: null },
             { status: 401 },
-          );
+          )
+        : Response.json(installationCatalogFixture());
     }
     if (path === "/api/v1/workbench/installations/1/repositories") {
       return Response.json(repositoryPageFixture());
@@ -900,6 +902,13 @@ test("invalidates personalized repository evidence at session expiry", async () 
   });
 
   expect(await screen.findByText("ci-coordinator")).toBeVisible();
+  expect(await screen.findByRole("button", { name: "Sign out" })).toBeVisible();
+  // The session ends when the test says so: a real deadline can pass before a slow page is ready.
+  const expire = timers.mock.calls.findLast(([, delay]) => delay === 60_000)?.[0];
+  if (typeof expire !== "function") throw new TypeError("session expiry timer was not installed");
+  expired = true;
+  clock.mockReturnValue(now + 62_000);
+  await act(async () => expire());
   expect(
     await screen.findByText(/Repositories authentication required/, undefined, {
       timeout: 2_000,
