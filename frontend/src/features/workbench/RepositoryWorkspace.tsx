@@ -116,6 +116,7 @@ export function RepositoryWorkspace({
       <RetainedTask active={view === "governance"}>
         <GovernanceObservationPanel
           authorityRevision={authorityRevision}
+          canApprove={session?.roles.includes("configure") ?? false}
           csrfToken={session?.csrfToken}
           scope={scope}
         />

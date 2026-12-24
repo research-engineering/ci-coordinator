@@ -593,6 +593,30 @@ async function submitBaselineApproval(answers: readonly (() => Response)[]) {
   return operations;
 }
 
+test.each([
+  [["read"], false],
+  [["activate", "read"], false],
+  [["configure", "read"], true],
+] as const)("baseline approval is offered to roles %j: %s", async (roles, offered) => {
+  renderApp(async (request) => {
+    const path = requestUrl(request).pathname;
+    if (path === "/api/v1/auth/session")
+      return Response.json(controlPlaneSessionFixture({ roles: [...roles] }));
+    if (path === "/api/v1/workbench/repositories/1/1/governance-comparison")
+      return Response.json(unbaselinedGovernanceComparisonFixture());
+    return admittedResponse(request);
+  });
+  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  await userEvent.click(screen.getByRole("link", { name: "Governance" }));
+  expect(await screen.findByText("No approved baseline")).toBeVisible();
+  expect(screen.queryAllByText("Configure role required for baseline approval")).toHaveLength(
+    offered ? 0 : 1,
+  );
+  expect(screen.queryAllByRole("textbox", { name: "Approval reason" })).toHaveLength(
+    offered ? 1 : 0,
+  );
+});
+
 const baselineRefusal = (error: string, status: number) => () =>
   Response.json({ ok: false, error }, { status });
 
@@ -629,6 +653,7 @@ test.each([
 test.each([
   ["stale", 409, "Observed governance changed; refresh evidence", false],
   ["baseline_conflict", 409, "Approved baseline changed; refresh baseline", false],
+  ["forbidden", 403, "Configure role and access to this repository are required", false],
   ["overloaded", 503, "Baseline service is busy; retry shortly", true],
 ] as const)(
   "an initial %s refusal of a baseline approval is definite",

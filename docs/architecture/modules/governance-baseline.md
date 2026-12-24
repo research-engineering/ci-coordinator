@@ -14,7 +14,8 @@ provider observation and drift classification.
 
 ```text
 ApprovedBaseline(A, S, O, P) :=
-  FreshReviewAuthority(A, S)
+  ConfigureRole(A)
+  and RepositoryAccess(A, S)
   and ExactSameOriginMutation(A)
   and CurrentObservation(O, S)
   and O.stateDigest = requestedStateDigest
@@ -57,7 +58,7 @@ no baseline row or audit event.
 ## 3. Approval Order
 
 ```text
-fresh admin-or-maintain grant
+current configure role and repository scope access
   -> exact operation replay lookup
   -> active predecessor read
   -> predecessor equality
@@ -70,6 +71,11 @@ fresh admin-or-maintain grant
   -> predecessor revalidation
   -> atomic result append and commit
 ```
+
+The `configure` role comes from the control-plane session or workload identity.
+Repository access is the same scope authorization that governs the rest of the
+workbench. A GitHub `maintain` or `admin` permission is neither required nor
+checked here; it belongs to repository attestation.
 
 Authorization precedes store and governance provider access. Replay precedes a
 new provider traversal. The provider state is re-read instead of accepting
@@ -127,7 +133,8 @@ The browser endpoint exposes:
 
 - an authenticated read of the current active baseline or explicit absence;
 - one CSRF-protected approval command bound to the displayed observation
-  digest and complete active predecessor pointer; and
+  digest and complete active predecessor pointer, offered in the browser only to
+  a session with the `configure` role; and
 - bounded typed accepted, duplicate, unchanged, stale, conflict, forbidden,
   unauthenticated, and unavailable outcomes.
 
@@ -204,7 +211,7 @@ conformance, policy-classified drift, provider enforcement, ruleset mutation,
 workflow integrity, release readiness, CI omission safety, deployment, backup,
 or production availability.
 
-Revise the design if approval ownership changes from repository managers,
+Revise the design if approval ownership moves away from the `configure` role,
 provider observations gain snapshot semantics, retention acquires a deletion
 policy, or an admitted comparison contract requires a different baseline
 identity.

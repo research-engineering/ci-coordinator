@@ -9,6 +9,7 @@ import { useGovernanceBaselineApproval } from "./useGovernanceBaselineApproval";
 interface GovernanceBaselineControlProps {
   readonly authorityRevision: number;
   readonly baseline: GovernanceBaselineRecord | null;
+  readonly canApprove: boolean;
   readonly csrfToken: string | undefined;
   readonly disabled: boolean;
   readonly generation: string;
@@ -20,6 +21,7 @@ interface GovernanceBaselineControlProps {
 export function GovernanceBaselineControl({
   authorityRevision,
   baseline,
+  canApprove,
   csrfToken,
   disabled,
   generation,
@@ -49,6 +51,7 @@ export function GovernanceBaselineControl({
       <GovernanceBaselineEvidence record={baseline} />
       <GovernanceBaselineApprovalControl
         baseline={baseline}
+        canApprove={canApprove}
         csrfToken={csrfToken}
         disabled={disabled}
         onReasonChange={setReason}

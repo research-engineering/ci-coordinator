@@ -19,12 +19,14 @@ import { useGovernanceComparison } from "./useGovernanceComparison";
 
 interface GovernanceObservationPanelProps {
   readonly authorityRevision: number;
+  readonly canApprove: boolean;
   readonly csrfToken: string | undefined;
   readonly scope: WorkbenchScope;
 }
 
 export function GovernanceObservationPanel({
   authorityRevision,
+  canApprove,
   csrfToken,
   scope,
 }: GovernanceObservationPanelProps) {
@@ -73,6 +75,7 @@ export function GovernanceObservationPanel({
       ) : result?.kind === "ready" ? (
         <GovernanceResult
           authorityRevision={authorityRevision}
+          canApprove={canApprove}
           csrfToken={csrfToken}
           generation={query.generation}
           onRefresh={query.refresh}
@@ -89,6 +92,7 @@ export function GovernanceObservationPanel({
 
 function GovernanceResult({
   authorityRevision,
+  canApprove,
   csrfToken,
   generation,
   onRefresh,
@@ -97,6 +101,7 @@ function GovernanceResult({
   scope,
 }: {
   readonly authorityRevision: number;
+  readonly canApprove: boolean;
   readonly csrfToken: string | undefined;
   readonly generation: string;
   readonly onRefresh: () => void;
@@ -137,6 +142,7 @@ function GovernanceResult({
       <GovernanceBaselineControl
         authorityRevision={authorityRevision}
         baseline={result.evidence.baseline}
+        canApprove={canApprove}
         csrfToken={csrfToken}
         disabled={refreshing}
         generation={generation}

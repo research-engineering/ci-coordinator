@@ -6,6 +6,7 @@ import type { GovernanceBaselineSubmissionState } from "./useGovernanceBaselineA
 
 interface GovernanceBaselineApprovalControlProps {
   readonly baseline: GovernanceBaselineRecord | null;
+  readonly canApprove: boolean;
   readonly csrfToken: string | undefined;
   readonly disabled: boolean;
   readonly onReasonChange: (value: string) => void;
@@ -17,6 +18,7 @@ interface GovernanceBaselineApprovalControlProps {
 
 export function GovernanceBaselineApprovalControl({
   baseline,
+  canApprove,
   csrfToken,
   disabled,
   onReasonChange,
@@ -25,11 +27,15 @@ export function GovernanceBaselineApprovalControl({
   reason,
   submission,
 }: GovernanceBaselineApprovalControlProps) {
-  if (!csrfToken) {
+  if (!csrfToken || !canApprove) {
     return (
       <div className="governance-baseline-auth">
         <KeyRound aria-hidden="true" />
-        <span>Administrator session required for baseline approval</span>
+        <span>
+          {csrfToken
+            ? "Configure role required for baseline approval"
+            : "Administrator session required for baseline approval"}
+        </span>
       </div>
     );
   }
@@ -130,7 +136,7 @@ function failureLabel(
     case "unauthenticated":
       return "Session expired";
     case "forbidden":
-      return "Repository manager access required";
+      return "Configure role and access to this repository are required";
     case "stale":
       return "Observed governance changed; refresh evidence";
     case "baseline_conflict":
