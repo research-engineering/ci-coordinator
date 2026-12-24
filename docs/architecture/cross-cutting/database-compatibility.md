@@ -230,6 +230,10 @@ bridge makes rollout and rollback obligations explicit. If no such bridge is
 realizable, the transition is not relabeled as expand/contract: it requires an
 independently admitted maintenance or destructive-data protocol.
 
+The successor relation compares only neighbours, so a first application also
+compares every proposed capability with all retained declarations. A retired
+identifier may return only with the descriptor hash it had before.
+
 Declarations are retained across ordinary downgrades. Re-upgrading an already
 declared revision is idempotent only when the proposed declaration is exactly
 equivalent. A conflicting replay is corruption, not an update.
@@ -457,6 +461,7 @@ Caller task cancellation remains observable and is not rewritten as a timeout.
 | readiness cannot become stale authority          | migration commits after readiness and old transaction executes without revalidation               |
 | migration and participant operations are ordered | both hold conflicting fence modes concurrently                                                    |
 | post-fence admission observes current state      | a snapshot established before waiting on the fence is reused                                      |
+| identifier meaning is permanent                  | a retired identifier returns with another descriptor hash                                         |
 | expand preserves rollback-capable code           | previous capability disappears in an expand declaration                                           |
 | retained capability still means the same thing   | retained schema, seeded row domain, codec, backfill, routine, or privilege attestation is skipped |
 | contract is review-atomic                        | one transition both adds and removes capabilities                                                 |

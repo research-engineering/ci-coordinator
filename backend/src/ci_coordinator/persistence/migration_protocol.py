@@ -69,6 +69,7 @@ def apply_forward_declaration(
                 "a new declaration cannot fork retained compatibility history"
             )
     _validate_forward_relation(profile, predecessor, proposed)
+    _require_historical_descriptors(connection, proposed)
     attest_resulting_capabilities(proposed)
     _insert_declaration(connection, proposed)
     return ForwardDeclarationOutcome.APPENDED
@@ -109,6 +110,30 @@ def _validate_forward_relation(
     proposed: RevisionDeclaration,
 ) -> None:
     validate_successor(profile, predecessor, proposed)
+
+
+def _require_historical_descriptors(connection: Connection, proposed: RevisionDeclaration) -> None:
+    """Reject an identifier that an earlier revision declared with another descriptor."""
+    descriptors = {item.capability_id: item.descriptor_hash for item in proposed.capabilities}
+    try:
+        declared = connection.execute(
+            select(
+                compatibility_capabilities.c.capability_id,
+                compatibility_capabilities.c.descriptor_hash,
+            )
+            .where(compatibility_capabilities.c.capability_id.in_(descriptors))
+            .distinct()
+        ).tuples()
+        rewritten = any(descriptors[capability] != digest for capability, digest in declared)
+    except SQLAlchemyError as error:
+        raise DatabaseCompatibilityError(
+            "could not read the declared capability history"
+        ) from error
+    if rewritten:
+        raise CompatibilityContractError(
+            "database_capability_descriptor_rewritten",
+            "a retired capability identifier cannot return with another descriptor hash",
+        )
 
 
 def _validate_stored_declaration(

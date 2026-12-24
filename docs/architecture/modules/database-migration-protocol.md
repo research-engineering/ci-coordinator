@@ -140,3 +140,5 @@ helper only after its source and declaration are reviewed in the same release.
 6. A valid pre-retention ancestor selection inserts nothing.
 7. A failing resulting-capability attestor appends zero declaration and
    capability rows.
+8. A capability identifier that any retained declaration carries with another
+   descriptor hash rejects.

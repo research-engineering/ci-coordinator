@@ -219,6 +219,31 @@ class _Migration:
         assert _declaration_count(self.connection) == count
 
 
+def test_a_retired_capability_returns_only_with_its_original_descriptor(
+    protocol: _Migration,
+) -> None:
+    current = protocol.declared()
+    *retained, retired = current.capabilities
+    contracted = protocol.successor(current, "20991231_0001", tuple(retained), "contract")
+    protocol.apply(current.revision_id, contracted)
+    count = _declaration_count(protocol.connection)
+
+    rewritten = protocol.successor(
+        contracted,
+        "20991231_0002",
+        (*retained, CapabilityDeclaration(retired.capability_id, "0" * 64)),
+        "expand",
+    )
+    with pytest.raises(CompatibilityContractError, match="retired capability identifier") as error:
+        protocol.apply(contracted.revision_id, rewritten)
+    assert error.value.code == "database_capability_descriptor_rewritten"
+    protocol.assert_declares(count)
+
+    restored = protocol.successor(contracted, "20991231_0002", current.capabilities, "expand")
+    assert protocol.apply(contracted.revision_id, restored) is ForwardDeclarationOutcome.APPENDED
+    protocol.assert_declares(count + 1)
+
+
 def test_new_declaration_cannot_fork_or_skip_retained_history(protocol: _Migration) -> None:
     current = protocol.declared()
     count = _declaration_count(protocol.connection)
