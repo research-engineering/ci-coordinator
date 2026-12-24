@@ -6,6 +6,7 @@ import asyncio
 import secrets
 from functools import partial
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from fastapi import FastAPI
@@ -320,7 +321,7 @@ def _compose_connected_dependencies(
         raise ProductionAdmissionConfigurationError("production bootstrap and verifier must agree")
     runtime_metrics = RuntimeMetrics()
     runtime_worker_id = secrets.token_hex(32)
-    structured_logger = runtime_event_logger()
+    structured_logger = runtime_event_logger(runtime_metrics.structured_log_failed)
     diagnostics = RuntimeDiagnosticObserver(structured_logger)
     shutdown = partition_shutdown_budget(settings.shutdown_timeout_seconds)
     engine: AsyncEngine | None = None
@@ -341,6 +342,7 @@ def _compose_connected_dependencies(
             clock=clock,
         )
         if isinstance(enforcement_authority, ProductionAdmissionGrant):
+            runtime_metrics.production_admission_expiry(enforcement_authority.not_after)
             asyncio.run(
                 _register_production_admission(
                     database_dsn,
@@ -786,6 +788,7 @@ def _compose_connected_dependencies(
                         ingestion_store=TransactionalWebhookIngestionStore(webhook_uow),
                         clock=clock,
                         offer_preparation=preparation.offer,
+                        observe_refusal=runtime_metrics.webhook_refused,
                     ),
                 ),
                 operator_controls=OperatorControlsRouteDependencies(
@@ -1053,7 +1056,7 @@ async def _close_constructed_resources(
 def _validate_github_private_key(value: str) -> None:
     try:
         key = load_pem_private_key(value.encode("utf-8"), password=None)
-    except (TypeError, ValueError):
+    except (TypeError, UnsupportedAlgorithm, ValueError):
         raise ValueError("GitHub App private key is invalid") from None
     if not isinstance(key, RSAPrivateKey):
         raise ValueError("GitHub App private key must be RSA")

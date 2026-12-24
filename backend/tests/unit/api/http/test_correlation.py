@@ -7,6 +7,7 @@ import re
 from io import StringIO
 from typing import cast
 
+import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.types import Message
@@ -154,7 +155,29 @@ def test_every_http_response_gets_a_fresh_correlation_identity() -> None:
     assert first.headers["x-correlation-id"] != second.headers["x-correlation-id"]
 
 
-def test_redacted_internal_error_preserves_the_outer_correlation_identity() -> None:
+class _UnnamedExceptionType(type):
+    # The name stays readable outside the request, so that pytest can report a failure.
+    unreadable = False
+
+    @property
+    def __name__(cls) -> str:  # type: ignore[override]
+        if _UnnamedExceptionType.unreadable:
+            raise RuntimeError("secret metaclass diagnostic")
+        return "_UnnamedError"
+
+
+class _UnnamedError(Exception, metaclass=_UnnamedExceptionType):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("error", "exception_type"),
+    [(RuntimeError("secret diagnostic"), "RuntimeError"), (_UnnamedError(), "unavailable")],
+    ids=["ordinary", "unnamed"],
+)
+def test_redacted_internal_error_preserves_the_outer_correlation_identity(
+    error: Exception, exception_type: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     output = StringIO()
     logger = logging.Logger("http-error-diagnostic-test")
     logger.addHandler(logging.StreamHandler(output))
@@ -167,16 +190,18 @@ def test_redacted_internal_error_preserves_the_outer_correlation_identity() -> N
 
     @app.get("/failure")
     async def failure() -> None:
-        raise RuntimeError("secret diagnostic")
+        raise error
 
-    response = TestClient(app, raise_server_exceptions=False).get("/failure")
+    with monkeypatch.context() as patch:
+        patch.setattr(_UnnamedExceptionType, "unreadable", True)
+        response = TestClient(app, raise_server_exceptions=False).get("/failure")
 
-    assert (response.status_code, response.json()) == (500, {"code": "internal_error"})
+    assert (response.status_code, response.text) == (500, '{"code":"internal_error"}')
     assert _CORRELATION_ID.fullmatch(response.headers["x-correlation-id"])
     assert response.headers["cache-control"] == "no-store"
-    assert "secret diagnostic" not in response.text
+    assert "secret" not in response.text
     diagnostic = json.loads(output.getvalue())
     assert diagnostic["correlationId"] == response.headers["x-correlation-id"]
     assert diagnostic["stage"] == "http_request"
-    assert diagnostic["exceptionType"] == "RuntimeError"
-    assert "secret diagnostic" not in output.getvalue()
+    assert diagnostic["exceptionType"] == exception_type
+    assert "secret" not in output.getvalue()

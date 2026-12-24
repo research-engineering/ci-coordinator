@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from joserfc import jwt as jose_jwt
 from joserfc.errors import JoseError, SecurityWarning
 from joserfc.jwk import RSAKey
@@ -29,6 +31,7 @@ from ci_coordinator.kernel import Clock, StrictJsonError, load_strict_json
 
 _APP_JWT_ALGORITHM = "RS256"
 _APP_JWT_REGISTRY = JWSRegistry(algorithms=[_APP_JWT_ALGORITHM], strict_check_header=True)
+_INSTALLATION_TOKEN = re.compile(r"[\x21-\x7e]{1,4096}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +77,7 @@ class _GitHubAppCredentialProvider:
     ) -> None:
         _validate_github_app_identity(app_id, private_key_pem)
         self._app_id = app_id
-        self._private_key_pem = private_key_pem
+        self._signing_key = _import_signing_key(private_key_pem)
         self._clock = clock
         self._http_client = http_client
         self._cache: dict[_InstallationGrant, _InstallationToken] = {}
@@ -85,11 +88,7 @@ class _GitHubAppCredentialProvider:
         self._refresh_slots = asyncio.BoundedSemaphore(GITHUB_MAXIMUM_CONCURRENT_REFRESHES)
 
     def get_app(self) -> _AppToken | _CredentialUnavailable:
-        app_jwt = _issue_app_jwt(
-            self._app_id,
-            self._private_key_pem,
-            _utc_now(self._clock),
-        )
+        app_jwt = _issue_app_jwt(self._app_id, self._signing_key, _utc_now(self._clock))
         return _AppToken(app_jwt) if app_jwt is not None else _CredentialUnavailable("jwt_invalid")
 
     async def get(self, grant: _InstallationGrant) -> _InstallationToken | _CredentialUnavailable:
@@ -196,7 +195,7 @@ class _GitHubAppCredentialProvider:
         grant: _InstallationGrant,
         now: datetime,
     ) -> _InstallationToken | _CredentialUnavailable:
-        app_jwt = _issue_app_jwt(self._app_id, self._private_key_pem, now)
+        app_jwt = _issue_app_jwt(self._app_id, self._signing_key, now)
         if app_jwt is None:
             return _CredentialUnavailable("jwt_invalid")
         body: dict[str, object] = {"permissions": {grant.permission: "read"}}
@@ -226,10 +225,19 @@ class _GitHubAppCredentialProvider:
         return _parse_installation_token(exchange.body, _utc_now(self._clock))
 
 
-def _issue_app_jwt(app_id: str, private_key_pem: str, now: datetime) -> str | None:
+def _import_signing_key(private_key_pem: str) -> RSAKey | None:
+    """Import the key once: full RSA validation is too slow to repeat for every token."""
+    try:
+        return RSAKey.import_key(private_key_pem)
+    except (JoseError, SecurityWarning, TypeError, UnsupportedAlgorithm, ValueError):
+        return None
+
+
+def _issue_app_jwt(app_id: str, signing_key: RSAKey | None, now: datetime) -> str | None:
+    if signing_key is None:
+        return None
     timestamp = int(now.timestamp())
     try:
-        signing_key = RSAKey.import_key(private_key_pem)
         result = jose_jwt.encode(
             {"alg": _APP_JWT_ALGORITHM},
             {
@@ -258,15 +266,19 @@ def _parse_installation_token(
         return _CredentialUnavailable("token_malformed")
     token = document.get("token")
     expires_at = document.get("expires_at")
-    if type(token) is not str or not token or type(expires_at) is not str:
+    if (
+        type(token) is not str
+        or _INSTALLATION_TOKEN.fullmatch(token) is None
+        or type(expires_at) is not str
+    ):
         return _CredentialUnavailable("token_malformed")
     try:
         parsed_expiry = datetime.fromisoformat(expires_at)
-    except ValueError:
+        if parsed_expiry.tzinfo is None:
+            return _CredentialUnavailable("token_malformed")
+        credential = _InstallationToken(token, parsed_expiry.astimezone(UTC))
+    except (OverflowError, ValueError):
         return _CredentialUnavailable("token_malformed")
-    if parsed_expiry.tzinfo is None:
-        return _CredentialUnavailable("token_malformed")
-    credential = _InstallationToken(token, parsed_expiry.astimezone(UTC))
     if not _token_is_fresh(credential, now):
         return _CredentialUnavailable("token_near_expiry")
     return credential

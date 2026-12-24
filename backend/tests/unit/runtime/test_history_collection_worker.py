@@ -1,4 +1,7 @@
 import asyncio
+import json
+import logging
+from io import StringIO
 from typing import cast
 from unittest.mock import Mock
 
@@ -10,7 +13,11 @@ from ci_coordinator.app.ci_history_collection import (
     HistoryItemOutcome,
     HistoryWorkLane,
 )
-from ci_coordinator.observability import RuntimeMetrics
+from ci_coordinator.observability import (
+    RuntimeDiagnosticObserver,
+    RuntimeMetrics,
+    StructuredEventLogger,
+)
 from ci_coordinator.runtime import history_collection_worker
 from ci_coordinator.runtime.history_collection_worker import (
     CollectHistoryItem,
@@ -24,12 +31,14 @@ def _worker(
     idle: float = 60,
     drain: float = 1,
     metrics: RuntimeMetrics | None = None,
+    diagnostics: RuntimeDiagnosticObserver | None = None,
 ) -> HistoryCollectionWorker:
     return HistoryCollectionWorker(
         collect,
         idle_seconds=idle,
         drain_seconds=drain,
         metrics=metrics if metrics is not None else RuntimeMetrics(),
+        diagnostics=diagnostics,
     )
 
 
@@ -211,11 +220,19 @@ async def test_item_timeout_retains_a_recovery_actor(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.parametrize(
-    "error", [TimeoutError("inner"), RuntimeError("private"), asyncio.CancelledError()]
+    ("error", "diagnosed"),
+    [
+        (TimeoutError("private"), ["TimeoutError"]),
+        (RuntimeError("private"), ["RuntimeError"]),
+        (asyncio.CancelledError(), []),
+    ],
 )
 async def test_unexpected_lane_exit_is_visible_without_cancelling_other_lanes(
-    error: BaseException,
+    error: BaseException, diagnosed: list[str]
 ) -> None:
+    output = StringIO()
+    logger = logging.Logger("history-lane-diagnostic-test")
+    logger.addHandler(logging.StreamHandler(output))
     peers = asyncio.Event()
     metrics = RuntimeMetrics()
     seen: set[HistoryWorkLane] = set()
@@ -228,7 +245,11 @@ async def test_unexpected_lane_exit_is_visible_without_cancelling_other_lanes(
             peers.set()
         return "none_due"
 
-    worker = _worker(collect, metrics=metrics)
+    worker = _worker(
+        collect,
+        metrics=metrics,
+        diagnostics=RuntimeDiagnosticObserver(StructuredEventLogger(logger)),
+    )
     async with asyncio.timeout(3):
         await worker.start()
         try:
@@ -238,6 +259,11 @@ async def test_unexpected_lane_exit_is_visible_without_cancelling_other_lanes(
             assert worker._task is not None and not worker._task.done()
         finally:
             assert await worker.stop()
+    events = [json.loads(line) for line in output.getvalue().splitlines()]
+    assert [(event["stage"], event["exceptionType"]) for event in events] == [
+        ("ci_history_collection", name) for name in diagnosed
+    ]
+    assert "private" not in output.getvalue()
 
 
 async def test_failed_drain_preserves_the_same_task_until_cleanup_settles() -> None:

@@ -89,7 +89,21 @@ increases over five minutes for exactly `job="ci-coordinator"`, `method="POST"`,
 one observed failed delivery can matter. A five-minute keep-firing interval
 helps diagnosis after traffic stops without creating a durable incident receipt.
 
-The alert observes application responses only. A missing series, network loss,
+`ci_coordinator_webhook_refusals_total` divides the unavailable answers of
+webhook admission by one closed reason: `busy`, `worker_failed` or
+`store_unavailable`. A refused overlap still loses the delivery until it is
+redelivered, but it does not mean that a dependency failed. It therefore has its
+own warning, `CIWebhookDeliveryOverlapRefused`, and alone it does not raise
+`CIWebhookDeliveryUnavailable`. That alert fires for a `worker_failed` or
+`store_unavailable` refusal and for any other 5xx, also beside overlaps.
+
+Each `busy` refusal is exactly one 5xx of the same route and replica. The 5xx
+count minus the `busy` count is therefore again a counter, and the rule watches
+its increase per replica. It subtracts before it calls `increase`, because
+`increase` extrapolates each counter on its own: the difference of two separate
+increases can be positive for a burst that contains only overlaps.
+
+The alerts observe application responses only. A missing series, network loss,
 proxy/Uvicorn rejection before instrumentation, or a lost scrape can conceal a
 delivery failure. Existing scrape/readiness alerts and GitHub delivery history
 remain necessary. No metric includes payload, delivery, repository, user or

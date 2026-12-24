@@ -106,6 +106,7 @@ they do not describe all ingress or client receipt.
 | `CIHistoryDeliveryFailuresObserved`      | Inbox transfer outcomes and private diagnostics                                                         | Investigate store failures, scope/round timeouts or unexpected errors; verify source-to-inbox/recheck state rather than assuming delivery loss.                                               |
 | `CIHistoryOldPendingSamplesObserved`     | Selected-page age bucket and count by target                                                            | Inspect active dataset, generation, initial import/replay, capacity and lock contention. Repeated old samples do not measure the full backlog or prove a stuck worker.                        |
 | `CIHistoryExpiredPendingSamplesObserved` | Nonzero expired-sample observations by target                                                           | Inspect retained source, inbox receipt and authenticated history gaps; determine whether authorized recovery is possible. Samples can repeat the same sources and do not prove distinct loss. |
+| `CIProductionAdmissionExpiring`          | `ci_coordinator_production_admission_expiry_timestamp_seconds` by target                                | Renew the receipt and restart that replica as in [Receipt-Gated Enforcement](deploy-container.md#6-promote-to-receipt-gated-enforcement). After the expiry the replica stays ready, but that receipt authorizes no selected plan and the next restart is refused. |
 
 ## Find The Failed Replica
 

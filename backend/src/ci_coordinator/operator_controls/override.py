@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Final, Literal
 
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.kernel import hash_object
+from ci_coordinator.kernel import canonical_json, hash_object
 
 type OverrideKind = Literal["force_full_ci", "disable_omission", "enable_omission"]
 type OverrideAuditOutcome = Literal["applied", "expired", "unauthorized"]
 _OVERRIDE_KINDS = frozenset[OverrideKind]({"force_full_ci", "disable_omission", "enable_omission"})
 _OVERRIDE_ID = re.compile(r"override_[0-9a-f]{32}")
 OPERATOR_OVERRIDE_APPLIED_AUDIT_EVENT_TYPE: Final = "operator_override_applied"
+# The durable record adds 289 bytes of identities and timestamps within its 8,192-byte cap.
+MAX_OVERRIDE_COMMAND_BYTES: Final = 7_903
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,9 +48,15 @@ class OverrideCommand:
             (self.reason, "reason"),
         ):
             _require_bounded_text(value, name)
+        if "\0" in self.operation_id or (self.subject_id is not None and "\0" in self.subject_id):
+            raise ValueError("override identifiers must not contain NUL")
         if self.kind == "force_full_ci":
             if type(self.expires_at) is not datetime or self.expires_at.tzinfo is None:
                 raise ValueError("force_full_ci expiry must be timezone-aware")
+            try:
+                self.expires_at.astimezone(UTC)
+            except OverflowError as error:
+                raise ValueError("force_full_ci expiry must be representable in UTC") from error
         elif self.expires_at is not None:
             raise ValueError("repository omission controls must be latched without an expiry")
 
@@ -69,7 +77,7 @@ def admit_override_command(
     expires_at: datetime | None,
 ) -> OverrideCommand | InvalidOverrideCommand:
     try:
-        return OverrideCommand(
+        command = OverrideCommand(
             kind=kind,
             scope=scope,
             subject_id=subject_id,
@@ -80,6 +88,9 @@ def admit_override_command(
         )
     except (TypeError, ValueError, UnicodeError):
         return InvalidOverrideCommand()
+    if len(canonical_json(_command_identity(command))) > MAX_OVERRIDE_COMMAND_BYTES:
+        return InvalidOverrideCommand()
+    return command
 
 
 @dataclass(frozen=True, slots=True)

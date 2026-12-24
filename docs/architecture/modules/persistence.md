@@ -434,6 +434,8 @@ deadline. Caller cancellation is retained while the finalizer is shielded, but
 cannot extend that deadline. On expiry the finalizer is cancelled, its eventual
 outcome is consumed, the UnitOfWork becomes failed, and the primary exception or
 commit classification remains authoritative with a redacted cleanup failure.
+A caller cancellation observed during finalization still ends the task as
+cancelled; an ordinary body or admission failure is retained as its cause.
 This bounds caller progress without claiming that a cancellation-suppressing
 driver has already released every external resource at the exact deadline.
 
@@ -464,7 +466,7 @@ application layers.
 | UnitOfWork cleanup is bounded.                                                   | Repeated caller cancellation or a stuck driver keeps context exit waiting beyond the owner deadline.                                                             |
 | Cancellation cannot commit.                                                      | A cancelled mutation leaves any attempted effect visible.                                                                                                        |
 | Read DTOs are detached.                                                          | A SQLAlchemy row or mutable persistence object reaches a domain consumer.                                                                                        |
-| Uniqueness is durable.                                                           | Same run identity gets two different selected envelopes.                                                                                                         |
+| Uniqueness is durable.                                                           | Same issuance idempotency key gets two different envelopes.                                                                                                      |
 | CAS protects active pointer.                                                     | Concurrent activations both succeed.                                                                                                                             |
 | Domain objects are not ORM models.                                               | Planner accepts SQLAlchemy instance.                                                                                                                             |
 | Startup readiness is not stale transaction authority.                            | A writer executes after an incompatible migration without re-admission.                                                                                          |

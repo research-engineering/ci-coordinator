@@ -227,6 +227,211 @@ tests:
         alertname: CIWebhookDeliveryUnavailable
         exp_alerts: []
 
+  - name: an overlapping webhook delivery is reported apart from an outage
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_http_requests_total{job="ci-coordinator",method="POST",route="/webhooks/github",status_class="5xx"}'
+        values: '0 1+0x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}'
+        values: '0 1+0x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="store_unavailable"}'
+        values: '0+0x16'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="worker_failed"}'
+        values: '0+0x16'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CIWebhookDeliveryUnavailable
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: CIWebhookDeliveryOverlapRefused
+        exp_alerts:
+          - exp_labels: &webhook_overlap_labels
+              service: ci-coordinator
+              severity: warning
+            exp_annotations: &webhook_overlap_annotations
+              summary: A GitHub webhook delivery was refused while another one was being admitted
+              runbook: docs/how-to/recover-webhook-deliveries.md
+      - eval_time: 11m
+        alertname: CIWebhookDeliveryUnavailable
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: CIWebhookDeliveryOverlapRefused
+        exp_alerts: []
+
+  - name: a database failure keeps the outage alert beside an overlap
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_http_requests_total{job="ci-coordinator",method="POST",route="/webhooks/github",status_class="5xx"}'
+        values: '0+2x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}'
+        values: '0+1x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="store_unavailable"}'
+        values: '0+1x15'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CIWebhookDeliveryUnavailable
+        exp_alerts:
+          - exp_labels: *webhook_labels
+            exp_annotations: *webhook_annotations
+      - eval_time: 5m
+        alertname: CIWebhookDeliveryOverlapRefused
+        exp_alerts:
+          - exp_labels: *webhook_overlap_labels
+            exp_annotations: *webhook_overlap_annotations
+
+  - name: a worker failure keeps the outage alert beside an overlap
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_http_requests_total{job="ci-coordinator",method="POST",route="/webhooks/github",status_class="5xx"}'
+        values: '0+2x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}'
+        values: '0+1x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="worker_failed"}'
+        values: '0+1x15'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CIWebhookDeliveryUnavailable
+        exp_alerts:
+          - exp_labels: *webhook_labels
+            exp_annotations: *webhook_annotations
+      - eval_time: 5m
+        alertname: CIWebhookDeliveryOverlapRefused
+        exp_alerts:
+          - exp_labels: *webhook_overlap_labels
+            exp_annotations: *webhook_overlap_annotations
+
+  - name: an unclassified webhook failure without an overlap stays an outage
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_http_requests_total{job="ci-coordinator",method="POST",route="/webhooks/github",status_class="5xx"}'
+        values: '0+1x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}'
+        values: '3+0x15'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CIWebhookDeliveryUnavailable
+        exp_alerts:
+          - exp_labels: *webhook_labels
+            exp_annotations: *webhook_annotations
+      - eval_time: 5m
+        alertname: CIWebhookDeliveryOverlapRefused
+        exp_alerts: []
+
+  - name: many unclassified webhook failures beside one overlap stay an outage
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_http_requests_total{job="ci-coordinator",method="POST",route="/webhooks/github",status_class="5xx"}'
+        values: '0 10+0x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}'
+        values: '0 1+0x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CIWebhookDeliveryUnavailable
+        exp_alerts:
+          - exp_labels: *webhook_labels
+            exp_annotations: *webhook_annotations
+      - eval_time: 4m
+        alertname: CIWebhookDeliveryOverlapRefused
+        exp_alerts:
+          - exp_labels: *webhook_overlap_labels
+            exp_annotations: *webhook_overlap_annotations
+      - eval_time: 11m
+        alertname: CIWebhookDeliveryUnavailable
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: CIWebhookDeliveryOverlapRefused
+        exp_alerts: []
+
+  - name: one unclassified webhook failure in a burst of overlaps stays an outage
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_http_requests_total{job="ci-coordinator",method="POST",route="/webhooks/github",status_class="5xx"}'
+        values: '20 51+0x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}'
+        values: '0 30+0x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CIWebhookDeliveryUnavailable
+        exp_alerts:
+          - exp_labels: *webhook_labels
+            exp_annotations: *webhook_annotations
+
+  - name: a burst of overlaps after an earlier outage is not a new outage
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_http_requests_total{job="ci-coordinator",method="POST",route="/webhooks/github",status_class="5xx"}'
+        values: '20 50+0x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}'
+        values: '0 30+0x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CIWebhookDeliveryUnavailable
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: CIWebhookDeliveryOverlapRefused
+        exp_alerts:
+          - exp_labels: *webhook_overlap_labels
+            exp_annotations: *webhook_overlap_annotations
+
+  - name: an overlap on one replica does not hide a failure on another
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_http_requests_total{job="ci-coordinator",instance="a:3000",method="POST",route="/webhooks/github",status_class="5xx"}'
+        values: '0 1+0x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",instance="a:3000",reason="busy"}'
+        values: '0 1+0x15'
+      - series: 'ci_coordinator_http_requests_total{job="ci-coordinator",instance="b:3000",method="POST",route="/webhooks/github",status_class="5xx"}'
+        values: '0 1+0x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",instance="b:3000",reason="busy"}'
+        values: '0+0x16'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CIWebhookDeliveryUnavailable
+        exp_alerts:
+          - exp_labels: *webhook_labels
+            exp_annotations: *webhook_annotations
+      - eval_time: 4m
+        alertname: CIWebhookDeliveryOverlapRefused
+        exp_alerts:
+          - exp_labels: *webhook_overlap_labels
+            exp_annotations: *webhook_overlap_annotations
+
+  - name: a restart between webhook overlaps is not an outage
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_http_requests_total{job="ci-coordinator",method="POST",route="/webhooks/github",status_class="5xx"}'
+        values: '9 9 2+0x13'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}'
+        values: '4 4 2+0x13'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CIWebhookDeliveryUnavailable
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: CIWebhookDeliveryOverlapRefused
+        exp_alerts:
+          - exp_labels: *webhook_overlap_labels
+            exp_annotations: *webhook_overlap_annotations
+
+  - name: unrelated and unchanged webhook refusals stay silent
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_webhook_refusals_total{job="unrelated",reason="busy"}'
+        values: '0+1x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="unrelated",reason="store_unavailable"}'
+        values: '0+1x15'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}'
+        values: '7 7 0+0x13'
+      - series: 'ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="worker_failed"}'
+        values: '7+0x15'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CIWebhookDeliveryUnavailable
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: CIWebhookDeliveryOverlapRefused
+        exp_alerts: []
+
   - name: healthy replicas do not fire telemetry alerts
     interval: 1m
     input_series:
@@ -2932,4 +3137,50 @@ tests:
         exp_alerts: []
       - eval_time: 7h
         alertname: CIPlanAvailabilitySlowBurn
+        exp_alerts: []
+
+  - name: an expiring production receipt warns for its replica one day ahead and after expiry
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_production_admission_expiry_timestamp_seconds{job="ci-coordinator",instance="a:3000"}'
+        values: '87000+0x1500'
+      - series: 'ci_coordinator_production_admission_expiry_timestamp_seconds{job="ci-coordinator",instance="b:3000"}'
+        values: '604800+0x1500'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CIProductionAdmissionExpiring
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: CIProductionAdmissionExpiring
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: CIProductionAdmissionExpiring
+        exp_alerts: &production-admission-expiring
+          - exp_labels:
+              job: ci-coordinator
+              instance: a:3000
+              service: ci-coordinator
+              severity: warning
+            exp_annotations:
+              summary: The production admission receipt of a CI Coordinator replica expires within one day
+              runbook: docs/how-to/operate-production-observability.md
+      - eval_time: 24h30m
+        alertname: CIProductionAdmissionExpiring
+        exp_alerts: *production-admission-expiring
+
+  - name: a renewed receipt foreign targets and runtimes without a receipt do not warn
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_production_admission_expiry_timestamp_seconds{job="ci-coordinator",instance="a:3000"}'
+        values: '80000+0x3 604800+0x36'
+      - series: 'ci_coordinator_production_admission_expiry_timestamp_seconds{job="foreign",instance="c:3000"}'
+        values: '3600+0x40'
+      - series: 'up{job="ci-coordinator",instance="b:3000"}'
+        values: '1+0x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CIProductionAdmissionExpiring
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: CIProductionAdmissionExpiring
         exp_alerts: []

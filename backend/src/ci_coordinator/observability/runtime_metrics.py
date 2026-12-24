@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from math import isfinite
 from threading import Lock
 from types import TracebackType
@@ -110,7 +111,42 @@ _CONFIG_ACTIVATION_RESULTS: Final = frozenset(
         "unavailable",
     }
 )
-_FALLBACK_REASONS: Final = frozenset(
+_PLANNER_FALLBACK_REASONS: Final = frozenset(
+    {
+        "dangling_graph_edge",
+        "diff_file_count_mismatch",
+        "diff_file_limit_exceeded",
+        "diff_source_incomplete",
+        "duplicate_file_identity",
+        "duplicate_graph_node",
+        "graph_compiled_policy_hash_mismatch",
+        "graph_config_epoch_mismatch",
+        "graph_diff_mismatch",
+        "graph_global_risk_paths_mismatch",
+        "graph_head_mismatch",
+        "graph_invalidated_by_diff",
+        "graph_invalidator_pattern_invalid",
+        "graph_policy_hash_mismatch",
+        "graph_provenance_incomplete",
+        "graph_provenance_untrusted",
+        "graph_repo_epoch_mismatch",
+        "graph_source_mismatch",
+        "incomplete_rename_evidence",
+        "invalid_global_risk_path",
+        "invalid_previous_file_path",
+        "missing_file_path",
+        "repo_epoch_diff_mismatch",
+        "unknown_changed_path",
+        "unknown_file_status",
+        "unknown_graph_risk_class",
+        "unsafe_file_path",
+        "unsafe_graph_edge",
+        "unsafe_graph_node_path",
+        "unsafe_patch",
+        "unsafe_previous_file_path",
+    }
+)
+_FALLBACK_REASONS: Final = _PLANNER_FALLBACK_REASONS | frozenset(
     {
         "deterministic_plan_mismatch",
         "dynamic_enforcement_disabled",
@@ -162,11 +198,19 @@ _OIDC_REASONS: Final = frozenset(
 )
 _CAPACITY_REASONS: Final = frozenset(
     {
-        "capacity_exception",
-        "capacity_inputs_unavailable",
+        "capacity_inputs_exception",
+        "capacity_manifest_invalid",
+        "capacity_manifest_unavailable",
+        "execution_authority_revision_unavailable",
+        "execution_inputs_unavailable",
+        "required_target_execution_unselected",
+        "runner_capacity_shared_pool_exhausted",
         "runner_capacity_stale",
         "runner_capacity_unavailable",
         "runner_capacity_unknown",
+        "runner_snapshot_exception",
+        "target_execution_registry_mismatch",
+        "target_execution_workflow_mismatch",
         "test_duration_history_missing",
     }
 )
@@ -176,9 +220,14 @@ _GITHUB_SURFACES: Final = frozenset(
         "app_identity",
         "checks",
         "diff",
+        "governance_observation",
+        "provider_inventory",
         "repositories",
+        "reviewer_attestation",
         "runner",
+        "workflow_authority",
         "workflow_catalog",
+        "workflow_discovery",
     }
 )
 _HTTP_METHODS: Final = frozenset({"DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"})
@@ -195,6 +244,7 @@ _MAINTENANCE_OPERATIONS: Final[tuple[MaintenanceOperationName, ...]] = (
     "ci_history_delivery",
     "ci_history_detail_cleanup",
 )
+_WEBHOOK_REFUSAL_REASONS: Final = frozenset({"busy", "store_unavailable", "worker_failed"})
 _HISTORY_DELIVERY_OUTCOMES: Final = frozenset(
     {
         "applied",
@@ -296,6 +346,7 @@ _INSTRUMENTATION_SURFACES: Final = (
     "counter",
     "dependency_readiness",
     "http",
+    "logging",
     "readiness",
 )
 
@@ -351,6 +402,12 @@ class RuntimeMetrics:
         self._invalid_oidc = Counter(
             "ci_coordinator_invalid_oidc_total",
             "Rejected GitHub Actions identities by bounded reason.",
+            ("reason",),
+            registry=prometheus,
+        )
+        self._webhook_refusals = Counter(
+            "ci_coordinator_webhook_refusals_total",
+            "GitHub webhook deliveries refused as unavailable by bounded reason.",
             ("reason",),
             registry=prometheus,
         )
@@ -582,6 +639,12 @@ class RuntimeMetrics:
     def invalid_oidc(self, reason: str) -> None:
         self._safe_increment(self._invalid_oidc, _oidc_reason(reason))
 
+    def structured_log_failed(self) -> None:
+        self._record_instrumentation_failure("logging")
+
+    def webhook_refused(self, reason: str) -> None:
+        self._safe_increment(self._webhook_refusals, _member(reason, set(_WEBHOOK_REFUSAL_REASONS)))
+
     def config_activation(self, result: str) -> None:
         category = result if result in _CONFIG_ACTIVATION_RESULTS else "other"
         self._safe_increment(self._config_activations, category)
@@ -625,6 +688,14 @@ class RuntimeMetrics:
             surface if surface in _GITHUB_SURFACES else "other",
             _member(reason, {"http", "timeout", "unavailable"}),
         )
+
+    def production_admission_expiry(self, expires_at: datetime) -> None:
+        """Export the expiry only here: a process without a receipt must have no series."""
+        Gauge(
+            "ci_coordinator_production_admission_expiry_timestamp_seconds",
+            "Unix time when the production-admission receipt admitted at startup expires.",
+            registry=self._registry.collector_registry,
+        ).set(expires_at.timestamp())
 
     def bind_http_route_templates(self, templates: frozenset[str]) -> None:
         if type(templates) is not frozenset or any(
@@ -856,6 +927,7 @@ class RuntimeMetrics:
         _initialize(self._verifier_rejections, (*sorted(_FALLBACK_REASONS), "other"))
         _initialize(self._signed_envelopes, ("created", "duplicate"))
         _initialize(self._invalid_oidc, (*sorted(_OIDC_REASONS), "other"))
+        _initialize(self._webhook_refusals, (*sorted(_WEBHOOK_REFUSAL_REASONS), "other"))
         for result in sorted(_CONFIG_ACTIVATION_RESULTS):
             self._safe_initialize(self._config_activations, result)
         _initialize(

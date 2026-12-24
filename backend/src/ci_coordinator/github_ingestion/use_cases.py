@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ci_coordinator.github_ingestion.event_common import extract_event_common
+from ci_coordinator.github_ingestion.event_common import extract_event_common, optional_string
 from ci_coordinator.github_ingestion.event_normalizer import normalize_event
 from ci_coordinator.github_ingestion.events import (
     NormalizedGitHubEvent,
@@ -99,10 +99,22 @@ def prepare_trusted_webhook_ingestion(
             else PreparedWebhookIngestion(provenance, ping)
         )
     common = extract_event_common(provenance, payload)
-    if isinstance(common, ProvenanceFailure):
+    supported = profile.action_decision(provenance.event_name, None) != "unsupported"
+    if supported and isinstance(common, ProvenanceFailure):
         return IngestionRejection(common.code)
     if not _event_header_matches_payload(provenance.event_name, payload):
         return IngestionRejection("invalid_webhook_body")
+    if isinstance(common, ProvenanceFailure):
+        # App lifecycle events, which GitHub always delivers, name no single repository.
+        return PreparedWebhookIngestion(
+            provenance=provenance,
+            outcome=UnsupportedWebhook(
+                provenance=provenance,
+                repository=None,
+                action=optional_string(payload, "action"),
+                reason_code="unsupported_event",
+            ),
+        )
     return PreparedWebhookIngestion(
         provenance=provenance,
         outcome=normalize_event(payload, common, profile),

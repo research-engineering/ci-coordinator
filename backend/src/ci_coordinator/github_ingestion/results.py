@@ -24,7 +24,7 @@ class IngestionRejection:
 @dataclass(frozen=True, slots=True)
 class UnsupportedWebhook:
     provenance: WebhookProvenance
-    repository: GitHubRepository
+    repository: GitHubRepository | None
     action: str | None
     reason_code: str
     kind: Literal["unsupported"] = field(default="unsupported", init=False)

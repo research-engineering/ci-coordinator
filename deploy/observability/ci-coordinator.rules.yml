@@ -30,19 +30,51 @@ groups:
         annotations:
           summary: CI reconciliation stopped after a terminal failure
           runbook: docs/how-to/operate-production-observability.md
+      - alert: CIProductionAdmissionExpiring
+        expr: |
+          ci_coordinator_production_admission_expiry_timestamp_seconds{job="ci-coordinator"} - time() < 86400
+        for: 5m
+        labels:
+          service: ci-coordinator
+          severity: warning
+        annotations:
+          summary: The production admission receipt of a CI Coordinator replica expires within one day
+          runbook: docs/how-to/operate-production-observability.md
 
   - name: ci-coordinator.availability
     interval: 30s
     rules:
       - alert: CIWebhookDeliveryUnavailable
         expr: |
-          sum(increase(ci_coordinator_http_requests_total{job="ci-coordinator",method="POST",route="/webhooks/github",status_class="5xx"}[5m])) > 0
+          (
+            sum(increase(ci_coordinator_http_requests_total{job="ci-coordinator",method="POST",route="/webhooks/github",status_class="5xx"}[5m])) > 0
+            unless
+            sum(increase(ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}[5m])) > 0
+          )
+          or
+          sum(increase(ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason=~"store_unavailable|worker_failed"}[5m])) > 0
+          or
+          sum(increase((
+            ci_coordinator_http_requests_total{job="ci-coordinator",method="POST",route="/webhooks/github",status_class="5xx"}
+            - ignoring(method, route, status_class, reason)
+            ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}
+          )[5m:30s])) > 0
         keep_firing_for: 5m
         labels:
           service: ci-coordinator
           severity: warning
         annotations:
           summary: A GitHub webhook delivery needs recovery investigation
+          runbook: docs/how-to/recover-webhook-deliveries.md
+      - alert: CIWebhookDeliveryOverlapRefused
+        expr: |
+          sum(increase(ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}[5m])) > 0
+        keep_firing_for: 5m
+        labels:
+          service: ci-coordinator
+          severity: warning
+        annotations:
+          summary: A GitHub webhook delivery was refused while another one was being admitted
           runbook: docs/how-to/recover-webhook-deliveries.md
       - alert: CIPlanAvailabilityFastBurn
         expr: |

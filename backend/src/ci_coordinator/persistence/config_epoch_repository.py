@@ -21,6 +21,7 @@ from ci_coordinator.config_control.contracts import PolicySourceFormat
 from ci_coordinator.config_control.epoch_integrity import (
     EpochDraftIntegrityError,
     assert_admitted_epoch_draft,
+    assert_config_epoch_identity,
 )
 from ci_coordinator.config_epochs import (
     MAX_CONFIG_EPOCH_PAGE_SIZE,
@@ -276,7 +277,7 @@ class _PostgresConfigEpochRepository:
                 ).mappings()
             )
             visible = rows[:limit]
-            items = tuple(_summary_from_row(dict(row)) for row in visible)
+            items = tuple(_summary_from_row(dict(row), scope) for row in visible)
             active = None
             if active_row is not None:
                 active_fields = dict(active_row)
@@ -702,9 +703,9 @@ def _draft_from_row(row: Mapping[str, object]) -> ValidatedEpochDraft:
         raise PersistenceInvariantViolation("stored config epoch is invalid") from error
 
 
-def _summary_from_row(row: Mapping[str, object]) -> ConfigEpochSummary:
+def _summary_from_row(row: Mapping[str, object], scope: RepositoryScope) -> ConfigEpochSummary:
     try:
-        return ConfigEpochSummary(
+        summary = ConfigEpochSummary(
             epoch_id=_required_string(row, "epoch_id"),
             source_format=_required_source_format(row),
             source_hash=_required_string(row, "source_hash"),
@@ -712,6 +713,14 @@ def _summary_from_row(row: Mapping[str, object]) -> ConfigEpochSummary:
             epoch_hash=_required_string(row, "epoch_hash"),
             source_byte_count=_required_int(row, "source_byte_count"),
         )
+        assert_config_epoch_identity(
+            summary.epoch_id,
+            scope=scope,
+            source_hash=summary.source_hash,
+            document_hash=summary.document_hash,
+            epoch_hash=summary.epoch_hash,
+        )
+        return summary
     except (ValueError, TypeError) as error:
         raise PersistenceInvariantViolation("stored config epoch summary is invalid") from error
 

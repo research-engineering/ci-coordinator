@@ -6,6 +6,7 @@ from ci_coordinator.integrations.github.contracts import (
     GitHubFailureKind,
     GitHubHeader,
     GitHubIncomplete,
+    GitHubOperation,
     GitHubOutcome,
     GitHubQueryParameter,
     GitHubRateLimitEvidence,
@@ -28,7 +29,7 @@ class GitHubProtocolClient:
     async def _get(
         self,
         *,
-        operation: str,
+        operation: GitHubOperation,
         path: str,
         query: tuple[GitHubQueryParameter, ...] = (),
     ) -> GitHubOutcome:

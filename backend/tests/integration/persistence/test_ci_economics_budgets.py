@@ -195,6 +195,43 @@ def test_every_matching_policy_is_atomic_with_report_and_replay_is_historical(
     asyncio.run(scenario())
 
 
+def test_budget_policies_and_signals_belong_to_the_requested_repository(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            now = await database_now(engine)
+            collection = store(engine)
+            budgets = TransactionalBudgetPolicyStore(lambda: PostgresCiEconomicsUnitOfWork(engine))
+            commands = []
+            for run, scope in enumerate(
+                (RepositoryScope(101, 202), RepositoryScope(101, 203), RepositoryScope(102, 202)),
+                start=303,
+            ):
+                source = provider_source(run, now)
+                source = replace(source, attempt=replace(source.attempt, scope=scope))
+                report = measurement_report(attempt=source.attempt)
+                command = budget_command(report)
+                assert await collection.register_provider_source(source) == "registered"
+                assert await budgets.configure_policy(command) == BudgetPolicyCommitted(
+                    command.next_policy, False
+                )
+                assert (
+                    await collection.record_measurement_report(source, report, _ORIGIN)
+                    == "recorded"
+                )
+                commands.append(command)
+            for command in commands:
+                assert await budgets.list_policies(command.scope) == (command.next_policy,)
+                page = await budgets.list_signals(command.scope, after_cursor=None, limit=20)
+                assert [signal.policy for signal in page.items] == [command.next_policy]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("include_matching", [False, True])
 def test_report_acceptance_skips_nonmatching_policies_without_losing_matching_signals(
     runtime_postgres_database_url: str, include_matching: bool

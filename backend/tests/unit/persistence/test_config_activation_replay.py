@@ -25,7 +25,17 @@ from ci_coordinator.persistence.config_epoch_repository import _PostgresConfigEp
 
 
 @pytest.mark.parametrize(
-    "mutant", [None, "outer", "unknown-schema", "hybrid", "missing-selector", "selector", "extra"]
+    "mutant",
+    [
+        None,
+        "outer",
+        "unknown-schema",
+        "hybrid",
+        "missing-selector",
+        "selector",
+        "manifest",
+        "extra",
+    ],
 )
 def test_valid_generic_hashes_do_not_admit_an_unknown_or_hybrid_activation(
     mutant: str | None, monkeypatch: pytest.MonkeyPatch
@@ -49,6 +59,8 @@ def test_valid_generic_hashes_do_not_admit_an_unknown_or_hybrid_activation(
         del payload["reviewOperationId"]
     elif mutant == "selector":
         payload["reviewOperationId"] = "another-review"
+    elif mutant == "manifest":
+        payload["proposalManifestId"] = "proposal:" + "e" * 32
     elif mutant == "extra":
         payload["unadmitted"] = True
     appended = append_event(

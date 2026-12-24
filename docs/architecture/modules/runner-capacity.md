@@ -53,6 +53,11 @@ repository-visible group, and group-membership inventories. It counts only
 online, non-busy runners satisfying every admitted ASCII label and the optional
 exact group.
 
+The runtime reads this evidence only for a plan with a prepared production
+authority, because no other plan can start selected shards. An unauthorized plan
+with omissions still proves its target for reconciliation. A FullCI plan
+requests neither authority, target nor runner evidence.
+
 Every visible group is read, including workflow-restricted groups, because a
 repository runner response alone does not expose that restriction. Restricted
 groups are excluded. Conflicting identity labels reject the snapshot;

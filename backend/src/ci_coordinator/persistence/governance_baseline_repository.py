@@ -146,6 +146,11 @@ class _PostgresGovernanceBaselineRepository:
             if active_pointer != command.expected_active:
                 return GovernanceBaselineConflict(active_pointer)
             if active is not None and active.state_bytes == draft.state_bytes:
+                if prepared.approved_at < active.observed_at:
+                    self._mark_rollback_required()
+                    raise StoreUnavailable(
+                        "governance baseline operation precedes the active observation"
+                    )
                 await self._connection.execute(
                     insert(governance_baseline_operations).values(
                         _operation_to_row(

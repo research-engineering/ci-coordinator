@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Literal
+from typing import Final, Literal
 
+from ci_coordinator.kernel import is_safe_json_integer
+from ci_coordinator.kernel.path_patterns import is_unicode_scalar_string
 from ci_coordinator.plan_issuance.model import PLAN_REQUEST_SCHEMA_VERSION, PlanRequest
+
+# The operator workbench admits identifiers of at most this many code points.
+MAX_PLAN_REQUEST_ID_CHARACTERS: Final = 512
 
 
 def parse_plan_request(value: object) -> PlanRequest | str:
@@ -32,7 +37,7 @@ def parse_plan_request(value: object) -> PlanRequest | str:
     try:
         return PlanRequest(
             schema_version=_schema(value.get("schemaVersion")),
-            request_id=_text(value.get("requestId")),
+            request_id=_request_id(value.get("requestId")),
             installation_id=_positive(value.get("installationId")),
             repository_id=_positive(value.get("repositoryId")),
             owner=_text(value.get("owner")),
@@ -58,9 +63,16 @@ def _schema(value: object) -> Literal["dynamic-ci-plan-request/v2"]:
 
 
 def _text(value: object) -> str:
-    if type(value) is not str or not value.strip():
+    if not is_unicode_scalar_string(value) or "\0" in value or not value.strip():
         raise ValueError("plan_request_invalid_text")
     return value.strip()
+
+
+def _request_id(value: object) -> str:
+    result = _text(value)
+    if len(result) > MAX_PLAN_REQUEST_ID_CHARACTERS:
+        raise ValueError("plan_request_id_too_long")
+    return result
 
 
 def _optional_text(value: object) -> str | None:
@@ -70,7 +82,7 @@ def _optional_text(value: object) -> str | None:
 
 
 def _positive(value: object) -> int:
-    if type(value) is not int or value < 1:
+    if type(value) is not int or value < 1 or not is_safe_json_integer(value):
         raise ValueError("plan_request_invalid_integer")
     return value
 

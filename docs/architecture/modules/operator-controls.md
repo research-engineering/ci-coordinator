@@ -48,6 +48,11 @@ command cannot weaken the control. This is safer than expiry for a
 repository-wide incident because time passage is not evidence that the incident was
 resolved.
 
+Command shape admission also covers durability: the operation and subject
+identifiers contain no NUL, the expiry is representable in UTC while keeping
+its original offset, and the canonical command fits the bounded state record.
+A violation is `invalid_override`, never `unavailable`.
+
 An operation identity is unique only inside exact
 `(installation_id, repository_id)` scope. Independent repositories may reuse
 the same caller-generated identity without aliasing.
@@ -63,7 +68,10 @@ A successful transition writes the immutable override and its pair-owned audit
 event in one PostgreSQL transaction. The generic audit repository cannot append
 `operator_override_applied` independently. An unauthorized or expired command
 is reported only after its rejection event is durably recorded; unavailable
-audit persistence yields `unavailable`, not an unaudited decision.
+audit persistence yields `unavailable`, not an unaudited decision. A rejection
+does not reserve the operation identity: the audit key covers the outcome and the
+exact command, so a corrected command that is rejected again gets its own event
+and reason, while a repeated identical rejection adds no event.
 
 ```text
 ExactOperationReplay => duplicate with original override and applied_at

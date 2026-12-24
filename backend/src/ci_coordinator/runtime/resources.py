@@ -71,6 +71,7 @@ class RuntimeResources:
     shutdown_timeout_seconds: float = 30.0
     additional_resources: tuple[RuntimeAsyncResource, ...] = ()
     _startup_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
+    _startup_withdrawn: bool = field(default=False, init=False, repr=False)
     _readiness: RuntimeReadinessLifetime | None = field(default=None, init=False, repr=False)
     _close_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
     _cleanup_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
@@ -119,6 +120,14 @@ class RuntimeResources:
             raise RuntimeError("runtime readiness must be bound once before startup")
         self._readiness = readiness
 
+    def withdraw_startup(self) -> None:
+        """Refuse a startup that has not published its outcome; the lifespan drains and fails."""
+        if self._lifecycle_state not in {_LifecycleState.CONSTRUCTED, _LifecycleState.STARTING}:
+            return
+        self._startup_withdrawn = True
+        if self._startup_task is not None:
+            self._startup_task.cancel()
+
     def background_health(self) -> BackgroundHealth:
         if self._lifecycle_state is _LifecycleState.STARTING:
             return BackgroundHealth(BackgroundHealthState.STARTING)
@@ -148,7 +157,7 @@ class RuntimeResources:
             try:
                 await startup
             except asyncio.CancelledError:
-                if self._lifecycle_state is not _LifecycleState.STARTING:
+                if self._startup_interrupted():
                     raise RuntimeError("runtime resource startup was interrupted") from None
                 raise
             self._require_startup_authority()
@@ -180,8 +189,11 @@ class RuntimeResources:
             await self.background.start()
             self._require_startup_authority()
 
+    def _startup_interrupted(self) -> bool:
+        return self._startup_withdrawn or self._lifecycle_state is not _LifecycleState.STARTING
+
     def _require_startup_authority(self) -> None:
-        if self._lifecycle_state is not _LifecycleState.STARTING:
+        if self._startup_interrupted():
             raise RuntimeError("runtime resource startup was interrupted")
 
     async def aclose(self) -> None:

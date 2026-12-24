@@ -96,6 +96,6 @@ def timestamp(value: object) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:
+        return parsed.astimezone(UTC) if parsed.utcoffset() is not None else None
+    except (OverflowError, ValueError):
         return None
-    return parsed.astimezone(UTC) if parsed.utcoffset() is not None else None

@@ -132,15 +132,19 @@ class _Capacity:
         self._result = result
         self.calls = 0
         self.authority_shas: list[str | None] = []
+        self.execution_admissions: list[bool] = []
 
     async def project(
         self,
         verified_plan: VerifiedPlan,
         request: PlanRequest,
         execution_authority_sha: str | None,
+        *,
+        execution_admitted: bool,
     ) -> ExecutionPlanningResult | None:
         del verified_plan, request
         self.calls += 1
+        self.execution_admissions.append(execution_admitted)
         self.authority_shas.append(execution_authority_sha)
         if isinstance(self._result, BaseException):
             raise self._result
@@ -726,6 +730,87 @@ def test_non_enforcing_zero_witness_plan_skips_capacity_and_issues_signed_fallba
     assert capacity.calls == 0
 
 
+def test_settled_full_ci_plan_requests_no_authority_or_execution_target() -> None:
+    planning_input = make_input(DiffFileChangeInput(path="src/new.py", status="added"))
+    policy = make_policy()
+    candidate = plan(planning_input, policy)
+    assert isinstance(candidate, DeterministicPlan)
+    verified = verify(planning_input, policy, candidate)
+    assert verified.fallback.triggered is True
+    authority = _RecordingAuthority()
+    capacity = _Capacity(RuntimeError("target must not be requested"))
+    service = DynamicPlanService(
+        active_epochs=_ActiveEpochs(cast(ActiveConfigEpochSnapshot, object())),
+        candidates=_Candidates(verified),
+        issuer=_issuer(),
+        reconciliation=_Reconciliation(True),
+        capacity=capacity,
+        enforcement_authority=authority,
+    )
+
+    result = asyncio.run(service.request_dynamic_plan(DynamicPlanCommand(_request(), _identity())))
+
+    assert isinstance(result, Issued)
+    assert result.record.envelope.payload.execution == FullCiExecution(
+        "full-ci", "unknown_changed_path"
+    )
+    assert authority.calls == 0
+    assert capacity.calls == 0
+
+
+def test_execution_shards_are_planned_only_under_a_prepared_authority() -> None:
+    verified = _verified_plan()
+    projected = make_execution_projection(verified, free_slots=2, now=NOW)
+    for authority, admitted in (
+        (None, False),
+        (_RecordingAuthority(), False),
+        (_authority(verified), True),
+    ):
+        capacity = _Capacity(_planning(projected, execution_ready=admitted))
+        reconciliation = _Reconciliation(True)
+        service = DynamicPlanService(
+            active_epochs=_ActiveEpochs(cast(ActiveConfigEpochSnapshot, object())),
+            candidates=_Candidates(verified),
+            issuer=_RecordingIssuer(),
+            reconciliation=reconciliation,
+            capacity=capacity,
+            enforcement_authority=authority,
+        )
+
+        asyncio.run(service.request_dynamic_plan(DynamicPlanCommand(_request(), _identity())))
+
+        assert capacity.execution_admissions == [admitted]
+        assert [full_ci for full_ci, _ in reconciliation.calls] == [not admitted]
+
+
+def test_unauthorized_plan_without_omissions_requests_no_execution_target() -> None:
+    planning_input = make_input(
+        DiffFileChangeInput(path="docs/guide.md", status="modified"),
+        DiffFileChangeInput(path="src/service.py", status="modified"),
+    )
+    policy = make_policy()
+    candidate = plan(planning_input, policy)
+    assert isinstance(candidate, DeterministicPlan)
+    verified = verify(planning_input, policy, candidate)
+    assert verified.fallback.triggered is False
+    assert verified.selected_witnesses
+    assert verified.omitted_obligations == ()
+    capacity = _Capacity(RuntimeError("target must not be requested"))
+    reconciliation = _Reconciliation(True)
+    service = DynamicPlanService(
+        active_epochs=_ActiveEpochs(cast(ActiveConfigEpochSnapshot, object())),
+        candidates=_Candidates(verified),
+        issuer=_RecordingIssuer(),
+        reconciliation=reconciliation,
+        capacity=capacity,
+    )
+
+    asyncio.run(service.request_dynamic_plan(DynamicPlanCommand(_request(), _identity())))
+
+    assert capacity.calls == 0
+    assert reconciliation.calls == []
+
+
 def _issuer() -> SignedPlanIssuer:
     signer = SignedPlanSigner(
         key_id="test-key",
@@ -761,6 +846,20 @@ class _MemoryAuthority:
         if not self._grant.preauthorizes(candidate):
             return None
         return PreparedProductionAuthority(self._grant, None)
+
+
+class _RecordingAuthority:
+    """Withhold authority and count how often it was requested."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def prepare(
+        self, candidate: ProductionCandidateSubject
+    ) -> PreparedProductionAuthority | None:
+        del candidate
+        self.calls += 1
+        return None
 
 
 def _authority(

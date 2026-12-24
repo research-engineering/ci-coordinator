@@ -356,29 +356,16 @@ def test_concurrent_logout_and_replacement_journal_only_actual_deletions(
             previous = await _record(store, "previous")
             successor = await _record(store, "successor")
             await store.replace(previous_handle_digest=None, record=previous)
-            outcomes = await asyncio.gather(
+            await asyncio.gather(
                 store.delete(previous.handle_digest),
                 store.replace(previous_handle_digest=previous.handle_digest, record=successor),
-                return_exceptions=True,
             )
-            assert all(
-                value is None or isinstance(value, ControlPlaneSessionStoreUnavailable)
-                for value in outcomes
-            )
-            old = await store.load(previous.handle_digest)
-            new = await store.load(successor.handle_digest)
             async with engine.connect() as connection:
                 actions = list(
                     (await connection.execute(select(activity_events.c.action))).scalars()
                 )
-            assert actions.count("login") == 1 + int(new is not None)
-            assert actions.count("logout") + actions.count("replaced") == int(old is None)
-            if outcomes[0] is None or outcomes[1] is None:
-                assert old is None
-            if outcomes[1] is None:
-                assert new == successor
-            if new is None:
-                await store.replace(previous_handle_digest=previous.handle_digest, record=successor)
+            assert actions.count("login") == 2
+            assert actions.count("logout") + actions.count("replaced") == 1
             assert await store.load(previous.handle_digest) is None
             assert await store.load(successor.handle_digest) == successor
         finally:

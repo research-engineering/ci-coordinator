@@ -81,6 +81,18 @@ def test_source_schema_rejects_a_path_that_the_output_schema_cannot_represent() 
         parse_target_artifacts_source(_bytes(source))
 
 
+def test_source_schema_and_decoder_reject_a_backslash_in_a_workflow_path() -> None:
+    content = SOURCE_PATH.read_bytes()
+    workflow = b".github/workflows/ci-coordinator-bootstrap.yml"
+    assert workflow in content
+    foreign = content.replace(workflow, b".github/workflows/nested\\\\bootstrap.yml")
+
+    assert _schema_valid("target-artifacts-source.schema.v1.json", json.loads(content))
+    assert not _schema_valid("target-artifacts-source.schema.v1.json", json.loads(foreign))
+    with pytest.raises(TargetArtifactsAdmissionError):
+        parse_target_artifacts_source(foreign)
+
+
 def test_graph_decoder_admits_a_complete_large_repository_projection() -> None:
     _, _, graph = _rendered_documents()
     graph["nodes"] = [

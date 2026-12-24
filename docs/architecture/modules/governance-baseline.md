@@ -52,7 +52,9 @@ returns its original `duplicate` or `unchanged` result without provider I/O.
 Reusing an operation id with different actor, reason, requested state, or
 expected predecessor is a conflict. A new command for state byte-identical to
 the active baseline returns `unchanged` and creates one operation receipt but
-no baseline row or audit event.
+no baseline row or audit event. A receipt never precedes the observation of the
+baseline it names: an approval clock behind that instant yields `unavailable`
+and retains nothing, so the same operation id stays usable.
 
 ## 3. Approval Order
 
@@ -183,6 +185,7 @@ not acquire GitHub transport, HTTP, SQL, browser, or environment dependencies.
 - two concurrent successors both commit for one prior version;
 - accepted audit, baseline, and operation receipt publication separate;
 - unchanged creates a baseline row or audit event, or omits its operation receipt;
+- an unchanged receipt is committed in a form that its exact retry cannot read;
 - cancellation before commit is reported as accepted;
 - retained bytes fail re-admission but are returned;
 - update or delete mutates history;

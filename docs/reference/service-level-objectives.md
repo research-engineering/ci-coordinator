@@ -105,6 +105,7 @@ does. The minimum-volume guards prevent division by tiny samples.
 | `CIPlanAvailabilityFastBurn`      | 14.4x budget burn over 5m and 1h, at least 20 classified requests | Page              |
 | `CIPlanAvailabilitySlowBurn`      | 6x budget burn over 30m and 6h, at least 100 classified requests  | Ticket            |
 | `CIPlanLatencyFastBurn`           | 14.4x latency budget burn over 5m and 1h, at least 20 successes | Page              |
+| `CIProductionAdmissionExpiring`   | One instance holds a receipt with less than 24h left, for 5m    | Investigate       |
 | `CIUnsafeOmissionObserved`        | Any unsafe omission in 5m                                       | Safety escalation |
 | `CIReplayMismatchObserved`        | Any replay mismatch in 5m                                       | Safety escalation |
 | `CIReconciliationTerminalFailure` | Terminal background state                                       | Page              |

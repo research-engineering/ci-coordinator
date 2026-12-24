@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from ci_coordinator.execution_orchestration import TrustedExecutionTarget
 from ci_coordinator.kernel import Clock, utf16_sort_key
@@ -20,6 +20,18 @@ from ci_coordinator.runner_capacity import (
     optimize_shards,
 )
 from ci_coordinator.verification_core import VerifiedPlan
+
+type CapacityWithheldReason = Literal[
+    "capacity_inputs_exception",
+    "capacity_manifest_invalid",
+    "capacity_manifest_unavailable",
+    "execution_authority_revision_unavailable",
+    "execution_inputs_unavailable",
+    "required_target_execution_unselected",
+    "runner_snapshot_exception",
+    "target_execution_registry_mismatch",
+    "target_execution_workflow_mismatch",
+]
 
 
 class TrustedExecutionInputsProvider(Protocol):
@@ -96,7 +108,10 @@ class CapacityPlanningService:
         verified_plan: VerifiedPlan,
         request: PlanRequest,
         execution_authority_sha: str | None,
+        *,
+        execution_admitted: bool = True,
     ) -> ExecutionPlanningResult | None:
+        """Prove the target; shape its shards only when selected execution is still admitted."""
         if type(verified_plan) is not VerifiedPlan or type(request) is not PlanRequest:
             raise TypeError("capacity planning requires exact verified plan and request values")
         if (
@@ -155,6 +170,8 @@ class CapacityPlanningService:
                 target=target,
                 execution=execution,
             )
+        if not execution_admitted:
+            return ExecutionPlanningResult(target=target, execution=None)
         capacity_manifest = inputs.capacity_manifest
         if capacity_manifest is None:
             self._observe_unavailable("capacity_manifest_unavailable")
@@ -208,7 +225,7 @@ class CapacityPlanningService:
             execution=execution,
         )
 
-    def _observe_unavailable(self, reason: str) -> None:
+    def _observe_unavailable(self, reason: CapacityWithheldReason) -> None:
         if self._runtime_metrics is not None:
             self._runtime_metrics.capacity_decision("conservative", reason)
         return None

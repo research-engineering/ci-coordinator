@@ -39,8 +39,10 @@ from ci_coordinator.plan_issuance import (
     AuthenticatedRunBinding,
     FullCiExecution,
     InMemoryIssuanceStore,
+    IssuanceConflict,
     IssuanceGuardRejected,
     IssuanceRejected,
+    IssuanceResult,
     IssuanceSaveResult,
     Issued,
     IssuedPlanRecord,
@@ -59,7 +61,7 @@ from ci_coordinator.plan_issuance import (
     verify_signed_plan,
 )
 from ci_coordinator.plan_issuance.trusted_identity import bind_trusted_identity
-from ci_coordinator.planning_core import plan
+from ci_coordinator.planning_core import full_ci_fallback_plan, plan
 from ci_coordinator.production_admission import (
     AuthorizedProductionAdmission,
     ProductionIssuanceGuard,
@@ -67,6 +69,7 @@ from ci_coordinator.production_admission import (
 )
 from ci_coordinator.reconciliation import ReconciliationSubject
 from ci_coordinator.repo_context import DiffFileChangeInput
+from ci_coordinator.target_artifacts.trust_root import render_plan_trust_root
 from ci_coordinator.verification_core import VerifiedPlan, verify
 
 NOW = datetime(2026, 7, 14, tzinfo=UTC)
@@ -617,6 +620,92 @@ def test_signer_rejects_target_incompatible_ttl(ttl_seconds: int) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("key_id", "admitted"),
+    [
+        ("a" * 128, True),
+        ("Plan_key.2026-12", True),
+        ("", False),
+        ("a" * 129, False),
+        ("team/plan-key", False),
+        ("plan:key", False),
+        ("plan key", False),
+        ("plan-key\n", False),
+        ("\u00e9", False),
+    ],
+)
+def test_signer_admits_exactly_the_key_ids_of_a_target_trust_root(
+    key_id: str, admitted: bool
+) -> None:
+    key = Ed25519PrivateKey.generate()
+    private_key = key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+    public_key = key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+
+    def construct() -> SignedPlanSigner:
+        return SignedPlanSigner(
+            key_id=key_id, private_key_pem=private_key, ttl_seconds=60, clock=FixedClock(NOW)
+        )
+
+    if admitted:
+        assert construct().sign(_vector_payload()).key_id == key_id
+        assert render_plan_trust_root(key_id=key_id, public_key_pem=public_key)
+        return
+    with pytest.raises(ValueError, match="trust-root key id"):
+        construct()
+    with pytest.raises(ValueError, match="trust-root key id"):
+        render_plan_trust_root(key_id=key_id, public_key_pem=public_key)
+
+
+@pytest.mark.parametrize(
+    ("planner_reason", "signed_reason"),
+    [
+        ("graph_invalidated_by_diff", "graph_invalidated_by_diff"),
+        ("graph_diff_mismatch; graph_head_mismatch", "graph_diff_mismatch"),
+        ("planner_rejected:planning_policy_hash_mismatch", "planner_rejected"),
+        pytest.param(
+            "unknown changed paths: src/private.py, " + "p" * 4_096,
+            "unknown_changed_path",
+            id="unknown-paths",
+        ),
+        ("src/private.py", "verified_plan_fallback"),
+        ("unclassified text", "verified_plan_fallback"),
+        ("a" * 129, "verified_plan_fallback"),
+    ],
+)
+def test_signed_full_ci_names_the_planner_reason_without_its_text(
+    planner_reason: str, signed_reason: str
+) -> None:
+    planning_input = make_input(DiffFileChangeInput(path="docs/guide.md", status="modified"))
+    policy = make_policy()
+    verified = verify(
+        planning_input, policy, full_ci_fallback_plan(planning_input, policy, planner_reason)
+    )
+    assert verified.fallback.reason == planner_reason
+    signer = SignedPlanSigner(
+        key_id="test-key",
+        private_key_pem=Ed25519PrivateKey.generate().private_bytes(
+            Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+        ),
+        ttl_seconds=60,
+        clock=FixedClock(NOW),
+    )
+
+    issued = asyncio.run(
+        SignedPlanIssuer(store=InMemoryIssuanceStore(), signer=signer).issue(
+            _plan_request(),
+            _trusted_identity(),
+            PlanIssuanceContext(
+                RepositoryBinding(100, 200, "example-org", "ci-coordinator"), verified, None
+            ),
+        )
+    )
+
+    assert isinstance(issued, Issued)
+    payload = issued.record.envelope.payload
+    assert payload.fallback_reason == signed_reason
+    assert payload.execution == FullCiExecution("full-ci", signed_reason)
+
+
 @pytest.mark.parametrize(("change", "reason"), _IDENTITY_MISMATCH_CASES)
 def test_trusted_identity_binding_rejects_each_mismatched_operand(
     change: Callable[[TrustedActionsRun], TrustedActionsRun], reason: str
@@ -1105,6 +1194,35 @@ def test_issuance_binds_a_selected_plan_to_the_request_epoch_and_enforcement_mod
         )
 
 
+def test_changed_request_under_one_run_key_is_a_conflict_not_a_replay() -> None:
+    request = _plan_request()
+    issue = _selected_issuance()
+    first = issue(request)
+    replayed = issue(request)
+    changed = issue(replace(request, request_id="request-2"))
+
+    assert isinstance(first, Issued) and first.duplicate is False
+    assert isinstance(first.record.envelope.payload.execution, SelectedExecution)
+    assert replayed == Issued(first.record, True)
+    assert isinstance(changed, IssuanceConflict)
+    assert changed.existing == first.record
+    assert changed.attempted.idempotency_key == first.record.idempotency_key
+    assert changed.attempted.request_hash != first.record.request_hash
+
+
+def test_each_run_attempt_receives_its_own_envelope() -> None:
+    issue = _selected_issuance()
+    issued = [issue(replace(_plan_request(), run_attempt=attempt)) for attempt in (1, 2)]
+
+    records = []
+    for attempt, outcome in enumerate(issued, start=1):
+        assert isinstance(outcome, Issued) and outcome.duplicate is False
+        assert isinstance(outcome.record.envelope.payload.execution, SelectedExecution)
+        assert outcome.record.envelope.payload.request.run_attempt == attempt
+        records.append(outcome.record)
+    assert records[0].idempotency_key != records[1].idempotency_key
+
+
 def test_execution_projection_must_bind_the_exact_verified_plan() -> None:
     input = make_input(DiffFileChangeInput(path="docs/guide.md", status="modified"))
     policy = make_policy()
@@ -1272,6 +1390,51 @@ def test_production_authority_bounds_expiry_and_revalidation_falls_back(
     assert isinstance(rejected, Issued)
     assert rejected.record.envelope.payload.fallback_reason == "production_revalidation_failed"
     assert rejected.record.envelope.payload.production_admission_receipt_id is None
+
+
+def _selected_issuance() -> Callable[[PlanRequest], IssuanceResult]:
+    value = make_input(DiffFileChangeInput(path="docs/guide.md", status="modified"))
+    verified = verify(value, make_policy(), _candidate(plan(value, make_policy())))
+    projection = make_execution_projection(verified, now=NOW)
+    scope = RepositoryScope(100, 200)
+    grant = make_production_grant(verified, projection, _trusted_identity(), scope, now=NOW)
+    issuer = SignedPlanIssuer(
+        store=InMemoryIssuanceStore(),
+        signer=SignedPlanSigner(
+            key_id="test-key",
+            private_key_pem=Ed25519PrivateKey.generate().private_bytes(
+                Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+            ),
+            ttl_seconds=60,
+            clock=FixedClock(NOW),
+        ),
+    )
+
+    def issue(request: PlanRequest) -> IssuanceResult:
+        identity = replace(_trusted_identity(), run_attempt=request.run_attempt)
+        authorization = grant.authorize(
+            project_plan_subject(
+                scope,
+                verified,
+                identity,
+                projection.target_registry_hash,
+                _reconciliation_subject_id(request),
+            )
+        )
+        return asyncio.run(
+            issuer.issue(
+                request,
+                identity,
+                PlanIssuanceContext(
+                    RepositoryBinding(100, 200, "example-org", "ci-coordinator"),
+                    verified,
+                    authorization,
+                    execution_projection=projection,
+                ),
+            )
+        )
+
+    return issue
 
 
 class _RejectingProductionStore:

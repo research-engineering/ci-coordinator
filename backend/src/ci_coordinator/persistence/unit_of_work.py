@@ -155,8 +155,8 @@ class PostgresUnitOfWork:
                 if deadline_exceeded:
                     raise StoreUnavailable("database finalization exceeded its deadline") from None
                 raise StoreUnavailable("database finalization failed") from cleanup_error
-        if cancellation is not None and exc_value is None:
-            raise cancellation
+        if cancellation is not None and (exc_value is None or isinstance(exc_value, Exception)):
+            raise cancellation from exc_value
 
     async def commit(self) -> None:
         self._require_active()
@@ -237,14 +237,16 @@ class PostgresUnitOfWork:
     async def _close_after_failed_enter(self, primary_error: BaseException) -> None:
         closer = asyncio.create_task(self._rollback_and_close_after_failed_enter())
         cancellation, cleanup_error = await self._await_finalizer(closer)
-        if cancellation is not None:
-            primary_error.add_note("additional cancellation observed during database cleanup")
         if cleanup_error is not None:
             primary_error.add_note(
                 "database connection cleanup exceeded its deadline"
                 if isinstance(cleanup_error, _CleanupDeadlineExceeded)
                 else f"database connection cleanup also failed: {cleanup_error}"
             )
+        if cancellation is not None:
+            if isinstance(primary_error, Exception):
+                raise cancellation from primary_error
+            primary_error.add_note("additional cancellation observed during database cleanup")
 
     async def _await_finalizer(
         self,

@@ -8,11 +8,13 @@ from hashlib import sha256
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from prometheus_support import prometheus_samples
 
 from ci_coordinator.api.http.app import create_app
 from ci_coordinator.api.http.dependencies import (
     GitHubWebhookRouteDependencies,
     HttpRouteDependencies,
+    ObservabilityRouteDependencies,
 )
 from ci_coordinator.api.http.webhook_ingress import (
     WebhookAdmissionUnavailable,
@@ -29,6 +31,7 @@ from ci_coordinator.github_ingestion import (
     PingDelivery,
     PushSeed,
     SeedIngestion,
+    UnsupportedWebhook,
     load_bundled_profile,
 )
 from ci_coordinator.github_ingestion.ports import PreparedDeliveryClaim
@@ -36,7 +39,11 @@ from ci_coordinator.github_ingestion.provenance import GitHubRepository, Webhook
 from ci_coordinator.github_ingestion.seeds import DynamicCiSeed
 from ci_coordinator.identity_admission import RejectedIdentity, TrustedWebhook
 from ci_coordinator.kernel import FixedClock, sha256_hex
-from ci_coordinator.runtime.webhook_admission import ProcessWebhookAdmission
+from ci_coordinator.observability import ReadinessStatus, RuntimeMetrics
+from ci_coordinator.runtime.webhook_admission import (
+    _PROCESS_ADMISSION_GATE,
+    ProcessWebhookAdmission,
+)
 
 NOW = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
 SECRET = "webhook-test-secret"
@@ -182,6 +189,43 @@ def test_worker_unavailability_is_a_redacted_service_failure() -> None:
     assert response.json() == {"ok": False, "error": "webhook ingestion unavailable"}
 
 
+def test_each_refused_overlap_is_exactly_one_server_error_of_the_route() -> None:
+    class Store:
+        async def commit(
+            self, key: PreparedDeliveryClaim, observation: DurableWorkflowObservation | None
+        ) -> DeliveryIdempotencyResult:
+            raise AssertionError("a refused overlap must not reach the store")
+
+    async def readiness() -> ReadinessStatus:
+        raise AssertionError("readiness was not requested")
+
+    metrics = RuntimeMetrics()
+    app = create_app(
+        HttpRouteDependencies(
+            webhook=GitHubWebhookRouteDependencies(
+                webhook_ingress=ProcessWebhookAdmission(
+                    secret=SECRET,
+                    profile=load_bundled_profile(),
+                    ingestion_store=Store(),
+                    clock=FixedClock(NOW),
+                    observe_refusal=metrics.webhook_refused,
+                )
+            ),
+            observability=ObservabilityRouteDependencies(readiness=readiness, metrics=metrics),
+        )
+    )
+
+    with TestClient(app) as client, _PROCESS_ADMISSION_GATE:
+        for _ in range(2):
+            response = client.post("/webhooks/github", content=b"{}", headers=signed_headers(b"{}"))
+            assert response.status_code == 503
+
+    samples = prometheus_samples(metrics)
+    server_error = (("method", "POST"), ("route", "/webhooks/github"), ("status_class", "5xx"))
+    assert samples[("ci_coordinator_webhook_refusals_total", (("reason", "busy"),))] == 2
+    assert samples[("ci_coordinator_http_requests_total", server_error)] == 2
+
+
 def test_ping_acknowledgment_is_ignored_not_queued_or_planned() -> None:
     body = b'{"zen":"bounded","hook_id":7,"hook":{"id":7}}'
     ping = PingDelivery(WebhookProvenance("delivery-1", "ping", sha256_hex(body), NOW, "test"))
@@ -200,6 +244,23 @@ def test_ping_acknowledgment_is_ignored_not_queued_or_planned() -> None:
         "reason": "ignored_webhook",
     }
     assert len(ingress.commands) == 1
+
+
+def test_unsupported_event_without_a_repository_is_acknowledged_as_ignored() -> None:
+    body = b'{"action":"created","installation":{"id":1}}'
+    provenance = WebhookProvenance("delivery-1", "installation", sha256_hex(body), NOW, "test")
+    app, _ = mounted_app(
+        UnsupportedWebhook(provenance, None, action="created", reason_code="unsupported_event")
+    )
+    with TestClient(app) as client:
+        response = client.post("/webhooks/github", content=body, headers=signed_headers(body))
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True,
+        "duplicate": False,
+        "ignored": True,
+        "reason": "unsupported_event",
+    }
 
 
 def test_route_preserves_non_utf8_body_bytes_without_json_round_trip() -> None:
