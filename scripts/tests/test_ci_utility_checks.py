@@ -662,15 +662,16 @@ def test_compose_overlay_exclusion_has_exact_path_and_native_owner(tmp_path: Pat
     _write(
         tmp_path, "docker/development/compose.debug.yaml", "services: {app: {develop: !reset {}}}"
     )
-    _write(tmp_path, "compose.yaml", "services: {}")
-    _write(tmp_path, "other/compose.debug.yaml", "services: {}")
+    selected = ("compose.yaml", "ci/fixture.compose.yaml", "other/compose.debug.yaml")
+    for name in selected:
+        _write(tmp_path, name, "services: {}")
     groups = dict(
         inventory.schema_groups(
             tmp_path,
-            ("docker/development/compose.debug.yaml", "compose.yaml", "other/compose.debug.yaml"),
+            ("docker/development/compose.debug.yaml", *selected, "other/composed.yaml"),
         )
     )
-    assert groups["vendor.compose-spec"] == ("compose.yaml", "other/compose.debug.yaml")
+    assert groups == {"vendor.compose-spec": selected}
     assert (
         "debug_witness.py" in inventory.SCHEMA_EXCLUSIONS["docker/development/compose.debug.yaml"]
     )

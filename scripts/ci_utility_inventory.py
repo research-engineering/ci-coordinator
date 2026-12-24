@@ -312,6 +312,7 @@ def schema_groups(root: Path, names: tuple[str, ...]) -> tuple[tuple[str, tuple[
             and (
                 path.stem in {"compose", "docker-compose"}
                 or path.stem.startswith(("compose.", "docker-compose."))
+                or path.stem.endswith(".compose")
             )
         ):
             schema = "vendor.compose-spec"
