@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from contextlib import suppress
 from dataclasses import dataclass
 from typing import cast
 
@@ -103,17 +102,15 @@ class CachingJwksProvider:
     async def aclose(self) -> None:
         """Stop the shared refresh owner and reject every later lookup."""
         async with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            self._snapshot = None
             task = self._refresh_task
-            self._refresh_task = None
-        if task is not None and not task.done():
-            task.cancel()
+            if not self._closed:
+                self._closed = True
+                self._snapshot = None
+                if task is not None:
+                    task.cancel()
         if task is not None:
-            with suppress(asyncio.CancelledError):
-                await task
+            # Waiting never absorbs a cancellation of the closer itself, such as its deadline.
+            await asyncio.wait({task})
 
     async def _settle_refresh(
         self,

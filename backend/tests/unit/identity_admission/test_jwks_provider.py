@@ -325,6 +325,41 @@ def test_close_cancels_and_drains_the_shared_refresh_then_rejects_new_work() -> 
     asyncio.run(scenario())
 
 
+def test_cancelled_close_is_observed_and_a_repeated_close_still_drains() -> None:
+    async def scenario() -> None:
+        started, cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        class SlowlyCancelledTransport:
+            async def fetch(self) -> JwksFetchResponse:
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+                    await release.wait()
+                raise AssertionError("cancelled fetch returned")
+
+        provider = CachingJwksProvider(
+            SlowlyCancelledTransport(), ManualMonotonicClock(), _config()
+        )
+        lookup = asyncio.create_task(provider.get_key_set("current"))
+        await started.wait()
+        closing = asyncio.create_task(provider.aclose())
+        await cancelled.wait()
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        repeated = asyncio.create_task(provider.aclose())
+        await asyncio.sleep(0)
+        assert not repeated.done() and not lookup.done()
+        release.set()
+        await repeated
+        _assert_unavailable(await lookup, "fetch_cancelled")
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("entrypoint", ["lookup", "probe"])
 @pytest.mark.parametrize("age", [299.0, 300.0, 301.0])
 def test_detached_refresh_retains_response_age_and_recovers(

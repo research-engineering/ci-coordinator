@@ -118,7 +118,10 @@ mutated key set.
 
 Close is a terminal lifecycle transition. It marks the provider closed before
 cancelling and draining any shared refresh, clears the cached snapshot, and
-rejects all later `get` and `probe` work with typed unavailability. A refresh
+rejects all later `get` and `probe` work with typed unavailability. Cancelling
+the closer, for example at the runtime cleanup deadline, is never absorbed: the
+drain stops waiting and the HTTP transport close does not start. A later close
+waits for the same refresh again. A refresh
 that completes after close cannot publish a replacement. Its HTTP transport
 retains one shielded close task and rejects later direct fetches before I/O.
 Repeated close observes the original task outcome: success stays successful;
@@ -170,6 +173,7 @@ cache transition logic.
   own backoff nor is returned after it;
 - close drains an in-flight refresh, rejects later work, publishes no late
   snapshot, and remains idempotent.
+- a close cancelled while the refresh drains does not start the transport close.
 - a partially failed HTTP close becomes successful on repeat without releasing
   the independently observed remaining resource;
 - cancellation of all close waiters leaves an unobserved terminal failure.

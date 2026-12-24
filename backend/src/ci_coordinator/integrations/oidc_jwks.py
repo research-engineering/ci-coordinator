@@ -132,7 +132,5 @@ class GitHubActionsJwksProvider:
         return await self._cache.probe() is None
 
     async def aclose(self) -> None:
-        try:
-            await self._cache.aclose()
-        finally:
-            await self._transport.aclose()
+        await self._cache.aclose()
+        await self._transport.aclose()
