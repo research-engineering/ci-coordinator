@@ -32,6 +32,7 @@ from scripts.proofkit_route_contract import binds_executable_test
 from scripts.proofkit_route_sources import load_route_authority
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+_REQUIRED_TUPLES_PATH = "proofkit/required-binding-tuples.v1.json"
 _PROOFKIT_REPORT_KEYS = frozenset(
     {
         "diagnostics",
@@ -105,6 +106,11 @@ def requirements_report(
         transition_base_ref,
         repo_root=repo_root,
     )
+    removed_binding_tuples = removed_required_binding_tuples(
+        transition_base_ref,
+        repo_root=repo_root,
+        bindings=bindings,
+    )
     reports = [
         *[
             run_proofkit(
@@ -150,8 +156,12 @@ def requirements_report(
             "sourceReplacementCount": source_replacement_count,
             "requirementTransitionCount": len(transition_reports),
             "requiredBindingTupleCount": required_binding_tuple_count,
+            "removedRequiredBindingTupleCount": len(removed_binding_tuples),
             "witnessCommandCatalogCount": witness_command_catalog_count,
         },
+        "removedRequiredBindingTuples": [
+            " | ".join(binding_tuple) for binding_tuple in removed_binding_tuples
+        ],
         "reports": [
             {
                 "command": report["command"],
@@ -300,12 +310,56 @@ def assert_required_binding_tuples(
 ) -> int:
     if bindings is None:
         bindings = load_route_authority(repo_root=repo_root).binding_projection
-    manifest = read_json_object(repo_root / "proofkit/required-binding-tuples.v1.json")
-    if manifest.get("schemaVersion") != 1:
+    manifest = read_json_object(repo_root / _REQUIRED_TUPLES_PATH)
+    return validate_required_binding_tuples(
+        _rows(bindings, "bindings"), _required_tuple_owners(manifest)
+    )
+
+
+def removed_required_binding_tuples(
+    previous_ref: str | None,
+    *,
+    repo_root: Path,
+    bindings: Mapping[str, object],
+) -> tuple[tuple[str, str, str], ...]:
+    """Return tuples that left the manifest since the base; reject one whose route remains.
+
+    No other source names these rows, so a silent omission would end the protection of
+    a route that still exists.
+    """
+    if previous_ref is None:
+        return ()
+    previous = _parse_json_object(
+        _git(repo_root, ("show", f"{previous_ref}:{_REQUIRED_TUPLES_PATH}")), _REQUIRED_TUPLES_PATH
+    )
+    current = read_json_object(repo_root / _REQUIRED_TUPLES_PATH)
+    retained = set(required_binding_tuple_relation(_required_tuple_owners(current)))
+    removed = tuple(
+        binding_tuple
+        for binding_tuple in required_binding_tuple_relation(_required_tuple_owners(previous))
+        if binding_tuple not in retained
+    )
+    routed = _binding_tuples(_rows(bindings, "bindings"))
+    still_routed = [binding_tuple for binding_tuple in removed if binding_tuple in routed]
+    if still_routed:
+        raise ValueError(
+            "required tuples were removed while their routes remain:\n"
+            + "\n".join(" | ".join(binding_tuple) for binding_tuple in still_routed)
+        )
+    return removed
+
+
+def _required_tuple_owners(manifest: Mapping[str, object]) -> list[JsonObject]:
+    if set(manifest) != {"contractId", "owners", "schemaVersion"}:
+        raise ValueError("required binding tuple manifest fields are not exact")
+    if type(manifest["schemaVersion"]) is not int or manifest["schemaVersion"] != 1:
         raise ValueError("required binding tuple schemaVersion must be 1")
-    if manifest.get("contractId") != "ci-coordinator.required-binding-tuples":
+    if manifest["contractId"] != "ci-coordinator.required-binding-tuples":
         raise ValueError("required binding tuple contractId is invalid")
-    return validate_required_binding_tuples(_rows(bindings, "bindings"), _rows(manifest, "owners"))
+    owners = _rows(manifest, "owners")
+    if not owners:
+        raise ValueError("required binding tuple owners must not be empty")
+    return owners
 
 
 def validate_required_binding_tuples(
@@ -313,8 +367,18 @@ def validate_required_binding_tuples(
     owners: Sequence[Mapping[str, object]],
 ) -> int:
     required = required_binding_tuple_relation(owners)
+    admitted = _binding_tuples(bindings)
+    missing = [binding_tuple for binding_tuple in required if binding_tuple not in admitted]
+    if missing:
+        raise ValueError(
+            "required requirement-path-command tuples are missing:\n"
+            + "\n".join(" | ".join(binding_tuple) for binding_tuple in missing)
+        )
+    return len(required)
 
-    admitted = {
+
+def _binding_tuples(bindings: Sequence[Mapping[str, object]]) -> set[tuple[str, str, str]]:
+    return {
         (
             _required_string(binding, "requirementId"),
             _required_string(binding, "witnessPath"),
@@ -325,13 +389,6 @@ def validate_required_binding_tuples(
             binding.get("commandIds"), "requirement binding command ids"
         )
     }
-    missing = [binding_tuple for binding_tuple in required if binding_tuple not in admitted]
-    if missing:
-        raise ValueError(
-            "required requirement-path-command tuples are missing:\n"
-            + "\n".join(" | ".join(binding_tuple) for binding_tuple in missing)
-        )
-    return len(required)
 
 
 def required_binding_tuple_relation(

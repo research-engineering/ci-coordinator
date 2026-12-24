@@ -15,6 +15,8 @@ from scripts.proofkit_requirements import (
     _parse_json_report,
     assert_binding_witness_paths_exist,
     assert_blocking_requirements_have_executable_tests,
+    assert_required_binding_tuples,
+    removed_required_binding_tuples,
     requirement_transition_base_ref,
     requirement_transition_report,
     validate_required_binding_tuples,
@@ -83,6 +85,86 @@ def test_required_binding_tuple_validator_rejects_noncanonical_contract(
 
     with pytest.raises(ValueError, match=message):
         validate_required_binding_tuples(_bindings(), owners)
+
+
+def _tuple_manifest(*owners: Mapping[str, object]) -> JsonObject:
+    return {
+        "schemaVersion": 1,
+        "contractId": "ci-coordinator.required-binding-tuples",
+        "owners": [dict(owner) for owner in owners],
+    }
+
+
+def _write_tuple_manifest(root: Path, manifest: JsonObject) -> None:
+    path = root / "proofkit/required-binding-tuples.v1.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def _without_owners(manifest: JsonObject) -> None:
+    del manifest["owners"]
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        pytest.param(lambda manifest: manifest.update(owners=[]), "must not be empty", id="empty"),
+        pytest.param(_without_owners, "fields are not exact", id="missing"),
+        pytest.param(
+            lambda manifest: manifest.update(ownerz=manifest.pop("owners")),
+            "fields are not exact",
+            id="misspelt",
+        ),
+        pytest.param(
+            lambda manifest: manifest.update(note="unowned"), "fields are not exact", id="unknown"
+        ),
+        pytest.param(
+            lambda manifest: manifest.update(schemaVersion=True),
+            "schemaVersion must be 1",
+            id="schema-type",
+        ),
+        pytest.param(
+            lambda manifest: manifest.update(contractId="other"),
+            "contractId is invalid",
+            id="contract",
+        ),
+    ],
+)
+def test_required_binding_tuple_manifest_must_be_exact_and_nonempty(
+    tmp_path: Path, change: Callable[[JsonObject], object], message: str
+) -> None:
+    bindings = {"bindings": _bindings()}
+    manifest = _tuple_manifest(*_owners())
+    _write_tuple_manifest(tmp_path, manifest)
+    assert assert_required_binding_tuples(tmp_path, bindings=bindings) == 2
+
+    change(manifest)
+    _write_tuple_manifest(tmp_path, manifest)
+    with pytest.raises(ValueError, match=message):
+        assert_required_binding_tuples(tmp_path, bindings=bindings)
+
+
+def test_required_binding_tuple_leaves_the_manifest_only_with_its_route(tmp_path: Path) -> None:
+    second = {"requirementId": "REQ-2", "witnessPath": "owner.py", "requiredCommandIds": ["test"]}
+    _repository(tmp_path)
+    _write_tuple_manifest(tmp_path, _tuple_manifest(*_owners(), second))
+    _git(tmp_path, "add", "--all")
+    _git(tmp_path, "commit", "--quiet", "--message", "base")
+
+    def removed(base: str | None = "HEAD") -> tuple[tuple[str, str, str], ...]:
+        return removed_required_binding_tuples(
+            base, repo_root=tmp_path, bindings={"bindings": bindings}
+        )
+
+    bindings = _bindings()
+    assert removed() == ()
+    _write_tuple_manifest(tmp_path, _tuple_manifest(*_owners()))
+    with pytest.raises(ValueError, match=r"routes remain:\nREQ-2 \| owner\.py \| test$"):
+        removed()
+    assert removed(None) == ()
+
+    bindings = _bindings()[:1]
+    assert removed() == (("REQ-2", "owner.py", "test"),)
 
 
 def test_optional_git_fallback_does_not_hide_execution_bound_failure(

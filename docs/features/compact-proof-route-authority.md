@@ -166,8 +166,10 @@ when their witness paths are Git additions in the same comparison epoch.
 
 The temporary ability to read a v1 base is removed: every commit of this
 repository stores the compact index, so no branch can have a pre-cutover merge
-base. A v1 document is rejected at every revision. Replace the
-repository adapter when a pinned Proofkit release
+base. A v1 document is rejected at every revision. After the cutover, requirement
+admission compares the required-tuple manifest with the selected base: a tuple
+may leave the manifest only together with its route. Replace the repository
+adapter when a pinned Proofkit release
 supports command-catalog references and yields an equal or smaller measured
 representation without weakening review locality.
 
