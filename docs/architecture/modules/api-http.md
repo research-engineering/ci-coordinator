@@ -417,7 +417,11 @@ and replica-wide abuse controls. Back-channel logout has no such bucket, because
 anonymous requests would spend it before the signed token is read and a real
 logout would be refused. Its body lane admits eight requests at a time, holds each
 permit from body reception through token verification and revocation, and answers
-the next request with `503` and `overloaded` without queueing. Uvicorn access logging is disabled so OAuth
+the next request with `503` and `overloaded` without queueing. A request whose body
+has not arrived keeps its permit until the request deadline, so the lane bounds
+concurrency and does not guarantee that a signed logout is admitted.
+
+Uvicorn access logging is disabled so OAuth
 `code` and `state` query values do not enter generic access logs. Forwarded
 header trust is disabled; the edge owner validates public hosts and forwarding
 metadata, while application authorization never derives authority from `Host`.

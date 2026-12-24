@@ -451,7 +451,7 @@ def test_back_channel_logout_preserves_failure_algebra(
     assert response.headers["cache-control"] == "no-store"
 
 
-def test_anonymous_requests_cannot_exhaust_back_channel_logout() -> None:
+def test_completed_anonymous_requests_leave_back_channel_logout_available() -> None:
     identity, verifier = _Identity(), _LogoutVerifier()
     client = _client(identity, verifier=verifier)
 
