@@ -139,6 +139,32 @@ test("selected provider IDs are retained even when absent from the current page"
   expect(commands[0]?.configuration.selector.workflowIds).toEqual([999, 101]);
   await screen.findByText("Saved revision 2");
 });
+test("a workflow that the provider lists without a path is labelled and can be selected", async () => {
+  const catalogue = observationWorkflows();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        ...catalogue,
+        items: catalogue.items.map((item) =>
+          item.workflowId === 102 ? { ...item, path: "" } : item,
+        ),
+      }),
+    ),
+  );
+  render(
+    <ObservationEditor
+      {...props}
+      snapshot={observationSnapshot({
+        ...OBSERVATION_CONFIG,
+        selector: { kind: "selected", workflowIds: [101] },
+      })}
+    />,
+  );
+  await userEvent.click(await screen.findByRole("checkbox", { name: /Shared tests\s*No path/ }));
+  expect(screen.getByRole("heading", { name: "Selected workflows (2/32)" })).toBeVisible();
+  expect(screen.getByRole("checkbox", { name: /Full Check/ })).not.toHaveAccessibleName(/No path/);
+});
 test.each(["read-only", "stale"])("%s state cannot submit configuration", async (kind) => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);

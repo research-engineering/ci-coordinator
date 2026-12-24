@@ -127,7 +127,7 @@ class ObservationGapsResponse(ResponseModel):
 class ObservationWorkflowResponse(ResponseModel):
     workflow_id: ObservationPositiveId
     name: str = Field(min_length=1, max_length=256)
-    path: str = Field(min_length=1, max_length=1024)
+    path: str = Field(max_length=1024)
     state: str = Field(min_length=1, max_length=64)
 
 
