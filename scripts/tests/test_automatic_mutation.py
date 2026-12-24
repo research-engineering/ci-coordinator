@@ -28,7 +28,7 @@ def _mutmut(**changes: int) -> bytes:
     ).encode()
 
 
-def _stryker(*statuses: str) -> bytes:
+def _stryker(*statuses: str, tests_completed: int = 1) -> bytes:
     return json.dumps(
         {
             "schemaVersion": "1.0",
@@ -36,6 +36,11 @@ def _stryker(*statuses: str) -> bytes:
                 "src/api/shared/operationId.ts": {
                     "mutants": [
                         {"id": str(index), "status": status}
+                        | (
+                            {"testsCompleted": tests_completed}
+                            if status in {"Killed", "Survived"}
+                            else {}
+                        )
                         for index, status in enumerate(statuses)
                     ]
                 }
@@ -113,6 +118,9 @@ def test_native_diagnostics_do_not_relabel_survivors_or_timeouts(
         ("frontend", _stryker("Killed", "Pending")),
         ("frontend", _stryker("Killed", "RuntimeError")),
         ("frontend", _stryker("Timeout")),
+        ("frontend", _stryker("Survived", tests_completed=0)),
+        ("frontend", _stryker("Killed", tests_completed=0)),
+        ("frontend", _stryker("Killed", "Survived").replace(b'"testsCompleted": 1', b'"x": 1', 1)),
         ("frontend", _stryker("unknown")),
         ("frontend", _stryker("Killed").replace(b'"1.0"', b'"2.0"', 1)),
         ("frontend", _stryker("Killed").replace(b"operationId.ts", b"other.ts")),
