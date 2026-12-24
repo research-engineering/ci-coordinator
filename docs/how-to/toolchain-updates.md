@@ -224,8 +224,9 @@ project-build positive without adding redundant constraints or a new custom
 backend-index/tampering suite.
 
 The procedure above owns manual coordinated updates; disabling proposals does
-not make dependency freshness automatic. Review new advisories promptly and
-check toolchain release/support status at least weekly. The retained schedules
+not make dependency freshness automatic. Review new advisories promptly, within
+the [response limits](periodic-advisory-checks.md#respond-to-a-failed-or-missing-observation),
+and check toolchain release/support status at least weekly. The retained schedules
 and groups are dormant re-enablement configuration, not a delivery-time promise.
 See [GitHub version-update controls](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-version-updates)
 and [security-update controls](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-security-updates).
