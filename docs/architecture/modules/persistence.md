@@ -376,6 +376,9 @@ The runtime principal neither owns the application schema nor has schema
 `CREATE` or compatibility-declaration mutation privileges. A declaration is
 not proof of its own schema claim: capability-specific code attests exact
 relations, columns, constraints, indexes, storage facts, ownership, and ACLs.
+One schema-wide query also proves that foreign keys and immutability guards are
+in force: every application trigger is enabled and unconditional, no table has a
+rewrite rule, and every table and routine belongs to the schema owner.
 The attestation also owns retained row domains, codecs, backfill state,
 trigger/routine behavior, role membership closure, and default privileges.
 Pure capability policy and PostgreSQL catalog fact collection are separate

@@ -67,6 +67,7 @@ from ci_coordinator.persistence.runtime_state_schema_attestation import (
     webhook_body_identity_schema_matches_contract,
 )
 from ci_coordinator.persistence.schema_attestation import (
+    application_enforcement_is_active,
     application_routines_are_security_invoker,
     compatibility_protocol_schema_matches_contract,
     public_access_is_restricted,
@@ -239,6 +240,10 @@ async def admit_schema_dependent_operation(
         if not await application_routines_are_security_invoker(connection):
             raise DatabaseCapabilityUnavailable(
                 "application-schema SECURITY DEFINER routine is forbidden"
+            )
+        if not await application_enforcement_is_active(connection):
+            raise DatabaseCapabilityUnavailable(
+                "application-schema ownership, triggers, or rewrite rules are altered"
             )
         if not await application_schema_is_empty_of_public_default_privileges(connection):
             raise DatabaseCapabilityUnavailable("PUBLIC has application-schema default privileges")

@@ -124,6 +124,7 @@ def admitted_connection(monkeypatch: pytest.MonkeyPatch) -> _Connection:
         "proposal_review_renewal_schema_matches_contract",
         "repository_attestation_schema_matches_contract",
         "public_access_is_restricted",
+        "application_enforcement_is_active",
         "application_routines_are_security_invoker",
         "application_schema_is_empty_of_public_default_privileges",
         "runtime_principal_is_restricted",

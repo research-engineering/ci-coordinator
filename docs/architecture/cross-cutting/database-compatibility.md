@@ -288,6 +288,15 @@ and in another after a logical restore parses the dumped text: the cast to
 comparison, so a restored database keeps its capabilities, while a changed
 value, order, column, or operator still fails.
 
+Capability attestations cover only their own relations, so one more query
+covers the enforcement that all of them assume. Admission and migration-result
+attestation reject the application schema when a table or routine is not owned
+by the schema owner, when any trigger is disabled or has a `WHEN` condition,
+when a table has a rewrite rule, or when `session_replication_role` is not
+`origin`. PostgreSQL enforces foreign keys with internal triggers, so an
+interrupted `pg_restore --disable-triggers` or a bulk load that left the
+`replica` role in place is rejected instead of running without them.
+
 These facts belong to two non-interchangeable proof planes. Let
 `A_static(C, r)` mean that revision `r` proves capability `C` against schema,
 data, codec, routine, ownership, object-ACL, migration-authority, default-ACL,

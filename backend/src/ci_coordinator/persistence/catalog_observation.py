@@ -32,6 +32,21 @@ def column_rows(connection: Connection, relations: tuple[str, ...]) -> CatalogRo
     )
 
 
+def constraint_rows(connection: Connection, relations: tuple[str, ...]) -> CatalogRows:
+    return catalog_rows(
+        connection,
+        """
+        SELECT c.relname, k.conname, k.contype, pg_get_constraintdef(k.oid, true),
+               k.condeferrable, k.condeferred, k.convalidated, k.conenforced
+        FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = :schema AND c.relname = ANY(:relations) AND k.contype <> 'n'
+        ORDER BY c.relname, k.conname
+    """,
+        relations,
+    )
+
+
 def relation_rows(connection: Connection, relations: tuple[str, ...]) -> CatalogRows:
     return catalog_rows(
         connection,
@@ -62,4 +77,21 @@ def trigger_rows(connection: Connection, relations: tuple[str, ...]) -> CatalogR
           AND NOT t.tgisinternal ORDER BY c.relname, t.tgname
     """,
         relations,
+    )
+
+
+def routine_rows(connection: Connection, names: tuple[str, ...]) -> CatalogRows:
+    return catalog_rows(
+        connection,
+        """
+        SELECT p.proname, pg_get_function_identity_arguments(p.oid),
+               pg_get_function_result(p.oid), l.lanname, p.prosecdef,
+               p.provolatile, p.proisstrict, p.proleakproof,
+               p.proowner = n.nspowner, p.proconfig::text, btrim(p.prosrc)
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        JOIN pg_language l ON l.oid = p.prolang
+        WHERE n.nspname = :schema AND p.proname = ANY(:relations)
+        ORDER BY p.proname, pg_get_function_identity_arguments(p.oid)
+    """,
+        names,
     )

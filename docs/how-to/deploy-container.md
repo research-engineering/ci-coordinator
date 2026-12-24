@@ -535,6 +535,12 @@ Finish the restore with the same image digest that served the source database:
    [complete audit replay](replay-audit-evidence.md);
 4. start the service and wait for readiness as in Step 5.
 
+Do not serve a database after an interrupted `pg_restore --disable-triggers` or
+with `session_replication_role = replica` left on the database or a role:
+foreign keys and immutability guards are off, and readiness stays
+`database_capability_unavailable`. Restore again into an empty database.
+Re-enabling the triggers does not check the rows loaded without them.
+
 Move to a newer image only after these steps, starting with its migration in
 Step 2. A database that an earlier image served with a daylight-saving default
 time zone can hold observations whose retention end is one hour off; a logical
