@@ -285,6 +285,109 @@ test("discovery reads consecutive provider pages and discloses only a truncated 
   ]);
 });
 
+const discoveryWindow = {
+  createdFrom: "2026-09-08T00:00:00Z",
+  createdThrough: "2026-09-08T12:00:00Z",
+};
+async function submitRegistration(respond: () => Promise<Response>) {
+  const registrations: Request[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      if (request.method === "GET") return Response.json(economicsSourcePage([]));
+      if (!request.url.endsWith("/source-discovery")) {
+        registrations.push(request);
+        return respond();
+      }
+      const { pageNumber } = (await request.json()) as { pageNumber: number };
+      const count = pageNumber === 1 ? 100 : 1;
+      return Response.json({
+        ...economicsDiscovery(
+          Array.from({ length: count }, (_, index) =>
+            economicsSource(4101 + (pageNumber - 1) * 200 + index),
+          ),
+        ),
+        ...discoveryWindow,
+        pageNumber,
+        providerTotal: 101,
+        termination: pageNumber === 1 ? "next_page" : "exhausted",
+      });
+    }),
+  );
+  const panel = (repositoryId: number) => (
+    <EconomicsConsole scope={{ ...scope, repositoryId }} authorityRevision={1} session={session} />
+  );
+  const view = render(panel(1));
+  await userEvent.click(screen.getByRole("tab", { name: "Discover runs" }));
+  for (const [label, value] of [
+    ["Created from (UTC)", "2026-09-08T00:00:00"],
+    ["Created through (UTC)", "2026-09-08T12:00:00"],
+  ] as const)
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  await userEvent.click(screen.getByRole("button", { name: "Search" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Register run 4101, attempt 2" }),
+  );
+  await waitFor(() => expect(registrations).toHaveLength(1));
+  return { registrations, changeRepository: () => view.rerender(panel(2)) };
+}
+const replacements = [
+  ["Next provider page", "Run 4301"],
+  ["Search", "Run 4102"],
+] as const;
+
+test.each(replacements)("%s keeps a pending registration and its refusal", async (action, run) => {
+  const pending = Promise.withResolvers<Response>();
+  const { registrations } = await submitRegistration(() => pending.promise);
+  await userEvent.click(screen.getByRole("button", { name: action }));
+  await screen.findByText(run);
+  expect(registrations[0]?.signal.aborted).toBe(false);
+  expect(screen.getByText("Registering")).toBeVisible();
+  for (const button of screen.getAllByRole("button", { name: /^Register run/ }))
+    expect(button).toBeDisabled();
+  await act(async () => {
+    pending.resolve(
+      Response.json(
+        {
+          schemaVersion: "ci-economics-source-registration/v2",
+          source: economicsSource(4101),
+          outcome: "capacity_reached",
+        },
+        { status: 409 },
+      ),
+    );
+  });
+  const refusal = await screen.findByText("Repository collection capacity reached");
+  expect(refusal.parentElement).toHaveTextContent("Run 4101, attempt 2");
+  expect(registrations).toHaveLength(1);
+});
+
+test.each(replacements)(
+  "%s keeps an unconfirmed registration and its retry",
+  async (action, run) => {
+    const { registrations } = await submitRegistration(() =>
+      Promise.reject(new TypeError("Connection lost")),
+    );
+    await screen.findByText("Registration could not be confirmed");
+    await userEvent.click(screen.getByRole("button", { name: action }));
+    await screen.findByText(run);
+    expect(screen.getByText("Registration could not be confirmed")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(registrations).toHaveLength(2));
+    expect(await registrations[1]?.json()).toEqual(await registrations[0]?.json());
+  },
+);
+
+test("a repository change still abandons a pending registration without a message", async () => {
+  const pending = Promise.withResolvers<Response>();
+  const { registrations, changeRepository } = await submitRegistration(() => pending.promise);
+  changeRepository();
+  expect(registrations[0]?.signal.aborted).toBe(true);
+  await act(async () => pending.reject(new TypeError("Connection lost")));
+  expect(screen.queryByText("Registering")).not.toBeInTheDocument();
+  expect(screen.queryByText("Registration could not be confirmed")).not.toBeInTheDocument();
+});
+
 test("comparison subtracts the selected treatment from the selected baseline", async () => {
   const baseline = economicsReport();
   const original = economicsReport(economicsSource(4202));

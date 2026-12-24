@@ -60,14 +60,13 @@ export function SourceDiscoveryPanel({
   const validInput = sourceDiscoveryInputSchema.safeParse(input).success;
   function search(next: SourceDiscoveryInput) {
     if (!session || !canAudit || !sourceDiscoveryInputSchema.safeParse(next).success) return;
+    // Only the discovery read is replaced; a submitted registration keeps its own outcome.
     discovery.current?.abort();
-    registration.current?.abort();
     const controller = new AbortController();
     discovery.current = controller;
     setBusy(true);
     setRequest(next);
     setResult(undefined);
-    setCommand(undefined);
     void discoverEconomicsSources(next, session.csrfToken, controller.signal).then(
       (response) => {
         if (controller.signal.aborted || discovery.current !== controller) return;

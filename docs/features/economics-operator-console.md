@@ -126,8 +126,10 @@ evidence remains tied to the exact two visible report identities.
 
 Registration carries the existing session CSRF proof and configure role. It
 is explicit, disables duplicate submission and preserves the selected attempt
-on retry. Conflicts, retention rejection and capacity rejection never render
-as successful registration. Discovery is still a read of best-effort provider
+on retry. A new search or provider page replaces only the discovery read: a
+pending registration continues, and its outcome or unconfirmed state with the
+explicit retry stays visible beside its run identity. Conflicts, retention
+rejection and capacity rejection never render as successful registration. Discovery is still a read of best-effort provider
 evidence even though its existing bounded transport is POST.
 That POST also carries session CSRF proof under the existing transport policy;
 its required capability remains audit, not configure. The development proxy
