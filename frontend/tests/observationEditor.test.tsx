@@ -52,6 +52,13 @@ test("a bounded exact command enables observation, then pauses it without deleti
   expect(commands[0]).not.toHaveProperty("limit");
   expect(commands[0]?.operationId).not.toBe(commands[1]?.operationId);
 });
+test("the initial history choice states that later rescans reach before activation", () => {
+  render(<ObservationEditor {...props} snapshot={null} />);
+  const choice = screen.getByRole("combobox", { name: "Initial history" });
+  expect(choice).toHaveAccessibleDescription(
+    /^Initial history limits only the first scan\..* every six hours .* last seven days, including runs created before activation\.$/,
+  );
+});
 test("polling neither overwrites a draft nor silently rebases its expected revision", async () => {
   const view = render(<ObservationEditor {...props} />);
   await userEvent.selectOptions(screen.getByRole("combobox", { name: "Initial history" }), "4");
