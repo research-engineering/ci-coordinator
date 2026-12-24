@@ -13,6 +13,7 @@ from psycopg import Connection, Cursor, sql
 from ci_coordinator.persistence.ci_economics_collection_codec import (
     COLLECTION_TRANSITION_COLUMNS,
 )
+from ci_coordinator.persistence.compatibility_fence import FIXED_TRANSACTION_SETTINGS_SQL
 from ci_coordinator.persistence.compatibility_profile import (
     CompatibilityProfile,
     load_bundled_profile,
@@ -413,7 +414,7 @@ def _configure_and_lock(
 ) -> None:
     timeouts = profile.migration_timeouts if exclusive else profile.participant_timeouts
     cursor.execute(
-        "SELECT pg_catalog.set_config('search_path', 'pg_catalog', true), "
+        f"SELECT {FIXED_TRANSACTION_SETTINGS_SQL}, "
         "pg_catalog.set_config('lock_timeout', %s, true), "
         "pg_catalog.set_config('statement_timeout', %s, true), "
         "pg_catalog.set_config('transaction_timeout', %s, true)",

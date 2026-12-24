@@ -86,7 +86,7 @@ For every mutating or ordinary schema-dependent operation:
 configure READ COMMITTED before transaction begin
 begin transaction
 verify transaction_isolation in the first statement
-set transaction-local lock and statement timeouts
+set transaction-local session settings and timeouts
 acquire shared compatibility fence
 in a separate next statement, read exactly one Alembic head
 load and validate its immutable declaration
@@ -132,11 +132,20 @@ The profile owns positive participant and migration timeout values satisfying
 `0 < lock_timeout < statement_timeout < transaction_timeout`. PostgreSQL value
 `0` disables these guards and is rejected before lock acquisition.
 
+The same statement fixes the settings that change the meaning of coordinator
+SQL: `TimeZone` is `UTC`, `DateStyle` is `ISO, MDY`, `IntervalStyle` is
+`postgres`, `quote_all_identifiers` is `off`, and `standard_conforming_strings`
+is `on`. Retention constraints add calendar days while Python adds exact hours,
+so a time zone with daylight saving would reject correct rows; catalog
+attestation compares definition text that the other settings can change. The
+values are transaction-local. Server, database, role, and connection-string
+defaults stay untouched and cannot reach a coordinator transaction.
+
 Every online forward migration runs through `backend/alembic/env.py`:
 
 ```text
 begin outer migration transaction
-set transaction-local lock and statement timeouts
+set transaction-local session settings and timeouts
 acquire exclusive compatibility fence
 validate the current head and declaration
 apply one admitted bootstrap, expand, or contract transition

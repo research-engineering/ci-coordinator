@@ -5,6 +5,7 @@ import os
 from alembic import context
 from sqlalchemy import engine_from_config, pool, text
 
+from ci_coordinator.persistence.compatibility_fence import FIXED_TRANSACTION_SETTINGS_SQL
 from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
 from ci_coordinator.persistence.migration_settings import (
     config_parser_url,
@@ -36,8 +37,7 @@ def run_migrations_online() -> None:
         with connection.begin():
             connection.execute(
                 text(
-                    "SELECT pg_catalog.set_config('search_path', "
-                    "'pg_catalog', true), "
+                    f"SELECT {FIXED_TRANSACTION_SETTINGS_SQL}, "
                     "pg_catalog.set_config('lock_timeout', :lock_timeout, true), "
                     "pg_catalog.set_config('statement_timeout', :statement_timeout, true), "
                     "pg_catalog.set_config('transaction_timeout', :transaction_timeout, true)"
