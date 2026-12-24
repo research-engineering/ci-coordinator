@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 
@@ -15,6 +16,7 @@ Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Digest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 Commit = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
 MAX_REPAIR_BYTES = 65_536
+RENEWAL_LEAD_TIME = timedelta(days=4)
 STDLIB = "/usr/local/lib/python3.13/"
 PYTHON_VERSION = "3.13.18"
 INSTALLED_PATHS = frozenset(
@@ -165,6 +167,13 @@ def read_policy(path: Path, root: Path) -> tuple[str, RepairPolicy]:
     return hashlib.sha256(raw).hexdigest(), policy
 
 
+def remaining_window(policy: RepairPolicy, observed: datetime) -> timedelta:
+    start = _timestamp(policy.validFrom, "repair-valid-from")
+    expiry = _timestamp(policy.validUntil, "repair-valid-until")
+    _require(start <= observed < expiry, "expired")
+    return expiry - observed
+
+
 def _expected_witnesses() -> dict[str, object]:
     result: dict[str, object] = {}
     for phase in ("before", "after", "final"):
@@ -210,12 +219,7 @@ def validate_observations(
     _require(evidence.policySha256 == policy_sha256, "policy-binding")
     _require(evidence.sourceInputs == policy.sourceInputs, "source-inputs")
     _require(evidence.installedFiles == policy.installedFiles, "installed-files")
-    _require(
-        _timestamp(policy.validFrom, "repair-valid-from")
-        <= observed
-        < _timestamp(policy.validUntil, "repair-valid-until"),
-        "expired",
-    )
+    remaining_window(policy, observed)
     age = observed - _timestamp(evidence.observedAt, "repair-observed-at")
     _require(timedelta(0) <= age <= timedelta(days=14), "evidence-age")
     _require(
@@ -257,3 +261,23 @@ def occurrence_is_repaired(
         (item.path, item.evidence, evidence.runtimeLayer) for item in candidates[0].locations
     }
     return set(locations) == expected
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Check the window of the committed repair policy.")
+    parser.add_argument("--policy", type=Path, required=True)
+    parser.add_argument("--require-renewal-lead-time", action="store_true")
+    args = parser.parse_args()
+    _digest, policy = read_policy(args.policy, Path(__file__).resolve().parents[1])
+    remaining = remaining_window(policy, datetime.now(UTC))
+    hours = int(remaining.total_seconds() // 3600)
+    print(f"Repair policy is valid until {policy.validUntil}, {hours} hours from now.")
+    if remaining < RENEWAL_LEAD_TIME:
+        level = "error" if args.require_renewal_lead_time else "warning"
+        print(f"::{level}::Renew the repair policy evidence before {policy.validUntil}.")
+        return int(args.require_renewal_lead_time)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

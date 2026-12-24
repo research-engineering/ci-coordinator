@@ -51,6 +51,10 @@ workflow-controlled predicate alone. The canonical packaged build identity is
 copied from an unstarted container and must be production eligible with the
 same source SHA. The image is never executed by the scan.
 
+The same job fails when fewer than four days remain in the window of the
+[runtime repair policy](../features/runtime-base-qualification.md#renew-the-policy),
+because every released image depends on a current one.
+
 The existing Grype gate then binds the exact index, platform child, scanner
 release checksum and fresh database. This observes one latest published image;
 it does not enumerate deployment targets or prove that every historical image

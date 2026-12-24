@@ -138,6 +138,19 @@ jobs:
         with:
           enable-cache: false
           version: "0.12.17"
+      - name: Provision the independent locked predicate validator
+        run: |
+          set -euo pipefail
+          uv sync \
+            --project backend \
+            --frozen \
+            --no-dev \
+            --no-install-project
+      - name: Require a current runtime repair policy before publication
+        run: |
+          set -euo pipefail
+          backend/.venv/bin/python -B -m scripts.release_repair_admission \
+            --policy docker/runtime/security/repaired-matches.v1.json
       - name: Enable the pinned amd64 emulator
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
@@ -203,14 +216,6 @@ jobs:
             printf 'GRYPE_RELEASE_URL=%s\n' "${GRYPE_RELEASE_URL}"
             printf 'GRYPE_VERSION=%s\n' "${GRYPE_VERSION}"
           } >> "${GITHUB_ENV}"
-      - name: Provision the independent locked predicate validator
-        run: |
-          set -euo pipefail
-          uv sync \
-            --project backend \
-            --frozen \
-            --no-dev \
-            --no-install-project
       - name: Collect exact runtime repair evidence
         env:
           ARTIFACT_DIGEST: ${{ steps.build.outputs.digest }}

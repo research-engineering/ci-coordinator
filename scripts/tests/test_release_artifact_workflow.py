@@ -149,11 +149,12 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
         CHECKOUT,
         SETUP_PYTHON,
         SETUP_UV,
+        None,
+        None,
         SETUP_QEMU,
         SETUP_BUILDX,
         LOGIN,
         BUILD_PUSH,
-        None,
         None,
         None,
         None,
@@ -168,14 +169,21 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
     }
     assert steps[1]["with"] == {"python-version": "3.13.18"}
     assert steps[2]["with"] == {"enable-cache": False, "version": "0.12.17"}
-    assert steps[3]["with"] == {
+    assert steps[3]["name"] == "Provision the independent locked predicate validator"
+    assert steps[4]["name"] == "Require a current runtime repair policy before publication"
+    assert cast(str, steps[4]["run"]) == (
+        "set -euo pipefail\n"
+        "backend/.venv/bin/python -B -m scripts.release_repair_admission \\\n"
+        "  --policy docker/runtime/security/repaired-matches.v1.json\n"
+    )
+    assert steps[5]["with"] == {
         "image": "tonistiigi/binfmt@sha256:"
         "400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0",
         "platforms": "amd64",
         "cache-image": False,
     }
-    assert cast(dict[str, object], steps[4]["with"])["cache-binary"] is False
-    build_inputs = cast(dict[str, object], steps[6]["with"])
+    assert cast(dict[str, object], steps[6]["with"])["cache-binary"] is False
+    build_inputs = cast(dict[str, object], steps[8]["with"])
     assert build_inputs["platforms"] == "linux/amd64"
     assert build_inputs["provenance"] == "mode=max,version=v1"
     assert build_inputs["pull"] is True
@@ -197,13 +205,13 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
         ),
         "repair_evidence_sha256": "${{ steps.vulnerability.outputs.repair_evidence_sha256 }}",
     }
-    grype_download = cast(str, steps[7]["run"])
+    grype_download = cast(str, steps[9]["run"])
     for required in (
         "GRYPE_RELEASE_SHA256",
         "sha256sum --check --strict",
     ):
         assert required in grype_download
-    assert steps[7]["env"] == {
+    assert steps[9]["env"] == {
         "GRYPE_VERSION": "0.119.0",
         "GRYPE_RELEASE_URL": (
             "https://github.com/anchore/grype/releases/download/v0.119.0/"
@@ -214,11 +222,10 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
         ),
     }
 
-    assert steps[8]["name"] == "Provision the independent locked predicate validator"
-    assert steps[9]["name"] == "Collect exact runtime repair evidence"
-    assert "scripts.release_repair_evidence" in cast(str, steps[9]["run"])
-    assert steps[10]["name"] == "Admit final-image vulnerability evidence"
-    vulnerability = cast(str, steps[10]["run"])
+    assert steps[10]["name"] == "Collect exact runtime repair evidence"
+    assert "scripts.release_repair_evidence" in cast(str, steps[10]["run"])
+    assert steps[11]["name"] == "Admit final-image vulnerability evidence"
+    vulnerability = cast(str, steps[11]["run"])
     for required in (
         "--manifest-inspection",
         "--from registry",
@@ -252,7 +259,7 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
     ):
         assert forbidden not in vulnerability
 
-    upload = steps[11]
+    upload = steps[12]
     assert upload["uses"] == UPLOAD_ARTIFACT
     upload_with = cast(dict[str, object], upload["with"])
     assert upload_with["retention-days"] == 7
@@ -260,18 +267,18 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
     assert upload_with["if-no-files-found"] == "error"
     assert upload_with["path"] == "${{ runner.temp }}/release-vulnerability-evidence.json"
 
-    provisioning = cast(str, steps[8]["run"])
+    provisioning = cast(str, steps[3]["run"])
     assert "uv sync" in provisioning
     assert "--frozen" in provisioning
     assert "--no-dev" in provisioning
     assert "--no-install-project" in provisioning
 
-    assert steps[12]["uses"] == UPLOAD_ARTIFACT
+    assert steps[13]["uses"] == UPLOAD_ARTIFACT
     assert (
-        cast(dict[str, object], steps[12]["with"])["path"]
+        cast(dict[str, object], steps[13]["with"])["path"]
         == "${{ runner.temp }}/release-runtime-repairs.json"
     )
-    predicate_validation = cast(str, steps[13]["run"])
+    predicate_validation = cast(str, steps[14]["run"])
     for required in (
         "{{json .Provenance.SLSA}}",
         "{{json .SBOM.SPDX}}",

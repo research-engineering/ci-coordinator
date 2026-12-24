@@ -1,7 +1,7 @@
 {
   "schemaVersion": "ci-coordinator.runtime-repair-policy/v1",
-  "validFrom": "2026-09-27T17:27:26Z",
-  "validUntil": "2026-10-11T17:27:26Z",
+  "validFrom": "2026-12-24T18:50:33Z",
+  "validUntil": "2027-01-07T18:50:33Z",
   "sourceInputs": {
     "Dockerfile": "5c4f1086762dc39dfa6eb37cbd67b97ded414fb880105695cff596c30ee336f8",
     "docker/runtime/application_layer.py": "0426900dce8aa693b24b74b211188f6c5303d924e7636f3ff6df574548334e60",

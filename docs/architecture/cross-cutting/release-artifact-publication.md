@@ -282,6 +282,8 @@ repair admission, predicate validation, attestation, or final verification
 fails. Such a digest remains an incomplete publication attempt; registry upload
 and its packaged identity do not make it admissible. Qualification requires the
 complete exact-subject publication evidence, not merely a later signature.
+An expired runtime repair policy is known in advance, so the workflow rejects it
+before the build; a window that ends during the run still fails later.
 This workflow does not quarantine or delete failed uploads. Registry visibility
 and retention are separate policies, not evidence that deployment was admitted.
 

@@ -167,6 +167,63 @@ def test_runtime_qualification_rejects_path_filters(event: str, filter_name: str
         _assert_runtime_qualification_events(events)
 
 
+def _named_step(steps: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    matches = [step for step in steps if step.get("name") == name]
+    assert len(matches) == 1, name
+    return matches[0]
+
+
+def test_functional_image_checks_do_not_depend_on_the_repair_policy_window() -> None:
+    workflow = YAML(typ="safe").load(ROOT / ".github/workflows/runtime-image-qualification.yml")
+    steps = workflow["jobs"]["qualify"]["steps"]
+    for name in (
+        "Qualify read-only runtime and PostgreSQL TLS",
+        "Compare bounded runtime workloads with exact baseline source",
+        "Verify application-only layer reuse",
+        "Measure final filesystem vulnerability evidence",
+    ):
+        assert _named_step(steps, name)["if"] == (
+            "${{ !cancelled() && steps.capture.outputs.built == 'true' }}"
+        )
+    collection = _named_step(steps, "Verify repaired components in the final image")["run"]
+    assert '--observation-output "${root}/repair-observation.json"' in collection
+    scan = _named_step(steps, "Measure final filesystem vulnerability evidence")["run"]
+    assert scan.index('> "${root}/vulnerabilities.json"') < scan.index("repair-evidence.json")
+    retained = _named_step(steps, "Preserve bounded qualification results")["with"]["path"]
+    for name in ("repair-observation.json", "vulnerabilities.json"):
+        assert "${{ runner.temp }}/qualification/" + name in retained.splitlines()
+
+
+@pytest.mark.parametrize(
+    ("filename", "job_id", "condition"),
+    [
+        (
+            "runtime-image-qualification.yml",
+            "qualify",
+            "${{ !cancelled() && github.event_name != 'pull_request' }}",
+        ),
+        ("scheduled-advisories.yml", "released-image", "${{ !cancelled() }}"),
+    ],
+)
+def test_push_and_schedule_report_the_policy_renewal_before_expiry(
+    filename: str, job_id: str, condition: str
+) -> None:
+    workflow = YAML(typ="safe").load(ROOT / ".github/workflows" / filename)
+    step = _named_step(
+        workflow["jobs"][job_id]["steps"], "Require renewal lead time in the repair policy"
+    )
+    assert step["if"] == condition
+    assert step["run"].split() == [
+        "backend/.venv/bin/python",
+        "-B",
+        "-m",
+        "scripts.release_repair_admission",
+        "--policy",
+        "docker/runtime/security/repaired-matches.v1.json",
+        "--require-renewal-lead-time",
+    ]
+
+
 def test_exploratory_base_comparison_has_no_obsolete_branch_trigger() -> None:
     workflow: dict[str, Any] = YAML(typ="safe").load(
         (ROOT / ".github/workflows/runtime-base-comparison.yml").read_text()

@@ -131,6 +131,40 @@ renew when scanned. Source or installed-byte drift requires a reviewed policy
 change and fresh qualification. Remove backports when maintained vendor
 releases pass equivalent witnesses; never renew solely to unblock CI.
 
+A current policy stays mandatory even when no finding relies on it, but its
+expiry must not surprise a release or hide unrelated evidence:
+
+- `python -m scripts.release_repair_admission --policy <file>` reports the
+  remaining window. With `--require-renewal-lead-time` it fails when fewer than
+  four days remain. Runtime qualification on `master` and the scheduled advisory
+  check run it that way; a pull request does not fail on the calendar.
+- The release workflow requires a current policy before it builds or publishes
+  an image, and warns inside the last four days.
+- The TLS, migration, shutdown and comparison steps of the qualification run
+  for every built image, whether or not the repair evidence was admitted.
+
+### Renew The Policy
+
+1. Move the interpreter digest, base digest and snapshot to the current vendor
+   releases. Remove a repair whose vendor release passes the witness.
+2. Set `sourceInputs` to the SHA-256 of each listed file.
+3. Run the qualification for the change. A rejected run still keeps
+   `repair-observation.json` (installed hashes and witnesses) and
+   `vulnerabilities.json` (all scanner matches) in its artifact.
+4. Compare the observed `installedFiles` with the values expected from the
+   vendor release, then record them. List an occurrence only when the scanner
+   reported it and a repair with a passing witness covers it.
+5. Set `validFrom` to the time of this review and `validUntil` to at most 14
+   days later. Set `repairPolicySha256` in the release policy to the SHA-256 of
+   the new file. The next run must pass with these exact bytes.
+
+The policy of 24 December 2026 was prepared before a native build. Its
+interpreter and module hashes come from the official amd64
+`python:3.13.18-slim-trixie` layers; the bytecode hash was reproduced with
+CPython 3.13.18 by the same command that reproduces the previously qualified
+3.13.15 value. Its only occurrence was reported by Grype 0.119.0 for the
+interpreter files. The native qualification must confirm all of these values.
+
 ## Trust And Effect Boundaries
 
 ```mermaid

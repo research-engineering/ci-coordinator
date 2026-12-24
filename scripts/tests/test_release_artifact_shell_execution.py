@@ -37,6 +37,7 @@ EXECUTED_SHELL_STEPS = {
     ("attest", "Pull by registry digest and inspect without execution"),
     ("attest", "Verify exact signer, source, provenance, and SBOM"),
     ("build", "Provision the independent locked predicate validator"),
+    ("build", "Require a current runtime repair policy before publication"),
     ("build", "Validate registry predicates without signing authority"),
     ("build", "Download and verify pinned Grype release"),
     ("build", "Admit final-image vulnerability evidence"),
@@ -805,6 +806,16 @@ def test_repair_collection_shell_binds_subject_source_and_propagates_failure(
         "--output",
         str(tmp_path / "release-runtime-repairs.json"),
     ]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_policy_window_shell_propagates_an_expired_policy(tmp_path: Path, failed: bool) -> None:
+    environment = _environment(tmp_path)
+    executable = _write_executable(tmp_path / "bin/window", "exit 1\n" if failed else "")
+    shell = _shell("build", "Require a current runtime repair policy before publication").replace(
+        "backend/.venv/bin/python", shlex.quote(str(executable))
+    )
+    assert (_execute(shell, environment).returncode != 0) is failed
 
 
 @pytest.mark.parametrize("failure", ["", "download", "checksum"])
