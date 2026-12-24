@@ -80,6 +80,7 @@ class DatabaseReadinessProbe:
         audit_batch_size: int = READINESS_AUDIT_BATCH_SIZE,
         managed: bool = False,
         runtime_requirements: tuple[CapabilityDeclaration, ...] = (),
+        observe_reason: Callable[[str], None] | None = None,
     ) -> None:
         if type(timeout_ms) is not int or timeout_ms < 1:
             raise ValueError("readiness timeout must be positive milliseconds")
@@ -93,6 +94,7 @@ class DatabaseReadinessProbe:
         self._timeout_ms = timeout_ms
         self._audit_batch_size: Final[int] = audit_batch_size
         self._runtime_requirements: Final = runtime_requirements
+        self._observe_reason: Final = observe_reason
         self._inflight: asyncio.Task[tuple[DatabaseReadiness, AuditEventRecord | None]] | None = (
             None
         )
@@ -198,8 +200,16 @@ class DatabaseReadinessProbe:
 
     def _start_wave(self) -> asyncio.Task[tuple[DatabaseReadiness, AuditEventRecord | None]]:
         deadline = asyncio.get_running_loop().time() + self._timeout_ms / 1_000
-        self._inflight = asyncio.create_task(self._check_and_update(deadline))
+        self._inflight = asyncio.create_task(self._run_wave(deadline))
         return self._inflight
+
+    async def _run_wave(self, deadline: float) -> tuple[DatabaseReadiness, AuditEventRecord | None]:
+        outcome = await self._check_and_update(deadline)
+        result, _last_record = outcome
+        # The wave owns this signal: a failure found without a waiter has no other reporter.
+        if self._observe_reason is not None and result.reason != "readiness_stopped":
+            self._observe_reason(result.runtime_reason)
+        return outcome
 
     async def _check_and_update(
         self,

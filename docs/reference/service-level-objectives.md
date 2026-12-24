@@ -89,10 +89,12 @@ belong to availability and are excluded from latency to avoid double counting.
 The following counters must never increase:
 
 - `ci_coordinator_shadow_unsafe_omissions_total`;
-- `ci_coordinator_shadow_replay_mismatches_total`.
+- `ci_coordinator_shadow_replay_mismatches_total`;
+- `ci_coordinator_database_readiness_results_total` with the reason
+  `audit_chain_invalid` or `audit_head_invalid`.
 
-Any increase blocks rollout expansion and requires evidence review. Neither
-counter alone proves user impact; both prove that a safety assumption failed.
+Any increase blocks rollout expansion and requires evidence review. No
+counter alone proves user impact; each proves that a safety assumption failed.
 
 ## 5. Operational Alerts
 
@@ -107,6 +109,7 @@ does. The minimum-volume guards prevent division by tiny samples.
 | `CIPlanLatencyFastBurn`           | 14.4x latency budget burn over 5m and 1h, at least 20 successes | Page              |
 | `CIUnsafeOmissionObserved`        | Any unsafe omission in 5m                                       | Safety escalation |
 | `CIReplayMismatchObserved`        | Any replay mismatch in 5m                                       | Safety escalation |
+| `CIAuditLedgerIntegrityFailure`   | Any failed audit-ledger verification in 5m                      | Safety escalation |
 | `CIReconciliationTerminalFailure` | Terminal background state                                       | Page              |
 | `CICoordinatorNotReady`           | One instance remains not ready for 5m                           | Investigate       |
 

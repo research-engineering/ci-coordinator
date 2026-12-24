@@ -32,6 +32,21 @@ class DatabaseStatusProbe(Protocol):
     async def drain(self) -> None: ...
 
 
+class DatabaseReadinessTelemetry:
+    """Count every database readiness result and log only a changed reason."""
+
+    def __init__(self, metrics: RuntimeMetrics, diagnostics: RuntimeDiagnosticObserver) -> None:
+        self._metrics = metrics
+        self._diagnostics = diagnostics
+        self._reason: str | None = None
+
+    def __call__(self, reason: str) -> None:
+        self._metrics.database_readiness_result(reason)
+        if reason != self._reason:
+            self._reason = reason
+            self._diagnostics.database_readiness_changed(reason)
+
+
 class RuntimeReadiness:
     def __init__(
         self,

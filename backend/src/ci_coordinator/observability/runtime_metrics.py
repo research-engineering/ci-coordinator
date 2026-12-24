@@ -14,6 +14,7 @@ from prometheus_client import Counter, Gauge, Histogram
 
 from ci_coordinator.observability.background_health import BackgroundHealth
 from ci_coordinator.observability.metrics import MetricsRegistry, PrometheusSnapshot
+from ci_coordinator.observability.readiness import DATABASE_READINESS_REASONS
 
 type PlanningStage = Literal[
     "active_epoch",
@@ -429,6 +430,12 @@ class RuntimeMetrics:
             ("dependency",),
             registry=prometheus,
         )
+        self._database_readiness_results = Counter(
+            "ci_coordinator_database_readiness_results_total",
+            "Completed database readiness checks by closed private reason.",
+            ("reason",),
+            registry=prometheus,
+        )
         self._background_healthy = Gauge(
             "ci_coordinator_reconciliation_background_healthy",
             "Whether periodic reconciliation is currently healthy.",
@@ -696,6 +703,11 @@ class RuntimeMetrics:
         except Exception:
             self._record_instrumentation_failure("dependency_readiness")
 
+    def database_readiness_result(self, reason: str) -> None:
+        self._safe_increment(
+            self._database_readiness_results, _member(reason, set(DATABASE_READINESS_REASONS))
+        )
+
     def background_health(self, health: BackgroundHealth) -> None:
         try:
             self._background_healthy.set(int(health.ready))
@@ -863,6 +875,7 @@ class RuntimeMetrics:
             ("other", "replay_mismatch", "safe", "unknown", "unsafe"),
         )
         _initialize(self._runner_snapshots, ("fresh", "missing", "other", "stale"))
+        _initialize(self._database_readiness_results, (*DATABASE_READINESS_REASONS, "other"))
         _initialize(self._reconciliation_rounds, ("failed", "succeeded"))
         for operation in _MAINTENANCE_OPERATIONS:
             for result in _MAINTENANCE_RESULTS:

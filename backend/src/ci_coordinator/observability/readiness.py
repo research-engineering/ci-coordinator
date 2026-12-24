@@ -3,7 +3,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Final, Protocol
+
+LEDGER_INTEGRITY_REASONS: Final = ("audit_chain_invalid", "audit_head_invalid")
+DATABASE_READINESS_REASONS: Final = (
+    *LEDGER_INTEGRITY_REASONS,
+    "audit_verification_in_progress",
+    "code_migration_heads_not_unique",
+    "code_migration_unavailable",
+    "database_capability_unavailable",
+    "database_compatibility_invalid",
+    "readiness_timeout",
+    "ready",
+    "store_unavailable_or_invalid",
+)
 
 
 @dataclass(frozen=True, slots=True)

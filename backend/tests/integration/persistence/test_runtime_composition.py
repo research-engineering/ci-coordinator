@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from io import StringIO
 from pathlib import Path
 from typing import cast
 
@@ -32,6 +34,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+import ci_coordinator.persistence.readiness as readiness_module
 from ci_coordinator.api.http.control_plane_authentication import (
     BreakGlassBearerAuthenticator,
     ControlPlaneRequestAuthenticator,
@@ -55,6 +58,7 @@ from ci_coordinator.integrations.github.provider_inventory import GitHubProvider
 from ci_coordinator.integrations.github.repository_membership import GitHubRepositoryAccess
 from ci_coordinator.integrations.keycloak import KeycloakIntegration
 from ci_coordinator.kernel import SystemClock
+from ci_coordinator.observability import StructuredEventLogger
 from ci_coordinator.persistence import (
     DatabaseReadiness,
     DatabaseReadinessProbe,
@@ -395,6 +399,88 @@ def test_composed_workbench_keeps_a_verified_ledger_when_another_capability_is_m
                 assert snapshot.status_code == 200
                 replay = snapshot.json()["replay"]
                 assert (replay["status"], replay["verifiedRevision"]) == ("valid", 2)
+
+    asyncio.run(scenario())
+
+
+def test_composed_ledger_corruption_has_its_own_private_signal(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+    monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 0.0)
+    settings = _settings(runtime_postgres_database_url)
+
+    async def observe(expected: str) -> tuple[list[tuple[str, str]], dict[str, float], object]:
+        """Return changed reasons, result counters and the first public response body."""
+        output = StringIO()
+        logger = logging.Logger("composed-readiness-test")
+        logger.addHandler(logging.StreamHandler(output))
+        monkeypatch.setattr(
+            runtime_composition, "runtime_event_logger", lambda: StructuredEventLogger(logger)
+        )
+        app, resources = await asyncio.to_thread(
+            runtime_composition.compose_non_enforcing_dependencies, settings
+        )
+
+        def changes() -> list[tuple[str, str]]:
+            events = [json.loads(line) for line in output.getvalue().splitlines()]
+            return [
+                (event["reason"], event["level"])
+                for event in events
+                if event["event"] == "database_readiness_changed"
+            ]
+
+        async with (
+            resources.lifespan(app),
+            AsyncClient(
+                transport=ASGITransport(app=app), base_url="https://example.test"
+            ) as client,
+        ):
+            first = await client.get("/readyz")
+            assert first.status_code == 503
+            for _ in range(3_000):
+                if expected in dict(changes()):
+                    break
+                await asyncio.sleep(0.01)
+            exposition = await client.get(
+                "/metrics", headers={"authorization": f"Bearer {'m' * 32}"}
+            )
+            counted = {
+                line.split('"')[1]: float(line.rsplit(" ", 1)[1])
+                for line in exposition.text.splitlines()
+                if line.startswith("ci_coordinator_database_readiness_results_total{")
+            }
+        return changes(), counted, first.json()
+
+    async def scenario() -> None:
+        admin = create_postgres_engine(postgres_database_url)
+        try:
+            writer = create_postgres_engine(runtime_postgres_database_url)
+            await _append_audit_events(writer, "retained", 5)
+            await writer.dispose()
+            healthy, healthy_counts, healthy_body = await observe("ready")
+            async with admin.begin() as connection:
+                await connection.execute(
+                    text(
+                        "UPDATE ci_coordinator.audit_events SET payload_hash = :hash "
+                        "WHERE sequence = 4"
+                    ),
+                    {"hash": bytes(32)},
+                )
+            corrupted, corrupted_counts, corrupted_body = await observe("audit_chain_invalid")
+        finally:
+            await admin.dispose()
+        assert healthy == [("audit_verification_in_progress", "INFO"), ("ready", "INFO")]
+        assert (healthy_counts["ready"], healthy_counts["audit_chain_invalid"]) == (1, 0)
+        assert corrupted == [
+            ("audit_verification_in_progress", "INFO"),
+            ("audit_chain_invalid", "ERROR"),
+        ]
+        assert (corrupted_counts["ready"], corrupted_counts["audit_chain_invalid"]) == (0, 1)
+        assert healthy_body == corrupted_body == {"ok": False, "status": "not_ready"}
 
     asyncio.run(scenario())
 

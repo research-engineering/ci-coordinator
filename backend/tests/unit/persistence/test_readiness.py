@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import re
 import traceback
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
@@ -13,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 import ci_coordinator.persistence.readiness as readiness_module
 from ci_coordinator.audit_replay import AuditEventInput, AuditEventRecord, build_audit_event
+from ci_coordinator.observability.readiness import DATABASE_READINESS_REASONS
 from ci_coordinator.persistence import (
     DatabaseReadiness,
     DatabaseReadinessProbe,
@@ -281,6 +284,65 @@ def test_stop_ends_autonomous_catch_up_and_keeps_its_published_prefix(
         assert (await probe.check()).reason == "readiness_stopped"
 
     asyncio.run(scenario())
+
+
+def test_each_wave_reports_its_reason_without_a_waiter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        record = _audit_chain(1)[0]
+        observed: list[str] = []
+        outcomes = iter(
+            (
+                (DatabaseReadiness(False, "audit_verification_in_progress"), record),
+                (DatabaseReadiness(False, "audit_chain_invalid"), None),
+                (DatabaseReadiness(False, "audit_verification_in_progress"), record),
+                (DatabaseReadiness(True, "ready"), record),
+                (DatabaseReadiness(True, "ready", runtime_capabilities_declared=False), record),
+            )
+        )
+
+        async def check(*_: object, **__: object) -> tuple[DatabaseReadiness, object]:
+            return next(outcomes)
+
+        async def settle() -> None:
+            for _ in range(20):
+                await asyncio.sleep(0)
+
+        monkeypatch.setattr(readiness_module, "_check_database_readiness", check)
+        probe = DatabaseReadinessProbe(
+            cast(AsyncEngine, object()),
+            tmp_path / "alembic.ini",
+            managed=True,
+            observe_reason=observed.append,
+        )
+        probe.activate()
+        assert (await probe.check()).reason == "audit_verification_in_progress"
+        await settle()
+        assert observed == ["audit_verification_in_progress", "audit_chain_invalid"]
+        await probe.check()
+        await settle()
+        # The known failure stays reported until a pass verifies the whole ledger.
+        assert observed[2:] == ["audit_chain_invalid", "ready"]
+        result = await probe.check()
+        assert (result.ready, result.reason) == (True, "ready")
+        assert observed[4:] == ["database_capability_unavailable"]
+        await probe.drain()
+        assert (await probe.check()).reason == "readiness_stopped"
+        assert len(observed) == 5
+
+    asyncio.run(scenario())
+
+
+def test_every_wave_reason_belongs_to_the_closed_telemetry_set() -> None:
+    reasons = set(
+        re.findall(
+            r'DatabaseReadiness\(\s*(?:True|False),\s*"([a-z_]+)"',
+            inspect.getsource(readiness_module),
+        )
+    )
+    not_reported_by_a_wave = {"readiness_overloaded", "readiness_stopped"}
+    assert reasons - not_reported_by_a_wave == set(DATABASE_READINESS_REASONS)
 
 
 def test_multiple_migration_heads_fail_before_database_access(tmp_path: Path) -> None:

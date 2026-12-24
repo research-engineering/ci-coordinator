@@ -145,6 +145,7 @@ models.
 - GitHub API unavailability by bounded surface;
 - HTTP count and duration by method, route template, and status class;
 - overall and dependency readiness gauges;
+- completed database readiness checks by closed private reason;
 - reconciliation background health, terminal transitions, and round outcomes;
 - CI-economics subjects registered for collection and collection-item attempts by
   the closed capability outcome algebra;
@@ -228,6 +229,15 @@ tracebacks, source lines, locals and frame coordinates remain excluded.
 `reconciliation_loop` distinguishes an unexpected terminal periodic-loop
 exception from an ordinary failed `reconciliation_round`.
 
+Every completed database readiness wave increments
+`ci_coordinator_database_readiness_results_total` by its closed reason. When the
+reason differs from the previous one, the process emits one
+`database_readiness_changed` event with the same reason: `ERROR` for
+`audit_chain_invalid` and `audit_head_invalid`, `INFO` for `ready` and
+`audit_verification_in_progress`, and `WARNING` for every other reason. The wave
+owns this signal, so a failure that is found while no request waits is also
+reported. The public readiness body stays identical for every reason.
+
 The dedicated runtime's stream handler reports formatting/write/flush failure
 back to the structured boundary without stdlib's raw `handleError` output.
 The boundary increments its existing private failure counter and attempts at
@@ -264,6 +274,7 @@ CancelledPlanningWork => propagate cancellation
 | Readiness state is epoch-local. | A readiness response is cacheable across a dependency transition.     |
 | Issuance is traceable.          | A successful plan log lacks provider-run or durable-plan coordinates. |
 | Safety failures are alertable.  | Unsafe omission or replay mismatch has no executable alert.           |
+| Ledger failure is attributable. | A changed audit row and ordinary catch-up have the same signals.      |
 | Rules match emitted series.     | A rule references a metric or label value the runtime cannot emit.    |
 
 ## 10. Implementation Mapping

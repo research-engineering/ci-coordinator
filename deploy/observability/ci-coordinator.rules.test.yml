@@ -401,6 +401,52 @@ tests:
         alertname: CIUnsafeOmissionObserved
         exp_alerts: []
 
+  - name: an audit ledger failure names its replica and reason and clears after window and hold
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_database_readiness_results_total{job="ci-coordinator",instance="failed",reason="audit_chain_invalid"}'
+        values: '0 1+0x25'
+      - series: 'ci_coordinator_database_readiness_results_total{job="ci-coordinator",instance="healthy",reason="audit_chain_invalid"}'
+        values: '0+0x26'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: CIAuditLedgerIntegrityFailure
+        exp_alerts: &ledger_alert
+          - exp_labels:
+              job: ci-coordinator
+              instance: failed
+              reason: audit_chain_invalid
+              service: ci-coordinator
+              severity: critical
+            exp_annotations:
+              summary: The retained audit ledger failed verification
+              runbook: docs/how-to/operate-production-observability.md
+      - eval_time: 19m
+        alertname: CIAuditLedgerIntegrityFailure
+        exp_alerts: *ledger_alert
+      - eval_time: 21m
+        alertname: CIAuditLedgerIntegrityFailure
+        exp_alerts: []
+
+  - name: ledger catch-up and other readiness failures are not integrity failures
+    interval: 1m
+    input_series:
+      - series: 'ci_coordinator_database_readiness_results_total{job="ci-coordinator",instance="a:3000",reason="audit_verification_in_progress"}'
+        values: '0+20x20'
+      - series: 'ci_coordinator_database_readiness_results_total{job="ci-coordinator",instance="a:3000",reason="database_capability_unavailable"}'
+        values: '0+2x20'
+      - series: 'ci_coordinator_database_readiness_results_total{job="ci-coordinator",instance="a:3000",reason="store_unavailable_or_invalid"}'
+        values: '0+2x20'
+      - series: 'ci_coordinator_database_readiness_results_total{job="ci-coordinator",instance="a:3000",reason="audit_head_invalid"}'
+        values: '3+0x5 0+0x14'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CIAuditLedgerIntegrityFailure
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: CIAuditLedgerIntegrityFailure
+        exp_alerts: []
+
   - name: nonzero stationary safety counters and restart alone are not new violations
     interval: 1m
     input_series:
@@ -430,6 +476,9 @@ tests:
         exp_alerts: []
       - eval_time: 10m
         alertname: CIReplayMismatchObserved
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CIAuditLedgerIntegrityFailure
         exp_alerts: []
       - eval_time: 10m
         alertname: CIReconciliationTerminalFailure

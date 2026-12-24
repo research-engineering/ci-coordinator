@@ -225,7 +225,7 @@ from ci_coordinator.runtime.maintenance_round import (
 from ci_coordinator.runtime.planning_preparation import PlanningPreparationQueue
 from ci_coordinator.runtime.policy_admission import ProcessPolicyAdmission
 from ci_coordinator.runtime.production_evidence_admission import ProcessProductionEvidenceAdmission
-from ci_coordinator.runtime.readiness import RuntimeReadiness
+from ci_coordinator.runtime.readiness import DatabaseReadinessTelemetry, RuntimeReadiness
 from ci_coordinator.runtime.reconciliation_service import PeriodicReconciliationService
 from ci_coordinator.runtime.resources import RuntimeResources
 from ci_coordinator.runtime.shutdown_budget import partition_shutdown_budget
@@ -617,6 +617,7 @@ def _compose_connected_dependencies(
                 load_compatibility_profile(),
                 control_plane_identity=settings.control_plane_identity is not None,
             ),
+            observe_reason=DatabaseReadinessTelemetry(runtime_metrics, diagnostics),
         )
         workbench_repository = PostgresWorkbenchRepository(engine)
         workflow_reader = GitHubWorkflowSnapshotReader(github)
