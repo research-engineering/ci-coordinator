@@ -504,7 +504,7 @@ def test_database_constraints_reject_malformed_hash(
     asyncio.run(scenario())
 
 
-def test_readiness_requires_exact_migration_head(
+def test_readiness_rejects_a_database_without_a_recorded_revision(
     postgres_database_url: str,
     runtime_postgres_database_url: str,
 ) -> None:
@@ -520,14 +520,14 @@ def test_readiness_requires_exact_migration_head(
     command.stamp(config, "base", purge=True)
     try:
 
-        async def behind() -> None:
+        async def unversioned() -> None:
             engine = create_postgres_engine(runtime_postgres_database_url)
             result = await check_database_readiness(engine, ALEMBIC_CONFIG_PATH)
             await engine.dispose()
             assert not result.ready
             assert result.reason == "database_compatibility_invalid"
 
-        asyncio.run(behind())
+        asyncio.run(unversioned())
     finally:
         command.stamp(config, "head", purge=True)
 
