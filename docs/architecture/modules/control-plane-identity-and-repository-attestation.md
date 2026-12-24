@@ -262,7 +262,7 @@ user. Completed receipts, sessions and audit are retained.
 
 The callback query admits exactly one bounded code, one canonical state and at
 most one `iss`, which must equal `https://github.com/login/oauth`. Repeated,
-unknown or invalid fields reject before the transaction is opened. Two choices
+unknown or invalid fields reject before any provider exchange. Two choices
 deliberately differ from the standards: rejecting unknown fields is stricter
 than [RFC 6749 section 4.1.2](https://www.rfc-editor.org/rfc/rfc6749.html#section-4.1.2),
 and admitting an absent issuer is weaker than
