@@ -167,6 +167,7 @@ selection are the required predicates.
 
 ```text
 ExecutableClaim(c) => Requirement(c) and NativeWitness(c)
+TrackedGovernedPath(p, H) => Bound(p, H)
 ChangedGovernedPath(p) => RoutedCommand(p) or ExplicitNonClaim(p)
 ProviderReadiness => ProviderEvidence
 not ProviderEvidence => Status == local_proof_only

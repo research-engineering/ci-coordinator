@@ -74,6 +74,10 @@ in-memory projection is submitted to Proofkit and is never tracked. Proofkit
 owns final structural admission and selective command routing. It MUST fail
 closed when a governed path is unbound, a binding references an absent path or
 command, a requirement has no witness, or a proof-like change cannot be routed.
+The plan check applies the first condition to every tracked path that the head
+repo profile governs, not only to the changed paths. Removing the last binding
+of an unchanged file is therefore rejected before a later range could delete
+that file as an unowned one.
 Repository requirement admission additionally rejects a blocking requirement
 whose head bindings contain no executable test. An executable test is a
 non-`contract` binding to a file that a native runner collects: `test_*.py`,
