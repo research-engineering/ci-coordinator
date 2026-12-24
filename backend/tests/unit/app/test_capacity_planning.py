@@ -85,6 +85,7 @@ class CancelledInputs:
 class StaticSnapshots:
     def __init__(self, value: RunnerSnapshot | None) -> None:
         self._value = value
+        self.calls = 0
 
     async def capture(
         self,
@@ -92,6 +93,7 @@ class StaticSnapshots:
         _selectors: tuple[CapacityClassSelector, ...],
         /,
     ) -> RunnerSnapshot | None:
+        self.calls += 1
         return self._value
 
 
@@ -207,6 +209,30 @@ def test_native_job_selection_does_not_fabricate_shards_or_read_capacity() -> No
     assert execution.execution_kind == "native-job-set"
     assert execution.workflow_path == ".github/workflows/full-check.yml"
     assert execution.shard_plan is None
+
+
+def test_target_projection_without_admitted_execution_reads_no_runner_capacity() -> None:
+    verified = _verified_plan()
+    inputs = _trusted_inputs(verified)
+    snapshots = StaticSnapshots(_snapshot(NOW, free_slots=2))
+    service = CapacityPlanningService(
+        snapshots=snapshots,
+        inputs=StaticInputs(inputs),
+        clock=FixedClock(NOW),
+    )
+
+    result = asyncio.run(
+        service.project(verified, _request(), WORKFLOW_SHA, execution_admitted=False)
+    )
+
+    assert isinstance(result, ExecutionPlanningResult)
+    assert result.execution is None
+    assert result.target.provider_signal == inputs.target_registry.workflows[0].provider_signal
+    assert snapshots.calls == 0
+
+    admitted = asyncio.run(service.project(verified, _request(), WORKFLOW_SHA))
+    assert _require_execution(admitted).target == result.target
+    assert snapshots.calls == 1
 
 
 def test_dependency_failure_withholds_unverified_shard_projection() -> None:

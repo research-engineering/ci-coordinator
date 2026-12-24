@@ -13,9 +13,13 @@ procedure neither declares a live endpoint state nor authorizes a request.
 1. Preserve the alert interval, service correlation identity when available,
    affected App, repository and expected consumer. Do not copy webhook payloads,
    authorization headers, signatures or credentials into logs or tickets.
-2. Check `CIWebhookDeliveryUnavailable`, readiness and scrape health. Absence of
-   the webhook alert is not proof of delivery: failures before the application
-   may not produce an HTTP metric.
+2. Check `CIWebhookDeliveryUnavailable`, `CIWebhookDeliveryOverlapRefused`,
+   readiness and scrape health. Absence of the webhook alerts is not proof of
+   delivery: failures before the application may not produce an HTTP metric.
+   `ci_coordinator_webhook_refusals_total` gives the cause: `store_unavailable`
+   needs a database check, `worker_failed` a process and memory check, and `busy`
+   only the redelivery below. If the HTTP 5xx count exceeds the refusals, look
+   for an unclassified failure in the correlated logs.
 3. Use the App's recent delivery history to find the event and all attempts with
    its delivery GUID. Record the numeric attempt ID separately. Never substitute
    one identifier for the other or assume a previous failed attempt is still

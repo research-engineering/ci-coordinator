@@ -7,7 +7,8 @@ import logging
 import math
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from threading import Lock
@@ -50,12 +51,17 @@ _RESERVED_FIELDS: Final = frozenset(
 _SECRET_TOKENS: Final = frozenset(
     {
         "authorization",
+        "bearer",
         "cookie",
         "credential",
         "dsn",
+        "jwt",
         "key",
         "passphrase",
+        "passwd",
         "password",
+        "pem",
+        "pwd",
         "secret",
         "session",
         "signature",
@@ -70,16 +76,22 @@ _SECRET_NAMES: Final = frozenset(
         "apikey",
         "authcode",
         "authorizationcode",
+        "authtoken",
+        "bearertoken",
         "clientsecret",
         "code",
         "codeverifier",
+        "connectionstring",
+        "databaseurl",
         "encryptionkey",
         "githubcode",
+        "idtoken",
         "oauthcode",
         "privatekey",
         "refreshtoken",
         "secretkey",
         "sessioncookie",
+        "sessionid",
         "sessiontoken",
         "signingkey",
         "webhooksecret",
@@ -112,6 +124,7 @@ class StructuredEventLogger:
         *,
         source_commit: str | None = None,
         release_identity: str | None = None,
+        observe_failure: Callable[[], None] | None = None,
     ) -> None:
         if not isinstance(logger, logging.Logger):
             raise TypeError("structured event logger requires a logging.Logger")
@@ -125,6 +138,7 @@ class StructuredEventLogger:
             raise ValueError("log build identity must contain canonical digests")
         self._source_commit = source_commit
         self._release_identity = release_identity
+        self._observe_failure = observe_failure
         self._failure_count = 0
         self._failure_lock = Lock()
 
@@ -169,6 +183,9 @@ class StructuredEventLogger:
     def _record_failure(self) -> None:
         with self._failure_lock:
             self._failure_count += 1
+        if self._observe_failure is not None:
+            with suppress(Exception):
+                self._observe_failure()
 
     def _emit_fallback(self, correlation_id: str) -> None:
         try:
@@ -194,7 +211,10 @@ class _ContainedStreamHandler(logging.StreamHandler[TextIO]):
 
 
 def default_structured_event_logger(
-    *, source_commit: str | None = None, release_identity: str | None = None
+    *,
+    source_commit: str | None = None,
+    release_identity: str | None = None,
+    observe_failure: Callable[[], None] | None = None,
 ) -> StructuredEventLogger:
     logger = logging.getLogger(_LOGGER_NAME)
     if logger.filters or logger.disabled:
@@ -219,7 +239,10 @@ def default_structured_event_logger(
     logger.setLevel(logging.INFO)
     logger.propagate = False
     return StructuredEventLogger(
-        logger, source_commit=source_commit, release_identity=release_identity
+        logger,
+        source_commit=source_commit,
+        release_identity=release_identity,
+        observe_failure=observe_failure,
     )
 
 
@@ -266,7 +289,11 @@ def _sanitize_mapping(
             if top_level and key in _RESERVED_FIELDS:
                 state.warnings.add("reserved_field")
                 continue
-            if len(key[: _MAX_KEY_BYTES + 1].encode("utf-8")) > _MAX_KEY_BYTES:
+            encoded_key = _encoded_text(key[: _MAX_KEY_BYTES + 1])
+            if encoded_key is None:
+                state.warnings.add("unsupported_key")
+                continue
+            if len(encoded_key) > _MAX_KEY_BYTES:
                 state.warnings.add("key_limit")
                 continue
             result[key] = _sanitize_value(key, nested_value, state, depth=depth + 1)
@@ -337,9 +364,19 @@ def _sanitize_sequence(
         state.active_container_ids.remove(container_id)
 
 
+def _encoded_text(value: str) -> bytes | None:
+    """Encode text that strict JSON can carry; a lone surrogate has no such form."""
+    try:
+        return value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+
+
 def _bounded_text(value: str, state: _SanitizationState) -> str:
-    candidate = value[: _MAX_SCALAR_BYTES + 1]
-    encoded = candidate.encode("utf-8")
+    encoded = _encoded_text(value[: _MAX_SCALAR_BYTES + 1])
+    if encoded is None:
+        state.warnings.add("unsupported_value")
+        return _UNSUPPORTED
     if len(value) <= _MAX_SCALAR_BYTES and len(encoded) <= _MAX_SCALAR_BYTES:
         return value
     state.warnings.add("scalar_limit")
@@ -349,8 +386,10 @@ def _bounded_text(value: str, state: _SanitizationState) -> str:
 
 
 def _is_secret_key(key: str) -> bool:
-    tokens = tuple(token.casefold() for token in _KEY_TOKEN.findall(key))
-    normalized = "".join(tokens)
+    words = tuple(token.casefold() for token in _KEY_TOKEN.findall(key))
+    # Whole names and words only: a plural carries the class of its singular.
+    normalized = "".join(words).removesuffix("s")
+    tokens = {word.removesuffix("s") for word in words}
     return (
         bool(_SECRET_TOKENS.intersection(tokens))
         or normalized in _SECRET_TOKENS

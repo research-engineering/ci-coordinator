@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Final, Literal
 
 from ci_coordinator.observability import StructuredEventLogger, default_structured_event_logger
@@ -54,17 +55,21 @@ _SERVER_REASONS: Final = {
 }
 
 
-def runtime_event_logger() -> StructuredEventLogger:
+def runtime_event_logger(
+    observe_failure: Callable[[], None] | None = None,
+) -> StructuredEventLogger:
     try:
         identity = load_bundled_build_identity()
     except (OSError, TypeError, ValueError):
-        logger = default_structured_event_logger()
+        logger = default_structured_event_logger(observe_failure=observe_failure)
         logger.emit({"event": "build_identity_unavailable"})
         return logger
     if not identity.source_commit.strip("0") or not identity.release_identity.strip("0"):
-        return default_structured_event_logger()
+        return default_structured_event_logger(observe_failure=observe_failure)
     return default_structured_event_logger(
-        source_commit=identity.source_commit, release_identity=identity.release_identity
+        source_commit=identity.source_commit,
+        release_identity=identity.release_identity,
+        observe_failure=observe_failure,
     )
 
 

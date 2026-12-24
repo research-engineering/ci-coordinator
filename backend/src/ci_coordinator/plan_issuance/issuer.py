@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from ci_coordinator.config_control import RepositoryScope
@@ -36,6 +37,9 @@ from ci_coordinator.reconciliation import ReconciliationSubject
 from ci_coordinator.repo_context import RepositoryEpoch
 from ci_coordinator.runner_capacity import TrustedExecutionProjection
 from ci_coordinator.verification_core import VerifiedPlan
+
+_PLANNER_REASON_CODE = re.compile(r"([a-z][a-z0-9_]{0,127})(?:[:;]|\Z)")
+_UNKNOWN_PATHS_REASON = "unknown changed paths: "
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,11 +210,19 @@ def _fallback_reason(
         return context.forced_fallback_reason
     if verified is None:
         return "verified_plan_unavailable"
+    if verified.fallback.triggered:
+        return _planner_reason_code(verified.fallback.reason or "")
     if context.production_admission is None:
         return "dynamic_enforcement_disabled"
-    if context.execution_projection is None:
-        return "selected_execution_unavailable"
-    return verified.fallback.reason or "verified_plan_fallback"
+    return "selected_execution_unavailable"
+
+
+def _planner_reason_code(reason: str) -> str:
+    """Sign the leading planner code, never the text after it, which may name files."""
+    if reason.startswith(_UNKNOWN_PATHS_REASON):
+        return "unknown_changed_path"
+    code = _PLANNER_REASON_CODE.match(reason)
+    return "verified_plan_fallback" if code is None else code[1]
 
 
 def _fallback_payload(

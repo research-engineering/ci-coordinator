@@ -7,6 +7,8 @@ from datetime import datetime
 from typing import Literal
 
 from ci_coordinator.audit_replay import verify_audit_event_integrity
+from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.epoch_integrity import assert_config_epoch_identity
 from ci_coordinator.persistence.audit_codec import row_to_record
 from ci_coordinator.persistence.issued_plan_codec import decode_record
 from ci_coordinator.persistence.operator_override_codec import decode_operator_override_row
@@ -80,23 +82,9 @@ def project_overrides(
 
 def project_config_epochs(
     rows: Sequence[Mapping[str, object]],
+    scope: RepositoryScope,
 ) -> tuple[ConfigEpochView, ...]:
-    return tuple(
-        ConfigEpochView(
-            epoch_id=_digest(row.get("epoch_id"), "config epoch id"),
-            source_format=_source_format(row.get("source_format")),
-            source_hash=_digest(row.get("source_hash"), "config source hash"),
-            document_hash=_digest(row.get("document_hash"), "config document hash"),
-            epoch_hash=_digest(row.get("epoch_hash"), "config epoch hash"),
-            document_schema_id=_text(row.get("document_schema_id"), "document schema id"),
-            document_profile_id=_text(row.get("document_profile_id"), "document profile id"),
-            semantic_profile_id=_text(row.get("semantic_profile_id"), "semantic profile id"),
-            compiled_schema_id=_text(row.get("compiled_schema_id"), "compiled schema id"),
-            active=row.get("active_revision") is not None,
-            active_revision=_optional_positive(row.get("active_revision"), "active revision"),
-        )
-        for row in rows
-    )
+    return tuple(_config_epoch_view(row, scope) for row in rows)
 
 
 def project_audit_events(
@@ -124,6 +112,33 @@ def project_audit_events(
             )
         )
     return tuple(result)
+
+
+def _config_epoch_view(
+    row: Mapping[str, object],
+    scope: RepositoryScope,
+) -> ConfigEpochView:
+    view = ConfigEpochView(
+        epoch_id=_digest(row.get("epoch_id"), "config epoch id"),
+        source_format=_source_format(row.get("source_format")),
+        source_hash=_digest(row.get("source_hash"), "config source hash"),
+        document_hash=_digest(row.get("document_hash"), "config document hash"),
+        epoch_hash=_digest(row.get("epoch_hash"), "config epoch hash"),
+        document_schema_id=_text(row.get("document_schema_id"), "document schema id"),
+        document_profile_id=_text(row.get("document_profile_id"), "document profile id"),
+        semantic_profile_id=_text(row.get("semantic_profile_id"), "semantic profile id"),
+        compiled_schema_id=_text(row.get("compiled_schema_id"), "compiled schema id"),
+        active=row.get("active_revision") is not None,
+        active_revision=_optional_positive(row.get("active_revision"), "active revision"),
+    )
+    assert_config_epoch_identity(
+        view.epoch_id,
+        scope=scope,
+        source_hash=view.source_hash,
+        document_hash=view.document_hash,
+        epoch_hash=view.epoch_hash,
+    )
+    return view
 
 
 def _plan_view(

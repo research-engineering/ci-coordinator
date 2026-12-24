@@ -1198,7 +1198,8 @@ def test_failed_readiness_drain_cannot_fall_through_to_external_cleanup() -> Non
         for _ in range(2):
             with pytest.raises(RuntimeError, match="runtime resource cleanup failed") as captured:
                 await resources.aclose()
-            assert "private" not in "".join(traceback.format_exception(captured.value))
+            rendered = "".join(traceback.format_exception(captured.value))
+            assert "private close canary" not in rendered
             assert resources.is_open and not resources.lifecycle_ready
         assert events == ["drain", "drain"]
 

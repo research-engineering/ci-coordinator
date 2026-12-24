@@ -67,6 +67,14 @@ _STAGES: Final = frozenset(
 )
 
 
+def _exception_type(error: BaseException) -> str:
+    """Name the class; a metaclass can run code here and must not reach the caller."""
+    try:
+        return type(error).__name__
+    except Exception:
+        return "unavailable"
+
+
 class RuntimeDiagnosticObserver:
     """Project exception classes without messages, arguments, or tracebacks."""
 
@@ -86,7 +94,7 @@ class RuntimeDiagnosticObserver:
         self._logger.emit(
             {
                 "event": "unexpected_failure",
-                "exceptionType": type(error).__name__,
+                "exceptionType": _exception_type(error),
                 "reason": "unexpected_exception",
                 "stage": admitted_stage,
             },

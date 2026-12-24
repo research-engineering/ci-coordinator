@@ -5,8 +5,8 @@ from typing import Any, cast
 
 import pytest
 from alembic import command
-from sqlalchemy import insert, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import event, insert, select, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ci_coordinator.audit_replay import (
@@ -28,7 +28,7 @@ from ci_coordinator.persistence import audit_codec as audit_codec_module
 from ci_coordinator.persistence import audit_repository as audit_repository_module
 from ci_coordinator.persistence.audit_codec import prepared_record_to_row
 from ci_coordinator.persistence.connection import create_postgres_engine
-from ci_coordinator.persistence.errors import DatabaseCapabilityUnavailable
+from ci_coordinator.persistence.errors import DatabaseCapabilityUnavailable, StoreUnavailable
 from ci_coordinator.persistence.schema import audit_events
 
 from ._audit_replay_support import load_test_audit_records
@@ -292,6 +292,61 @@ def test_concurrent_same_key_different_input_is_append_plus_conflict(
 
 
 def test_failure_between_event_and_head_update_rolls_back_both(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        event_input = _event_input("head-failure", payload={"value": 1})
+        writes: list[str] = []
+
+        def reject_head_update(
+            _connection: object, _cursor: object, statement: str, *_args: object
+        ) -> None:
+            if statement.startswith("INSERT INTO ci_coordinator.audit_events "):
+                writes.append("event")
+            elif statement.startswith("UPDATE ci_coordinator.audit_ledger_head "):
+                writes.append("head")
+                raise SQLAlchemyError("injected ledger head failure")
+
+        async def ledger_state() -> tuple[object, object]:
+            async with engine.connect() as connection:
+                return (
+                    await connection.scalar(
+                        text("SELECT count(*) FROM ci_coordinator.audit_events")
+                    ),
+                    await connection.scalar(
+                        text(
+                            "SELECT revision FROM ci_coordinator.audit_ledger_head "
+                            "WHERE head_id = 1"
+                        )
+                    ),
+                )
+
+        try:
+            event.listen(engine.sync_engine, "before_cursor_execute", reject_head_update)
+            try:
+                async with PostgresUnitOfWork(engine) as unit_of_work:
+                    with pytest.raises(StoreUnavailable):
+                        await unit_of_work.audit_events.append(prepare_audit_event(event_input))
+                    with pytest.raises(RuntimeError, match="not active"):
+                        await unit_of_work.commit()
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", reject_head_update)
+            assert writes == ["event", "head"]
+            assert await ledger_state() == (0, 0)
+
+            async with PostgresUnitOfWork(engine) as unit_of_work:
+                retried = await unit_of_work.audit_events.append(prepare_audit_event(event_input))
+                assert isinstance(retried, AuditAppendAppended)
+                await unit_of_work.commit()
+            assert await ledger_state() == (1, 1)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_foreign_ledger_head_trigger_is_rejected_before_repository_exposure(
     postgres_database_url: str,
 ) -> None:
     async def scenario() -> None:

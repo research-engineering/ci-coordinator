@@ -75,7 +75,7 @@ class PostgresWorkbenchRepository:
                     raw.observed_at,
                 ),
                 overrides=project_overrides(raw.overrides[:limit], raw.observed_at),
-                config_epochs=project_config_epochs(raw.config_epochs[:limit]),
+                config_epochs=project_config_epochs(raw.config_epochs[:limit], scope),
                 audit_events=project_audit_events(raw.audit_events[:limit]),
                 truncated=TruncationView(
                     plans=len(raw.plans) > limit,

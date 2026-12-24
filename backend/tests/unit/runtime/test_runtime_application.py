@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock
@@ -15,6 +16,7 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
 )
 from fastapi.testclient import TestClient
+from prometheus_support import prometheus_samples
 
 from ci_coordinator.api.http import app as http_app
 from ci_coordinator.api.http.dependencies import HttpRouteDependencies
@@ -45,10 +47,16 @@ def test_composed_request_logger_retains_packaged_build_identity(
     sink.addHandler(logging.StreamHandler(output))
 
     def factory(
-        *, source_commit: str | None = None, release_identity: str | None = None
+        *,
+        source_commit: str | None = None,
+        release_identity: str | None = None,
+        observe_failure: Callable[[], None] | None = None,
     ) -> StructuredEventLogger:
         return StructuredEventLogger(
-            sink, source_commit=source_commit, release_identity=release_identity
+            sink,
+            source_commit=source_commit,
+            release_identity=release_identity,
+            observe_failure=observe_failure,
         )
 
     monkeypatch.setattr(
@@ -76,6 +84,37 @@ def test_composed_request_logger_retains_packaged_build_identity(
     record = json.loads(output.getvalue().splitlines()[-1])
     assert record["sourceCommit"] == "a" * 40
     assert record["releaseIdentity"] == "b" * 64
+
+
+@pytest.mark.parametrize("connected", [False, True], ids=["disabled", "connected"])
+def test_records_lost_by_the_log_stream_are_counted_in_the_metrics(
+    monkeypatch: pytest.MonkeyPatch, connected: bool
+) -> None:
+    class ClosedStream(StringIO):
+        def write(self, _text: str) -> int:
+            raise OSError("private sink diagnostic")
+
+    app_factory = Mock(wraps=http_app.create_app)
+    owner = runtime_composition if connected else runtime_application
+    monkeypatch.setattr(owner, "create_app", app_factory)
+    if connected:
+        _, resources = runtime_composition.compose_non_enforcing_dependencies(
+            _non_enforcing_settings()
+        )
+        asyncio.run(resources.aclose())
+    else:
+        assert isinstance(compose_runtime_application(_disabled_settings()), RuntimeApplication)
+    observability = app_factory.call_args.args[0].observability
+    lost = ("ci_coordinator_instrumentation_failures_total", (("surface", "logging"),))
+    assert prometheus_samples(observability.metrics)[lost] == 0
+
+    handler = logging.getLogger("ci_coordinator.events").handlers[0]
+    assert isinstance(handler, logging.StreamHandler)
+    handler.setStream(ClosedStream())
+    observability.request_logger.emit({"event": "http_request_completed"})
+    observability.diagnostics.unexpected_failure("http_request", RuntimeError("private"))
+
+    assert prometheus_samples(observability.metrics)[lost] == 2
 
 
 def test_disabled_runtime_exposes_only_operability_surfaces() -> None:
@@ -131,6 +170,7 @@ def test_non_enforcing_runtime_mounts_the_complete_non_enforcing_http_surface() 
         "/metrics",
     }.issubset(paths)
     assert result.settings.mode == "non_enforcing"
+    assert result.withdraw_startup is not None
     assert "database-dsn" not in repr(result)
     assert "o" * 32 not in repr(result)
 

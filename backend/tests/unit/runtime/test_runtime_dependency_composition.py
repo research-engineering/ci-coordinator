@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import traceback
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -10,22 +11,26 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 from cryptography.hazmat.primitives.serialization import (
+    BestAvailableEncryption,
     Encoding,
     NoEncryption,
     PrivateFormat,
 )
 from jwt.algorithms import RSAAlgorithm
 from production_admission_support import make_production_admission_fixture
+from prometheus_support import prometheus_samples
 
 from ci_coordinator.api.http.app import create_app
 from ci_coordinator.api.http.dependencies import ForbiddenIdentity, HttpRouteDependencies
 from ci_coordinator.api.http.plan_authentication import RequestBoundActionsOidcAuthenticator
+from ci_coordinator.app import ReconciliationRoundService
 from ci_coordinator.app.ci_history_administration import CiHistoryAdministrationService
 from ci_coordinator.app.ci_history_analytics import CiHistoryAnalyticsService
 from ci_coordinator.app.ci_history_collection import CiHistoryCollectionService
 from ci_coordinator.app.ci_history_delivery import CiHistoryDeliveryService
 from ci_coordinator.app.ci_history_read import CiHistoryReadService
 from ci_coordinator.app.ci_observation_scanning import CiObservationScanningService
+from ci_coordinator.app.repository_attestation import RepositoryAttestationService
 from ci_coordinator.ci_economics.observation_ports import ObservationClaimStore, ObservationProvider
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.control_plane_identity.activity_query import ActivityReadService
@@ -37,6 +42,7 @@ from ci_coordinator.identity_admission import (
 from ci_coordinator.identity_admission import (
     is_workflow_path_identity as identity_workflow_path_is_admitted,
 )
+from ci_coordinator.integrations.github import GitHubReviewerProviderAdapter
 from ci_coordinator.integrations.github.ci_economics_sources import GitHubCiEconomicsSources
 from ci_coordinator.integrations.github.ci_history_provider import GitHubHistoryProvider
 from ci_coordinator.integrations.github.repository_membership import GitHubRepositoryAccess
@@ -75,8 +81,12 @@ from ci_coordinator.runtime.history_detail_cleanup import (
 from ci_coordinator.runtime.maintenance_round import (
     BoundedMaintenanceOperation,
     MaintenanceOperation,
+    RuntimeMaintenanceRound,
 )
+from ci_coordinator.runtime.readiness import RuntimeReadiness
 from ci_coordinator.runtime.reconciliation_service import PeriodicReconciliationService
+from ci_coordinator.runtime.shutdown_budget import partition_shutdown_budget
+from ci_coordinator.runtime.webhook_admission import ProcessWebhookAdmission
 from ci_coordinator.runtime_settings import NonEnforcingRuntimeSettings, admit_runtime_settings
 from ci_coordinator.runtime_settings.contracts import (
     SecretValue,
@@ -203,10 +213,15 @@ def test_observation_composes_background_membership_and_independent_bounds(
     assert factory.call_count == 1
     routes = factory.call_args.args[0]
     assert type(routes) is HttpRouteDependencies
+    assert routes.webhook is not None
+    webhook_admission = routes.webhook.webhook_ingress
+    assert type(webhook_admission) is ProcessWebhookAdmission
+    metrics = observed["metrics"]
+    assert type(metrics) is RuntimeMetrics
+    assert webhook_admission._observe_refusal == metrics.webhook_refused
     assert type(observed["store"]) is TransactionalObservationStore
     assert type(observed["provider"]) is GitHubCiEconomicsSources
     assert type(observed["repository_access"]) is GitHubRepositoryAccess
-    assert type(observed["metrics"]) is RuntimeMetrics
     assert len(str(observed["worker_id"])) == 64
     assert bounded["ci_observation_discovery"][0] == 55
     assert bounded["ci_observation_gap_cleanup"][0] == 10
@@ -394,6 +409,44 @@ def test_non_enforcing_runtime_rejects_invalid_cryptographic_material_without_le
     assert "github-private-key" not in repr(result)
 
 
+@pytest.mark.parametrize("key_field", ["github_private_key", "plan_signing_private_key"])
+@pytest.mark.parametrize("key_kind", ["encrypted", "unsupported-curve", "wrong-algorithm"])
+def test_unusable_private_keys_are_a_documented_composition_rejection(
+    key_field: str, key_kind: str
+) -> None:
+    signing = key_field == "plan_signing_private_key"
+    own_key: rsa.RSAPrivateKey | ed25519.Ed25519PrivateKey
+    other_key: rsa.RSAPrivateKey | ed25519.Ed25519PrivateKey
+    own_key = (
+        ed25519.Ed25519PrivateKey.generate() if signing else rsa.generate_private_key(65537, 2048)
+    )
+    other_key = (
+        rsa.generate_private_key(65537, 2048) if signing else ed25519.Ed25519PrivateKey.generate()
+    )
+    key_pem = {
+        "encrypted": own_key.private_bytes(
+            Encoding.PEM, PrivateFormat.PKCS8, BestAvailableEncryption(b"passphrase")
+        ).decode("ascii"),
+        "unsupported-curve": _unsupported_curve_private_key_pem(),
+        "wrong-algorithm": _private_key_pem(other_key),
+    }[key_kind]
+    settings = _non_enforcing_settings()
+    settings = (
+        replace(settings, plan_signing_private_key=SecretValue(key_pem))
+        if signing
+        else replace(settings, github_private_key=SecretValue(key_pem))
+    )
+
+    with pytest.raises(runtime_composition.RuntimeDependencyConfigurationError) as captured:
+        runtime_composition.compose_non_enforcing_dependencies(settings)
+
+    assert key_pem.splitlines()[1] not in "".join(traceback.format_exception(captured.value))
+    assert compose_runtime_application(settings) == RuntimeCompositionRejection(
+        "runtime_dependencies_unavailable",
+        ("runtime_configuration",),
+    )
+
+
 def test_invalid_database_dsn_is_rejected_before_network_clients_are_allocated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -415,6 +468,46 @@ def test_invalid_database_dsn_is_rejected_before_network_clients_are_allocated(
         "runtime_dependencies_unavailable",
         ("runtime_configuration",),
     )
+
+
+def test_configured_limits_reach_the_objects_that_enforce_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = Mock(wraps=create_app)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "create_app", factory)
+    proxy = "http://proxy.example.test:3128"
+    settings = replace(
+        _non_enforcing_settings(outbound_proxy_url=proxy, control_plane_identity=True),
+        reconciliation_startup_timeout_seconds=37,
+        reconciliation_scan_limit=73,
+        shutdown_timeout_seconds=50,
+    )
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(settings)
+    asyncio.run(resources.aclose())
+
+    routes = factory.call_args.args[0]
+    assert type(routes) is HttpRouteDependencies
+    assert type(resources.background) is RuntimeBackgroundGroup
+    periodic = resources.background._primary
+    assert type(periodic) is PeriodicReconciliationService
+    assert periodic._startup_timeout_seconds == 37
+    maintenance = periodic._scheduler._round_runner
+    assert type(maintenance) is RuntimeMaintenanceRound
+    assert type(maintenance._primary) is ReconciliationRoundService
+    assert maintenance._primary._max_claims == 73
+    assert (
+        resources.shutdown_timeout_seconds == partition_shutdown_budget(50).resource_cleanup_seconds
+    )
+    assert routes.repository_attestation is not None
+    attestation = routes.repository_attestation.service
+    assert type(attestation) is RepositoryAttestationService
+    assert type(attestation._provider) is GitHubReviewerProviderAdapter
+    assert attestation._provider._outbound_proxy_url == proxy
+    assert routes.observability is not None
+    readiness = routes.observability.readiness
+    assert type(readiness) is RuntimeReadiness
+    assert readiness._required_probes == (("oidc_jwks", resources.jwks),)
 
 
 def test_connected_composition_routes_github_and_jwks_through_one_proxy_snapshot(
@@ -914,6 +1007,33 @@ def test_runtime_passes_admitted_plan_lifetime_to_the_real_signer(
     assert signer.call_args.kwargs["ttl_seconds"] == ttl_seconds
 
 
+@pytest.mark.parametrize("admitted", [False, True], ids=["without-receipt", "with-receipt"])
+def test_only_a_process_with_a_production_receipt_exports_its_expiry(
+    admitted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def register(*_: object) -> None:
+        return None
+
+    factory = Mock(wraps=create_app)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "create_app", factory)
+    monkeypatch.setattr(runtime_composition, "_register_production_admission", register)
+    grant = _production_grant() if admitted else None
+    _, resources = runtime_composition._compose_connected_dependencies(
+        _non_enforcing_settings(),
+        grant,
+        SystemClock(),
+        production_verifier=(lambda _: _production_grant()) if admitted else None,
+        drain_verifier=(lambda _: None) if admitted else None,
+    )
+    asyncio.run(resources.aclose())
+
+    metrics = factory.call_args.args[0].observability.metrics
+    name = "ci_coordinator_production_admission_expiry_timestamp_seconds"
+    exported = {key: value for key, value in prometheus_samples(metrics).items() if key[0] == name}
+    assert exported == ({} if grant is None else {(name, ()): grant.not_after.timestamp()})
+
+
 @pytest.mark.parametrize(
     ("bootstrap", "receipt_verifier", "drain_verifier"),
     [
@@ -1033,6 +1153,16 @@ def _private_key_pem(key: rsa.RSAPrivateKey | ed25519.Ed25519PrivateKey) -> str:
         PrivateFormat.PKCS8,
         NoEncryption(),
     ).decode("ascii")
+
+
+def _unsupported_curve_private_key_pem() -> str:
+    """Encode a well-formed PKCS#8 key on secp112r1, a curve that cryptography does not load."""
+    document = bytes.fromhex(
+        "302c020100301006072a8648ce3d020106052b8104000604153013020101040e" + "01" * 14
+    )
+    label = "PRIVATE KEY"
+    body = base64.b64encode(document).decode("ascii")
+    return f"-----BEGIN {label}-----\n{body}\n-----END {label}-----\n"
 
 
 def _oidc_plan_request() -> PlanRequest:

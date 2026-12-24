@@ -33,12 +33,19 @@ provider, durable idempotency, or policy-projection adapter is absent.
 | `non_enforcing` before adapter closure          | no ASGI process                                                                  | typed startup rejection with sorted adapter identifiers | partial route mounting, in-memory durability substitute, selected dispatch |
 | `non_enforcing` after adapter closure           | the complete candidate route set                                                 | derived from concrete dependency facts                  | selected dispatch or omitted-check success                                 |
 | `enforcing` without production admission        | no ASGI process                                                                  | typed startup rejection                                 | selected dispatch, partial authority, fallback suppression                 |
-| `enforcing` after admission and adapter closure | complete route set with receipt-bound selected issuance only for admitted scopes | derived from concrete dependencies and receipt validity | unscoped omission, receipt-free selected plans, override bypass            |
+| `enforcing` after admission and adapter closure | complete route set with receipt-bound selected issuance only for admitted scopes | derived from concrete dependency facts, not receipt age | unscoped omission, receipt-free selected plans, override bypass            |
 
 The second row is a deliberate safety boundary. Mounting only a subset of
 stateful routes would make the deployment appear available while silently
 dropping a promised protocol surface; using ephemeral state would make retry
 and restart behavior contradict its idempotency contract.
+
+Readiness does not include the receipt lifetime. A process whose receipt expired
+still issues FullCI plans, so withdrawing it would remove the fallback. An expired
+receipt authorizes no selected plan, and the next restart with it is refused. The
+enforcing process therefore exports the expiry of its startup receipt, and an alert
+reports it one day ahead. A receipt that was staged later has its own lifetime,
+which this series does not show.
 
 ## 3. Ownership
 
@@ -51,6 +58,7 @@ and restart behavior contradict its idempotency contract.
 | `runtime/readiness.py`                 | single-flight inductive database, background-service, and JWKS dependency probes                                          |
 | `runtime/reconciliation_service.py`    | periodic single-flight reconciliation ownership                                                                           |
 | `runtime/resources.py`                 | startup, shutdown, drain, and external-resource close order                                                               |
+| `runtime/server.py`                    | withdrawal of an unfinished startup when a termination signal arrives                                                     |
 | `runtime/__main__.py`                  | executable server invocation and redacted startup-rejection projection                                                    |
 | `runtime/__init__.py`                  | intentionally small public composition surface                                                                            |
 
@@ -124,6 +132,17 @@ returns a redacted rejection; the original failure remains primary.
 The ASGI lifespan yields only after one reconciliation round succeeds within
 the admitted startup timeout. First-round failure, scheduler failure, stop, or
 timeout raises a redacted startup error and drains before any route is served.
+`SIGTERM` or `SIGINT` during the ASGI startup withdraws it: a running
+preparation or first round is cancelled, the owned resources drain within the
+cleanup partition, and no listener opens. This includes a signal that arrives
+after the startup outcome is published, up to the last check before Uvicorn
+creates the listener. A signal after that check takes the normal stop: a
+listener that is just being opened closes again without entering the serving
+loop. In both cases, as after any graceful stop, a process stopped by `SIGTERM`
+then ends by that signal, and one stopped by `SIGINT` exits with status 0. PID 1
+of a container ignores a signal without a handler, so a runtime that is PID 1
+exits with status 0 after `SIGTERM` too. A startup that fails on its own still
+exits with status 3.
 A later failed round makes readiness false until a successful recovery round.
 Readiness samples background health after its asynchronous dependency probes,
 which defines one final-observation linearization point. Periodic cadence begins
@@ -291,7 +310,8 @@ RuntimeSettingsRejection(field) -> process exits 2 with code and field identity
 RuntimeDependencyConfigurationError -> redacted runtime_dependencies_unavailable
 InvalidEntrypointEvidence -> process exits 2 with a resource category only
 DisabledRuntime -> liveness 200; readiness 503; no mutable or planning route
-InitialReconciliationFailureOrTimeout -> ASGI startup rejected; no route served
+InitialReconciliationFailureOrTimeout -> ASGI startup rejected; no route served; exit 3
+TerminationSignalDuringStartup -> drained without a listener; ends by SIGTERM; exit 0 after SIGINT
 NonEnforcingDependencyFailure -> readiness false or typed unavailable/FullCI-safe response
 InvalidProductionAdmission -> process exits 2 with production_admission_unavailable
 ```
@@ -313,6 +333,7 @@ secret, bearer token, raw request body, or stack trace.
   ephemeral;
 - non-enforcing mode serves before its first successful reconciliation round;
 - shutdown wins before first-round publication but startup is still admitted;
+- a termination signal arrives during the ASGI startup and a listener still opens;
 - concurrent close changes startup state but lifespan later reactivates it;
 - a failed periodic round leaves readiness true before a recovery succeeds;
 - readiness returns success from a background-health sample taken before a

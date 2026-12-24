@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from contextlib import suppress
 from typing import Final
 
 from ci_coordinator.runtime.environment import load_runtime_settings_from_environment
@@ -40,21 +41,28 @@ def main() -> int:
             application.code,
             unavailableDependencies=application.unavailable_dependencies,
         )
-    import uvicorn
+    from uvicorn import Config
+
+    from ci_coordinator.runtime.server import RuntimeServer
 
     shutdown = partition_shutdown_budget(application.settings.shutdown_timeout_seconds)
     configure_runtime_server_logging()
-    uvicorn.run(
-        application.app,
-        host=application.settings.bind_host,
-        port=application.settings.bind_port,
-        access_log=False,
-        log_config=None,
-        proxy_headers=False,
-        forwarded_allow_ips="",
-        limit_concurrency=UVICORN_MAX_CONCURRENT_REQUESTS,
-        timeout_graceful_shutdown=shutdown.uvicorn_grace_seconds,
+    server = RuntimeServer(
+        Config(
+            application.app,
+            host=application.settings.bind_host,
+            port=application.settings.bind_port,
+            access_log=False,
+            log_config=None,
+            proxy_headers=False,
+            forwarded_allow_ips="",
+            limit_concurrency=UVICORN_MAX_CONCURRENT_REQUESTS,
+            timeout_graceful_shutdown=shutdown.uvicorn_grace_seconds,
+        ),
+        withdraw_startup=application.withdraw_startup,
     )
+    with suppress(KeyboardInterrupt):
+        server.run()
     return 0
 
 

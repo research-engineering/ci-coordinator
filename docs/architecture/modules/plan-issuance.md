@@ -35,6 +35,10 @@ Signed payloads must bind:
 - verifier version.
 - fallback state and reason.
 
+The payload does not carry the validation depth of an obligation or witness.
+Depth is planner evidence and
+[does not change execution](execution-identity.md#3-laws).
+
 For a pull-request request, `ref` and `pull_request_number` are one identity,
 not independent caller fields:
 
@@ -44,6 +48,11 @@ event = pull_request
 ```
 
 An inconsistent pair is not a fallback candidate; it is an invalid request.
+
+The parser is the request boundary for values that later stages cannot hash,
+store or display. Integers stay within the safe JSON range, text contains only
+Unicode scalar values without NUL, and `requestId` has at most 512 code points.
+`PlanRequest` itself has no length limit, so retained records stay readable.
 
 The configured and directly constructed signer TTL must be in `[1, 300]`
 seconds, matching the delivered target validator. A selected plan may expire
@@ -60,7 +69,9 @@ must be verified for the exact deployment, not inferred from source history.
 The exported Python helper requires an independently admitted expected key ID
 and public key. Under the pre-first-release support reset, calls without
 `expected_key_id` reject; there is no compatibility or candidate-derived default.
-Expected IDs use the target trust-root grammar `[A-Za-z0-9._-]{1,128}`.
+Expected IDs use the target trust-root grammar `[A-Za-z0-9._-]{1,128}`. Runtime
+settings and the signer constructor admit only the same grammar, so the service
+cannot sign with an ID that no target trust root can hold.
 Signature admission reuses the kernel Ed25519 primitive: exactly 86 unpadded
 base64url characters, 64 decoded bytes and exact canonical re-encoding.
 
@@ -95,9 +106,24 @@ MissingContext => signed FullCI fallback
 InvalidIdentity => no selected plan
 EnforcementDisabled => signed FullCI fallback
 IdempotentSameRequestAndMode => return existing envelope
-SameRunDifferentRequest => conflict or signed FullCI fallback, never selected
+SameKeyDifferentRequest => conflict, never a second envelope under that key
 SignerUnavailable => explicit failure if bootstrap cannot fallback locally
 ```
+
+A signed FullCI fallback names its cause in this order: an explicit operator or
+service decision, an unavailable verified plan, the planner's own FullCI
+decision, then disabled enforcement or unavailable selected execution. For a
+planner decision the payload carries only its first machine code, for example
+`graph_invalidated_by_diff`, or `unknown_changed_path`. The planner text itself
+can name repository files and has no length limit, so it is never signed.
+
+The idempotency key covers the authenticated run and attempt, `mode`, the plan
+identity and the production authority. It does not make a run attempt unique: a
+request with another `baseSha`, a new active policy or a new authority gives
+another plan, and each plan has its own key and envelope. This does not widen
+execution, because every envelope signs its complete request and the target
+validator rejects one whose base, head, execution SHA, run or attempt differs
+from its own event.
 
 `mode` is `selected` or `fallback`. A transition from selected issuance to
 disabled enforcement uses the fallback idempotency partition, so a retained

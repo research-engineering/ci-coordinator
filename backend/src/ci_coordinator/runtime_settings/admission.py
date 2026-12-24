@@ -18,9 +18,11 @@ from ci_coordinator.runtime_settings.contracts import (
     RuntimeSettingsRejection,
     SecretValue,
     _break_glass_secrets_are_distinct,
+    _database_passwords,
     is_authentication_secret_text,
     is_break_glass_bearer_token,
     is_metrics_bearer_token,
+    is_plan_signing_key_id,
     is_repository_scope,
     is_secret_text,
     is_workflow_path_identity,
@@ -238,6 +240,7 @@ def _admit_runtime_settings(source: dict[str, str]) -> RuntimeSettings:
     credential_values = {
         authority.bearer_token,
         provider.database_dsn,
+        *_database_passwords(provider.database_dsn),
         provider.github_private_key,
         provider.webhook_secret,
         signing_private_key,
@@ -367,7 +370,7 @@ def _admit_signing_pair(mapping: Mapping[str, str]) -> tuple[str, str] | None:
         ) from None
     if key_id is None or private_key is None:
         return None
-    if len(key_id) > 255:
+    if not is_plan_signing_key_id(key_id):
         raise SettingsRejected(
             RuntimeSettingsRejection("invalid_setting_value", _PLAN_SIGNING_KEY_ID)
         ) from None

@@ -3,9 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
+from collections import Counter as Counts
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from inspect import getsource
 from io import StringIO
 from threading import Barrier
 from typing import Any, Literal, cast, get_args
@@ -17,7 +20,9 @@ from prometheus_support import SampleKey, prometheus_samples
 from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
+from ci_coordinator.app.capacity_planning import CapacityWithheldReason
 from ci_coordinator.app.config_management import ConfigActivationState
+from ci_coordinator.integrations.github.contracts import GitHubOperation
 from ci_coordinator.observability import (
     BackgroundHealth,
     BackgroundHealthState,
@@ -29,6 +34,7 @@ from ci_coordinator.observability import (
     assess_readiness,
     health,
     redacted_log_event,
+    runtime_metrics,
     scope_request_observation,
 )
 from ci_coordinator.observability import logging as event_logging
@@ -36,6 +42,8 @@ from ci_coordinator.observability.runtime_metrics import (
     CI_ECONOMICS_COLLECTION_METRIC_OUTCOMES,
     CiEconomicsCollectionItemMetricOutcome,
 )
+from ci_coordinator.repo_context import dependency_graph, diff_builder, planning_input
+from ci_coordinator.runner_capacity.optimizer import CapacityFallbackReason
 
 _ACTIVATION_STATES = (
     "applied",
@@ -472,6 +480,68 @@ def test_deterministic_verifier_reasons_keep_their_bounded_metric_identity(reaso
     ):
         assert samples[(metric, (("reason", reason),))] == 1
         assert samples[(metric, (("reason", "other"),))] == 0
+
+
+def test_every_planning_input_reason_keeps_its_fallback_metric_identity() -> None:
+    source = "".join(map(getsource, (dependency_graph, diff_builder, planning_input)))
+    reasons = set(re.findall(r'(?:reasons\.add\(|_sentinel\(input\.path, )"([a-z_]+)"', source))
+    assert {"graph_invalidated_by_diff", "missing_file_path", "graph_diff_mismatch"} <= reasons
+    reasons.add("unknown_changed_path")
+    metrics = RuntimeMetrics()
+
+    for reason in reasons:
+        metrics.full_ci_fallback(reason)
+
+    samples = prometheus_samples(metrics)
+    name = "ci_coordinator_full_ci_fallbacks_total"
+    assert reasons == {
+        reason for reason in reasons if samples.get((name, (("reason", reason),))) == 1
+    }
+    assert samples[(name, (("reason", "other"),))] == 0
+
+
+def test_every_capacity_reason_and_github_surface_keeps_its_metric_identity() -> None:
+    capacity_reasons = {
+        *get_args(CapacityWithheldReason.__value__),
+        *get_args(CapacityFallbackReason.__value__),
+    }
+    github_operations = get_args(GitHubOperation.__value__)
+    metrics = RuntimeMetrics()
+
+    for reason in capacity_reasons:
+        metrics.capacity_decision("conservative", reason)
+    for operation in github_operations:
+        metrics.github_unavailable(operation, "timeout")
+
+    capacity = "ci_coordinator_capacity_decisions_total"
+    github = "ci_coordinator_github_api_unavailable_total"
+    surfaces = Counts(operation.partition(".")[0] for operation in github_operations)
+    assert _samples_for(metrics, capacity, github) == {
+        **{
+            (capacity, (("mode", "conservative"), ("reason", reason))): 1
+            for reason in capacity_reasons
+        },
+        **{
+            (github, (("reason", "timeout"), ("surface", surface))): count
+            for surface, count in surfaces.items()
+        },
+    }
+    assert capacity_reasons == runtime_metrics._CAPACITY_REASONS
+    assert surfaces.keys() == runtime_metrics._GITHUB_SURFACES
+
+
+def test_unknown_capacity_reason_and_github_surface_stay_bounded() -> None:
+    metrics = RuntimeMetrics()
+    metrics.capacity_decision("conservative", "capacity_exception")
+    metrics.github_unavailable("caller/path.get", "caller text")
+    names = (
+        "ci_coordinator_capacity_decisions_total",
+        "ci_coordinator_github_api_unavailable_total",
+    )
+    assert _samples_for(metrics, *names) == {
+        (names[0], (("mode", "conservative"), ("reason", "other"))): 1,
+        (names[1], (("reason", "other"), ("surface", "other"))): 1,
+    }
 
 
 def test_runtime_metrics_project_bounded_operational_signals() -> None:
@@ -1010,7 +1080,92 @@ def test_structured_log_redaction_admits_closed_compound_credential_aliases(
     assert redacted_log_event({key: "raw-credential"}) == {key: "[REDACTED]"}
 
 
-@pytest.mark.parametrize("key", ["clientid", "hockey", "monkey", "publickey"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "authorizationHeader",
+        "browserCookie",
+        "clientSecret",
+        "databaseDsn",
+        "databasePassword",
+        "keyfilePassphrase",
+        "oauthCode",
+        "pkceVerifier",
+        "providerCredential",
+        "refreshToken",
+        "reviewerSession",
+        "webhookSignature",
+        "wrappingKey",
+    ],
+)
+def test_structured_log_redaction_covers_each_secret_class_in_a_compound_name(key: str) -> None:
+    assert redacted_log_event({key: "raw-credential"}) == {key: "[REDACTED]"}
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "authorizations",
+        "bearer",
+        "bearerToken",
+        "bearertoken",
+        "browserCookies",
+        "clientSecrets",
+        "clientsecrets",
+        "connectionString",
+        "cookies",
+        "credentials",
+        "database_url",
+        "DATABASE_URL",
+        "dsns",
+        "idToken",
+        "idtoken",
+        "jwt",
+        "JWTs",
+        "keys",
+        "oauthCodes",
+        "passphrases",
+        "passwd",
+        "passwords",
+        "pem",
+        "providerCredentials",
+        "pwd",
+        "secrets",
+        "sessionid",
+        "sessionids",
+        "sessions",
+        "signatures",
+        "tokens",
+        "verifiers",
+    ],
+)
+def test_structured_log_redaction_covers_plurals_and_common_aliases(key: str) -> None:
+    assert redacted_log_event({"provider": {key: ["raw-credential"]}}) == {
+        "provider": {key: "[REDACTED]"}
+    }
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "address",
+        "clientid",
+        "databaseName",
+        "exceptionType",
+        "hockey",
+        "hockeys",
+        "issuedPlanRecordId",
+        "monkey",
+        "monkeys",
+        "publickey",
+        "requestUrl",
+        "responseCompleted",
+        "s",
+        "status",
+        "statusCode",
+        "statusCodes",
+    ],
+)
 def test_structured_log_redaction_preserves_noncredential_compound_names(key: str) -> None:
     assert redacted_log_event({key: "benign"}) == {key: "benign"}
 
@@ -1093,6 +1248,33 @@ def test_structured_logs_project_record_budget_without_fallback(
     assert "record_limit" in record["logSanitization"]
     assert "[RECORD_LIMIT]" in record.values()
     assert structured.failure_count == 0
+
+
+def test_unencodable_text_keeps_the_rest_of_the_event() -> None:
+    output = StringIO()
+    logger = logging.Logger("surrogate-observability-test")
+    logger.addHandler(logging.StreamHandler(output))
+    structured = StructuredEventLogger(logger)
+
+    structured.emit(
+        {
+            "event": "sample",
+            "malformed": "private\ud800",
+            "nested": {"private\udfff": "dropped", "items": ["\ud800", "kept"]},
+            "paired": "\U0001f600",
+        },
+        correlation_id="f" * 32,
+    )
+
+    record = json.loads(output.getvalue())
+    assert structured.failure_count == 0
+    assert record["event"] == "sample"
+    assert record["correlationId"] == "f" * 32
+    assert record["malformed"] == "[UNSUPPORTED]"
+    assert record["nested"] == {"items": ["[UNSUPPORTED]", "kept"]}
+    assert record["paired"] == "\U0001f600"
+    assert record["logSanitization"] == ["unsupported_key", "unsupported_value"]
+    assert "private" not in output.getvalue()
 
 
 def test_structured_logger_emits_fixed_fallback_for_instrumentation_failure() -> None:
@@ -1226,6 +1408,22 @@ def test_owned_handler_failure_is_contained_without_raw_stderr(
         if fault == "flush"
         else []
     )
+
+
+def test_failed_loss_observer_changes_neither_the_caller_nor_the_fallback() -> None:
+    output = StringIO()
+    logger = logging.Logger("failing-loss-observer")
+    logger.addHandler(logging.StreamHandler(output))
+
+    def fail() -> None:
+        raise RuntimeError("private observer diagnostic")
+
+    structured = StructuredEventLogger(logger, observe_failure=fail)
+    structured.emit(_ExplodingMapping())
+
+    assert structured.failure_count == 1
+    assert json.loads(output.getvalue())["event"] == "structured_log_failure"
+    assert "private" not in output.getvalue()
 
 
 def test_fallback_metadata_failure_does_not_escape(monkeypatch: pytest.MonkeyPatch) -> None:
