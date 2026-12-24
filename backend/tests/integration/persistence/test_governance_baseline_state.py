@@ -119,6 +119,32 @@ def test_append_replay_unchanged_and_successor_form_one_exact_chain(
     asyncio.run(scenario())
 
 
+def test_active_baseline_belongs_to_the_requested_repository(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            records: dict[RepositoryScope, GovernanceBaselineRecord] = {}
+            for scope in (SCOPE, RepositoryScope(7, 12), RepositoryScope(8, 11)):
+                draft = _draft(
+                    operation_id="approve", state=_state("required_status_checks", scope=scope)
+                )
+                async with PostgresGovernanceBaselineUnitOfWork(engine) as transaction:
+                    created = await transaction.governance_baselines.accept(_prepare(draft, 1))
+                    assert isinstance(created, GovernanceBaselineCreated)
+                    await transaction.commit()
+                records[scope] = created.record
+            async with PostgresGovernanceBaselineUnitOfWork(engine) as transaction:
+                for scope, record in records.items():
+                    assert record.command.scope == scope
+                    assert await transaction.governance_baselines.load_active(scope) == record
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_concurrent_successors_cannot_both_commit(
     postgres_database_url: str,
     runtime_postgres_database_url: str,
@@ -319,7 +345,7 @@ def _draft(
 ) -> GovernanceBaselineDraft:
     return GovernanceBaselineDraft(
         command=GovernanceBaselineCommand(
-            scope=SCOPE,
+            scope=state.repository.scope,
             operation_id=operation_id,
             expected_state_digest=sha256_hex(encode_governance_state(state)),
             expected_active=expected_active,
@@ -341,7 +367,7 @@ def _prepare(
     )
 
 
-def _state(rule_type: str) -> GovernanceState:
+def _state(rule_type: str, *, scope: RepositoryScope = SCOPE) -> GovernanceState:
     value = {
         "parameters": {},
         "ruleset_id": 41,
@@ -358,7 +384,7 @@ def _state(rule_type: str) -> GovernanceState:
     )
     return GovernanceState(
         GovernanceRepository(
-            SCOPE,
+            scope,
             owner_id=101,
             owner="example",
             name="repository",
