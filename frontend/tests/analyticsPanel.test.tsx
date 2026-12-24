@@ -263,6 +263,9 @@ function serveReport(change: (report: AnalyticsReport) => void = () => {}) {
           generation: 1,
           createdFrom: url.searchParams.get("createdFrom"),
           createdUntil: url.searchParams.get("createdUntil"),
+          workflowId: Number(url.searchParams.get("workflowId")) || null,
+          jobName: url.searchParams.get("jobName"),
+          purpose: url.searchParams.get("purpose"),
         }),
       );
       change(report);
@@ -304,6 +307,37 @@ test("a slowdown event opens the source runs of its own UTC day", async () => {
     created_through: `${day}T23:59:59.999999Z`,
   });
 });
+
+test.each([
+  ["Exact job name", "Ruff", true],
+  ["Job category", "unknown", true],
+  ["Workflow ID", "17", false],
+] as const)(
+  "run and attempt totals under a %s filter say what they count",
+  async (label, value, unfiltered) => {
+    serveReport((report) => {
+      const { workflowId, jobName, purpose } = report.query;
+      const bucket = report.buckets[0];
+      if (bucket && (workflowId ?? jobName ?? purpose) !== null) bucket.selected.failures = 1;
+    });
+    render(<AnalyticsPanel scope={scope} onHistory={vi.fn()} />);
+    expect(await screen.findByText("Runs", { selector: "dt" })).toBeVisible();
+    expect(screen.getByText("Attempts", { selector: "dt" })).toBeVisible();
+    const filter = screen.getByLabelText(label);
+    if (filter instanceof HTMLSelectElement) await userEvent.selectOptions(filter, value);
+    else await userEvent.type(filter, value);
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(screen.getByText("Failed jobs", { selector: "dt" }).parentElement).toHaveTextContent(
+        /Failed jobs\s*1/,
+      ),
+    );
+    for (const total of ["Runs", "Attempts"])
+      expect(
+        screen.getByText(unfiltered ? `${total} before job filters` : total, { selector: "dt" }),
+      ).toBeVisible();
+  },
+);
 
 test("incomplete, unavailable and conflicting attempts are disclosed beside the totals", async () => {
   serveReport((report) => {

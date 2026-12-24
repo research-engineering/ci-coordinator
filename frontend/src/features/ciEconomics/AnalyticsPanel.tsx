@@ -302,6 +302,9 @@ function AnalyticsEvidence({
       "Conditional on unchanged collection and workload.",
   };
   const slowdown = report.degradation;
+  // The report counts runs and attempts before it applies the job and category filters.
+  const population =
+    report.query.jobName === null && report.query.purpose === null ? "" : " before job filters";
   return (
     <>
       <button type="button" className="button button--secondary" onClick={() => onInspect()}>
@@ -314,8 +317,8 @@ function AnalyticsEvidence({
       </p>
       <dl className="analytics-totals">
         {[
-          ["Runs", number.format(report.runs)],
-          ["Attempts", number.format(report.attempts)],
+          [`Runs${population}`, number.format(report.runs)],
+          [`Attempts${population}`, number.format(report.attempts)],
           [
             "Measured runner-minutes",
             totals.samples ? number.format(totals.runnerMs / 60000) : "Not measured",

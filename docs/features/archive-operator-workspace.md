@@ -83,7 +83,9 @@ witness remains necessary; a bundler-only pass is insufficient.
   the inspected runs. An explicit refresh rereads them once, and a hidden view
   starts no archive read.
 - Measured and selected job counts accompany daily values and forecast-period
-  history. Missing duration, inconsistent timing and excluded conflicts remain
+  history. Run and attempt totals always count the period and workflow selection;
+  under a job or category filter their labels say so.
+  Missing duration, inconsistent timing and excluded conflicts remain
   separate. A complete retained attempt population does not establish complete
   timing samples. Each day states how many of its retained attempts have complete
   job evidence, and an incomplete day has its own marker shape. Forecast periods
