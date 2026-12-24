@@ -62,7 +62,8 @@ def command_fact(argv: tuple[str, ...], result: CommandResult, *, cwd: str) -> d
     identifiers = sorted(
         set(
             re.findall(
-                r"\b(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|GO-\d{4}-\d{4,})\b",
+                r"\b(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}"
+                r"|GO-\d{4}-\d{4,}|(?:PYSEC|MAL)-\d{4}-\d+)\b",
                 result.stdout + result.stderr,
             )
         )

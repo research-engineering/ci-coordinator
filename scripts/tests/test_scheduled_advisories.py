@@ -792,6 +792,29 @@ def test_python_audits_continue_independent_locks_after_a_finding(
     assert len(cast(list[object], observed["commands"])) == 2
 
 
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "CVE-2026-12345",
+        "GHSA-abcd-1234-efgh",
+        "GO-2026-4321",
+        "PYSEC-2026-7",
+        "PYSEC-2026-12345",
+        "MAL-2026-1",
+    ],
+)
+def test_command_fact_names_every_feed_identifier(identifier: str) -> None:
+    report = json.dumps({"id": identifier, "aliases": []})
+    fact = audit.command_fact(("uv", "audit"), CommandResult(1, report, ""), cwd=".")
+    assert fact["advisoryIds"] == [identifier]
+
+
+def test_command_fact_ignores_text_that_is_not_an_identifier() -> None:
+    text = "PYSEC-26-7 XMAL-2026-1 MAL-2026-x CVE-2026-1"
+    fact = audit.command_fact(("uv", "audit"), CommandResult(1, text, ""), cwd=".")
+    assert fact["advisoryIds"] == []
+
+
 def test_scheduled_zero_exit_with_malformed_audit_json_is_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
