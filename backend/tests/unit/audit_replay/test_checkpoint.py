@@ -290,3 +290,55 @@ def test_successor_bounds_iteration_independently_from_sequence_length() -> None
     result = verify_audit_successor_chain(checkpoint.statement, ContradictorySequence())
 
     assert result == InvalidAuditSuccessor("audit successor count is outside its bound", None)
+
+
+def test_checkpoint_rejects_a_resigned_statement_with_a_foreign_digest() -> None:
+    checkpoint, _third = make_authenticated_checkpoint()
+    root = cast(dict[str, object], load_strict_json(_encode_checkpoint(checkpoint.statement)))
+    cast(dict[str, object], root["statement"])["statementDigest"] = "0" * 64
+    unsigned = {key: value for key, value in root.items() if key != "signature"}
+    signature = PRIVATE_KEY.sign(canonical_json(unsigned))
+    root["signature"] = base64.urlsafe_b64encode(signature).rstrip(b"=").decode("ascii")
+
+    admitted = admit_audit_checkpoint(
+        canonical_json(root) + b"\n",
+        public_key_pem=PUBLIC_KEY_PEM,
+        expected_key_id=KEY_ID,
+        expected_database_identity_digest=DATABASE_DIGEST,
+        expected_artifact_digest=ARTIFACT_DIGEST,
+        clock=FixedClock(NOW),
+    )
+
+    assert admitted == AuditCheckpointRejection("audit_checkpoint_invalid")
+
+
+@pytest.mark.parametrize(
+    ("defect", "reason"),
+    [
+        (None, None),
+        ("no event", "audit successor count is outside its bound"),
+        ("sequence gap", "expected successor sequence 4, got 5"),
+        ("repeated key", "duplicate idempotency key inside audit successor"),
+        ("damaged payload", "payload hash does not match payload"),
+    ],
+)
+def test_successor_verifies_every_event_after_the_checkpoint(
+    defect: str | None, reason: str | None
+) -> None:
+    checkpoint, third = make_authenticated_checkpoint()
+
+    def successor(key: str, previous: AuditEventRecord) -> AuditEventRecord:
+        return build_audit_event(scalar_event_input({"value": 4}, idempotency_key=key), previous)
+
+    fourth = successor("checkpoint-fourth", third)
+    records = {
+        None: (third, fourth),
+        "no event": (),
+        "sequence gap": (third, successor("checkpoint-fourth", replace(third, sequence=4))),
+        "repeated key": (third, successor(third.idempotency_key, third)),
+        "damaged payload": (third, replace(fourth, payload={"value": "damaged"})),
+    }[defect]
+
+    result = verify_audit_successor_chain(checkpoint.statement, records)
+
+    assert (None if result.valid else result.reason) == reason

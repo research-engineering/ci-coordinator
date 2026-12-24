@@ -477,6 +477,8 @@ def test_readiness_replay_progresses_in_bounded_batches(
     asyncio.run(scenario())
 
 
+# With two events in a page the corrupted last event is not the first one after the verified prefix.
+@pytest.mark.parametrize("audit_batch_size", [1, 2])
 @pytest.mark.parametrize(
     "corruption",
     [
@@ -496,16 +498,19 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
     runtime_postgres_database_url: str,
     monkeypatch: pytest.MonkeyPatch,
     corruption: str,
+    audit_batch_size: int,
 ) -> None:
     monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 0.0)
 
     async def scenario() -> None:
         engine = create_postgres_engine(runtime_postgres_database_url)
         migration = create_postgres_engine(postgres_database_url)
-        probe = DatabaseReadinessProbe(engine, ALEMBIC_CONFIG_PATH, audit_batch_size=1)
+        probe = DatabaseReadinessProbe(
+            engine, ALEMBIC_CONFIG_PATH, audit_batch_size=audit_batch_size
+        )
         records: list[AuditEventRecord] = []
         try:
-            for index in range(3):
+            for index in range(audit_batch_size + 2):
                 async with PostgresUnitOfWork(engine) as unit:
                     appended = await unit.audit_events.append(
                         prepare_audit_event(_event_input(f"prefix-{index}"))
@@ -515,29 +520,32 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
                     await unit.commit()
             first = await probe.check()
             assert first.reason == "audit_verification_in_progress"
-            assert first.verified_revision == 1
-            assert probe._last_record == records[0]
+            assert first.verified_revision == audit_batch_size
+            assert probe._last_record == records[audit_batch_size - 1]
             statements = {
                 "canonical": (
                     "UPDATE ci_coordinator.audit_events SET payload_canonical_json = :bad_json "
-                    "WHERE sequence = 2"
+                    "WHERE sequence = :next"
                 ),
-                "gap": "UPDATE ci_coordinator.audit_events SET sequence = 4 WHERE sequence = 2",
+                "gap": (
+                    "UPDATE ci_coordinator.audit_events SET sequence = :last + 1 "
+                    "WHERE sequence = :next"
+                ),
                 "predecessor": (
                     "UPDATE ci_coordinator.audit_events SET previous_event_hash = :first_hash "
-                    "WHERE sequence = 3"
+                    "WHERE sequence = :last"
                 ),
                 "payload_hash": (
                     "UPDATE ci_coordinator.audit_events SET payload_hash = :bad_hash "
-                    "WHERE sequence = 2"
+                    "WHERE sequence = :next"
                 ),
                 "input_hash": (
                     "UPDATE ci_coordinator.audit_events SET input_hash = :bad_hash "
-                    "WHERE sequence = 2"
+                    "WHERE sequence = :next"
                 ),
                 "event_hash": (
                     "WITH changed AS (UPDATE ci_coordinator.audit_events SET event_hash = "
-                    ":bad_hash WHERE sequence = 3 RETURNING event_hash) "
+                    ":bad_hash WHERE sequence = :last RETURNING event_hash) "
                     "UPDATE ci_coordinator.audit_ledger_head "
                     "SET last_event_hash = (SELECT event_hash FROM changed)"
                 ),
@@ -549,8 +557,8 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
                     "UPDATE ci_coordinator.audit_ledger_head SET last_event_hash = :first_hash"
                 ),
                 "maximum": (
-                    "UPDATE ci_coordinator.audit_ledger_head SET revision = 2, "
-                    "last_sequence = 2, last_event_hash = :second_hash"
+                    "UPDATE ci_coordinator.audit_ledger_head SET revision = :next, "
+                    "last_sequence = :next, last_event_hash = :next_hash"
                 ),
             }
             async with migration.begin() as connection:
@@ -560,10 +568,12 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
                         "bad_json": b'{ "value":1}',
                         "bad_hash": bytes(32),
                         "first_hash": bytes.fromhex(records[0].event_hash),
-                        "second_hash": bytes.fromhex(records[1].event_hash),
+                        "next_hash": bytes.fromhex(records[-2].event_hash),
+                        "next": records[-2].sequence,
+                        "last": records[-1].sequence,
                     },
                 )
-            if corruption in {"predecessor", "event_hash", "head_hash"}:
+            if audit_batch_size == 1 and corruption in {"predecessor", "event_hash", "head_hash"}:
                 continuation = await probe.check()
                 assert continuation == DatabaseReadiness(False, "audit_verification_in_progress", 2)
                 assert probe._last_record == records[1]
@@ -575,7 +585,7 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
                 "store_unavailable_or_invalid",
             }
             if result.reason == "store_unavailable_or_invalid":
-                assert probe._last_record == records[0]
+                assert probe._last_record == records[audit_batch_size - 1]
             else:
                 assert probe._last_record is None and not probe._verified
             await probe.drain()

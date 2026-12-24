@@ -265,9 +265,14 @@ def test_non_empty_replay_uses_two_bounded_passes_over_one_frozen_epoch() -> Non
     ]
 
 
-def test_second_pass_failure_publishes_no_partial_replay_document() -> None:
+@pytest.mark.parametrize("change", ["damaged event", "replaced event"])
+def test_second_pass_failure_publishes_no_partial_replay_document(change: str) -> None:
     engine = _FakeEngine()
-    repository = _ChangingSecondPassRepository(_valid_events(1))
+    second_pass_event = {
+        "damaged event": replace(_valid_event(), payload_hash="0" * 64),
+        "replaced event": _valid_events(1, accepted=False)[0],
+    }[change]
+    repository = _ChangingSecondPassRepository((_valid_event(),), second_pass_event)
     unit_of_work_factory = _FakeUnitOfWorkFactory(repository)
     stdout = StringIO()
     stderr = StringIO()
@@ -395,6 +400,12 @@ class _FakeAuditEventRepository:
 
 
 class _ChangingSecondPassRepository(_FakeAuditEventRepository):
+    def __init__(
+        self, records: tuple[AuditEventRecord, ...], second_pass_event: AuditEventRecord
+    ) -> None:
+        super().__init__(records)
+        self._second_pass_event = second_pass_event
+
     async def load_page(
         self,
         *,
@@ -408,7 +419,7 @@ class _ChangingSecondPassRepository(_FakeAuditEventRepository):
             limit=limit,
         )
         if len(self.page_requests) == 2:
-            return (replace(page[0], payload_hash="0" * 64),)
+            return (self._second_pass_event,)
         return page
 
 
@@ -447,7 +458,7 @@ def _valid_event() -> AuditEventRecord:
     return _valid_events(1)[0]
 
 
-def _valid_events(count: int) -> tuple[AuditEventRecord, ...]:
+def _valid_events(count: int, *, accepted: bool = True) -> tuple[AuditEventRecord, ...]:
     events: list[AuditEventRecord] = []
     previous: AuditEventRecord | None = None
     for index in range(count):
@@ -459,7 +470,7 @@ def _valid_events(count: int) -> tuple[AuditEventRecord, ...]:
                 event_type="dynamic-ci-plan.verified",
                 created_at="2026-07-15T00:00:00.000Z",
                 actor="test-suite",
-                payload={"accepted": True, "index": index},
+                payload={"accepted": accepted, "index": index},
             ),
             previous,
         )
