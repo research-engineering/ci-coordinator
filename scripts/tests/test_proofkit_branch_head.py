@@ -3,11 +3,13 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import scripts.proofkit_branch_head_quality as branch_quality
-from scripts.mutation.detached_worktree_lifecycle import CleanupResult
+from scripts.mutation.detached_worktree_lifecycle import CleanupResult, DetachedWorktreeLifecycle
 from scripts.proofkit_branch_head_quality import (
     assert_tracked_tree_clean,
     run_branch_head_quality,
@@ -18,6 +20,7 @@ from scripts.proofkit_branch_head_range import (
     assert_same_branch_head_receipt,
     read_exact_branch_head_range,
 )
+from scripts.quality_plan import WitnessCommand
 
 
 def _git(root: Path, *arguments: str) -> str:
@@ -104,6 +107,148 @@ def test_cleanliness_rejects_index_flags_that_hide_changes(tmp_path: Path, flag:
 
     with pytest.raises(ValueError, match=r"probe: index flags hide tracked files .* tracked\.txt$"):
         assert_tracked_tree_clean(tmp_path, "probe")
+
+
+def _run_plan(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    execute: Callable[[WitnessCommand], None],
+) -> tuple[BranchHeadReceipt | BaseException, list[str]]:
+    """Run the real owner over one command; only the command catalog is substituted."""
+    base, head = _git(root, "rev-parse", "HEAD^"), _git(root, "rev-parse", "HEAD")
+    command = WitnessCommand(
+        cache_policy="read-only",
+        command_id="probe",
+        credential_class="none",
+        environment_allowlist=("PATH",),
+        environment_classes=("local-python",),
+        environment_inherit="allowlist",
+        argv=("probe",),
+        cwd=root,
+        network_policy="none",
+        timeout_ms=1_000,
+    )
+    plan = SimpleNamespace(branch_head_commands=lambda: (command,))
+    monkeypatch.setattr(branch_quality, "load_quality_plan", lambda _root: plan)
+    receipts: list[str] = []
+    try:
+        result: BranchHeadReceipt | BaseException = run_branch_head_quality(
+            root,
+            environment={
+                "PROOFKIT_BASE_REF": base,
+                "PROOFKIT_HEAD_REF": head,
+            },
+            execute_command=execute,
+            write_receipt=receipts.append,
+        )
+    except (RuntimeError, ValueError) as error:
+        result = error
+    return result, receipts
+
+
+def test_branch_head_writes_one_receipt_for_an_unchanged_range(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, head = _repository(tmp_path)
+    executed: list[str] = []
+
+    result, receipts = _run_plan(
+        tmp_path, monkeypatch, lambda command: executed.append(command.command_id)
+    )
+
+    assert executed == ["probe"]
+    assert result == BranchHeadReceipt(base, 1, head)
+    assert receipts == [f"branch-head quality passed for {base}...{head}"]
+
+
+def _edit_tracked_file(root: Path) -> None:
+    (root / "tracked.txt").write_text("changed by a command\n", encoding="utf-8")
+
+
+def _create_untracked_file(root: Path) -> None:
+    (root / "report.json").write_text("{}\n", encoding="utf-8")
+
+
+def _hide_edited_file(root: Path) -> None:
+    _edit_tracked_file(root)
+    _git(root, "update-index", "--assume-unchanged", "tracked.txt")
+
+
+def _commit_another_head(root: Path) -> None:
+    _git(root, "commit", "--allow-empty", "--quiet", "--message", "another head")
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (_edit_tracked_file, "after branch-head quality: tracked worktree must equal HEAD"),
+        (_create_untracked_file, "after branch-head quality: tracked worktree must equal HEAD"),
+        (_hide_edited_file, "after branch-head quality: index flags hide tracked files"),
+        (_commit_another_head, "branch-head quality changed HEAD from"),
+    ],
+    ids=("tracked", "untracked", "hidden", "head"),
+)
+def test_command_that_changes_the_tested_state_suppresses_the_receipt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[Path], None],
+    message: str,
+) -> None:
+    _repository(tmp_path)
+
+    result, receipts = _run_plan(tmp_path, monkeypatch, lambda _command: change(tmp_path))
+
+    assert isinstance(result, RuntimeError | ValueError)
+    assert str(result).startswith(message)
+    assert receipts == []
+
+
+def test_command_that_changes_the_admitted_range_suppresses_the_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worktree and HEAD stay equal while a replaced base makes the range larger."""
+    base, _head = _repository(tmp_path)
+
+    def replace_base(_command: WitnessCommand) -> None:
+        tree = subprocess.run(
+            ("git", "-C", str(tmp_path), "mktree"),
+            check=True,
+            capture_output=True,
+            text=True,
+            input=f"100644 blob {_git(tmp_path, 'rev-parse', 'HEAD:tracked.txt')}\tother.txt\n",
+        ).stdout.strip()
+        other = _git(tmp_path, "commit-tree", tree, "-m", "another base")
+        _git(tmp_path, "replace", base, other)
+
+    result, receipts = _run_plan(tmp_path, monkeypatch, replace_base)
+
+    assert isinstance(result, ValueError)
+    assert str(result) == "branch-head quality range receipt changed during execution"
+    assert receipts == []
+
+
+@pytest.mark.parametrize("command_fails", [False, True])
+def test_failed_cleanup_suppresses_the_receipt_and_keeps_an_earlier_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command_fails: bool
+) -> None:
+    _repository(tmp_path)
+
+    def execute(_command: WitnessCommand) -> None:
+        if command_fails:
+            raise RuntimeError("witness command probe failed")
+
+    monkeypatch.setattr(
+        DetachedWorktreeLifecycle, "cleanup", lambda _lifecycle: CleanupResult("failed", "failed")
+    )
+    result, receipts = _run_plan(tmp_path, monkeypatch, execute)
+
+    assert isinstance(result, RuntimeError)
+    assert str(result) == (
+        "witness command probe failed"
+        if command_fails
+        else "branch-head quality lifecycle cleanup failed"
+    )
+    assert receipts == []
 
 
 def test_branch_head_installs_signal_authority_before_preflight_and_always_cleans_up(
