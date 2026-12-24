@@ -61,7 +61,7 @@ def test_rendered_contract_has_exact_control_plane_workbench_surface() -> None:
         ),
         ("post", "/api/v1/auth/keycloak/logout"): (
             "logout_keycloak_browser_session",
-            {"200", "401", "403", "413", "422", "503"},
+            {"200", "400", "401", "403", "413", "422", "503"},
         ),
         ("get", "/api/v1/auth/keycloak/start"): (
             "start_keycloak_browser_login",
