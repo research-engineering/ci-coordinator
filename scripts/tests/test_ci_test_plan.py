@@ -242,6 +242,9 @@ def test_outcome_admission_rejects_incomplete_or_weaker_oracles(mutation: str) -
         "collection",
         "markers",
         "fixtures",
+        "failed-test",
+        "skipped-test",
+        "deselected-test",
     ],
 )
 def test_artifact_join_rejects_each_independent_binding_substitution(
@@ -273,11 +276,29 @@ def test_artifact_join_rejects_each_independent_binding_substitution(
         elif mutation in {"markers", "fixtures"}:
             metadata = value["native"]["nodes"][0][mutation]
             value["native"]["nodes"][0][mutation] = sorted([*metadata, "late_substitution"])
+        elif mutation in {"failed-test", "skipped-test"}:
+            value["native"]["phases"][1]["outcome"] = mutation.removesuffix("-test")
+        elif mutation == "deselected-test":
+            value["native"]["deselected_node_ids"] = ["backend/tests/unit/test_0.py::test_other"]
         else:
             value["native"]["nodes"].pop()
         path.write_text(json.dumps(value))
     with pytest.raises((ValueError, OSError)):
         admit_shards(plan, tmp_path)
+
+
+@pytest.mark.parametrize("field", ["source_sha", "run_id", "attempt"])
+def test_coverage_join_rejects_a_plan_of_another_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    plan = _plan()
+    _shards(plan, tmp_path / "shards")
+    current = plan.epoch.model_copy(update={field: "c" * 40 if field == "source_sha" else "2"})
+    monkeypatch.setattr(execution, "current_epoch", lambda: current)
+    output = tmp_path / "aggregate"
+    with pytest.raises(ValueError, match="aggregator epoch is stale"):
+        execution.combine(plan, tmp_path / "shards", output)
+    assert not output.exists()
 
 
 def test_bounded_json_artifact_does_not_follow_symlinks(tmp_path: Path) -> None:
