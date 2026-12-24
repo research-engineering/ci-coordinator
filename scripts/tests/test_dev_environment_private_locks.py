@@ -27,6 +27,47 @@ def test_bounded_lock_times_out_while_the_owner_still_holds_it(tmp_path: Path) -
         assert time.monotonic() - start < 1
 
 
+def test_a_directory_created_by_another_process_is_admitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = tmp_path / "state" / "ci-coordinator"
+    real_mkdir = Path.mkdir
+    raced: list[Path] = []
+
+    def mkdir(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        if path == shared and not raced:
+            raced.append(path)
+            real_mkdir(path, mode=0o700, parents=True)
+        real_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+
+    ensure_private_directory(shared)
+
+    assert raced == [shared]
+    assert shared.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink", "dangling-symlink"])
+def test_an_existing_entry_that_is_not_an_owned_directory_is_unsafe(
+    tmp_path: Path, kind: str
+) -> None:
+    target = tmp_path / "target"
+    path = tmp_path / "state"
+    if kind == "file":
+        path.write_text("preserved")
+    else:
+        if kind == "symlink":
+            target.mkdir(mode=0o755)
+        path.symlink_to(target)
+
+    with pytest.raises(PrivateFileError, match="is unsafe"):
+        ensure_private_directory(path)
+
+    if kind == "symlink":
+        assert target.stat().st_mode & 0o777 == 0o755
+
+
 @pytest.mark.parametrize("timeout", [-1, float("inf"), float("nan"), True])
 def test_lock_budget_is_finite_before_any_open(tmp_path: Path, timeout: float) -> None:
     path = tmp_path / "mutation.lock"
