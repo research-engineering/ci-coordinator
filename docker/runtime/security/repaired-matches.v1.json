@@ -5,7 +5,7 @@
   "sourceInputs": {
     "Dockerfile": "f2402fb5638c51f56d8b0ccb82b8c49bf7f80708bf646e5a779a34a255e679b2",
     "docker/runtime/application_layer.py": "0426900dce8aa693b24b74b211188f6c5303d924e7636f3ff6df574548334e60",
-    "docker/runtime/assemble.sh": "239a9beda2d8b605dea35d28f2df19427b09cb2fe6020368ff5e288a892a32c5",
+    "docker/runtime/assemble.sh": "0d5ca8b3bcc351c17b260118cc634cbf26bbfd661fd91abd3c0ab2f246678c24",
     "docker/runtime/install.sh": "8db831be1f711642b03b5b0312c8fda0839e9bce57a4d0078f5dcf62db4006ae",
     "docker/runtime/package_metadata.py": "27926ff599fb40c9d2d7c1619009c464bf0d5e13896cd859a76862c45a970b7a",
     "docker/runtime/security/apply_stdlib.py": "b4431b6e724a031f433e36a26228c9e1c64185d97e2530fa4b3ec234c667e2c2",

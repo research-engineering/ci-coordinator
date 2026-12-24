@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from ruamel.yaml import YAML
 from scripts.bounded_git import run_git
+from scripts.bounded_process import spawn
 from scripts.ci_utility_inventory import is_dockerfile
 from scripts.dev_environment.toolchain import _instructions
 from scripts.workflow_lint import commands as workflow_lint_commands
@@ -299,7 +300,7 @@ def test_image_build_compiles_the_interpreter_library_and_the_application() -> N
         "    /app/backend/src/ci_coordinator\n"
     )
     library = (
-        "chroot /runtime /usr/local/bin/python3.13 -I -B -m compileall \\\n"
+        "chroot /runtime /usr/local/bin/python3.13 -I -B -m compileall -f \\\n"
         "    --invalidation-mode checked-hash -q /usr/local/lib/python3.13\n"
     )
 
@@ -310,6 +311,33 @@ def test_image_build_compiles_the_interpreter_library_and_the_application() -> N
         < dockerfile.index("RUN .venv/bin/python -I -B /tmp/application_layer.py")
     )
     assert assembly.index("cp -a /repairs/stdlib/.") < assembly.index(library)
+
+
+@pytest.mark.parametrize("path", ["Dockerfile", "docker/runtime/assemble.sh"])
+def test_image_build_replaces_timestamp_bytecode_with_checked_hash_bytecode(
+    tmp_path: Path, path: str
+) -> None:
+    recipe = _repo_path(path).read_text(encoding="utf-8").replace("\\\n", "")
+    compile_command = re.search(r"-m compileall (.+) /\S+$", recipe, re.MULTILINE)
+    assert compile_command is not None
+    source = tmp_path / "probe.py"
+    source.write_text("VALUE = 1\n", encoding="utf-8")
+    bytecode = Path(importlib.util.cache_from_source(str(source)))
+    py_compile.compile(
+        str(source), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP
+    )
+    assert bytecode.read_bytes()[4:8] == (0).to_bytes(4, "little")
+
+    result = spawn(
+        sys.executable,
+        ("-I", "-B", "-m", "compileall", *compile_command[1].split(), str(tmp_path)),
+        cwd=tmp_path,
+        timeout_seconds=30,
+        max_buffer=4096,
+    )
+
+    assert (result.status, result.stdout) == (0, ""), result
+    assert bytecode.read_bytes()[4:8] == (3).to_bytes(4, "little")
 
 
 def test_image_verifier_names_owned_modules_without_bytecode(tmp_path: Path) -> None:

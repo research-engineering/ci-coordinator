@@ -61,7 +61,8 @@ while IFS= read -r elf; do
 done < /tmp/runtime-elf.txt
 # The upstream image has no standard-library bytecode and a read-only container
 # cannot cache it. Without this step every process compiles its imports again.
-chroot /runtime /usr/local/bin/python3.13 -I -B -m compileall \
+# -f also replaces the timestamp bytecode that earlier build commands left.
+chroot /runtime /usr/local/bin/python3.13 -I -B -m compileall -f \
     --invalidation-mode checked-hash -q /usr/local/lib/python3.13
 
 mkdir -p /runtime/home/ci-coordinator /runtime/tmp /runtime/usr/share/ci-coordinator
