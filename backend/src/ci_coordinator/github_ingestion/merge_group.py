@@ -28,6 +28,8 @@ def normalize_merge_group(
     head_ref = optional_string(merge_group, "head_ref")
     if head_ref is None:
         head_ref = optional_string(merge_group, "ref")
+    if head_ref is not None and not head_ref.startswith("refs/heads/"):
+        head_ref = None
     return NormalizedMergeGroupEvent(
         provenance=common.provenance,
         repository=common.repository,

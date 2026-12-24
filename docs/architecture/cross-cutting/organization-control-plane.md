@@ -279,8 +279,9 @@ The current read profile is exact:
 | Organization self-hosted runners | read  |
 | Pull requests                    | read  |
 
-The current event set is exactly `push`, `pull_request`, `merge_group`, and
-`workflow_run`. Repository selection defaults to selected repositories. An
+The current subscribed event set is exactly `push`, `pull_request`, `merge_group`,
+and `workflow_run`. App lifecycle events that GitHub always delivers are ignored.
+Repository selection defaults to selected repositories. An
 all-repositories installation requires an explicit installation-owner
 decision; it is never inferred from App ownership.
 

@@ -20,6 +20,7 @@ from ci_coordinator.governance_baseline import (
     GovernanceBaselineOperationConflict,
     GovernanceBaselinePointer,
     GovernanceBaselineRecord,
+    GovernanceBaselineStoreUnavailable,
     GovernanceBaselineUnchanged,
     PreparedGovernanceBaseline,
     prepare_governance_baseline,
@@ -34,6 +35,9 @@ from ci_coordinator.kernel import canonical_json, sha256_hex
 from ci_coordinator.persistence import PersistenceInvariantViolation
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.errors import DatabaseCapabilityUnavailable, StoreUnavailable
+from ci_coordinator.persistence.governance_baseline_adapter import (
+    TransactionalGovernanceBaselineStore,
+)
 from ci_coordinator.persistence.governance_baseline_schema_attestation import (
     governance_baseline_schema_matches_contract,
 )
@@ -115,6 +119,75 @@ def test_append_replay_unchanged_and_successor_form_one_exact_chain(
         finally:
             await admin.dispose()
             await runtime.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_unchanged_receipt_is_retained_only_when_its_replay_can_read_it(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        store = TransactionalGovernanceBaselineStore(
+            lambda: PostgresGovernanceBaselineUnitOfWork(runtime)
+        )
+        try:
+            first = _draft(operation_id="approve-1", state=_state("required_status_checks"))
+            created = await store.accept(_prepare(first, 1))
+            assert isinstance(created, GovernanceBaselineCreated)
+            unchanged = replace(
+                _draft(
+                    operation_id="approve-unchanged",
+                    state=first.state,
+                    expected_active=created.record.pointer,
+                ),
+                observed_at=NOW - timedelta(seconds=1),
+            )
+
+            with pytest.raises(GovernanceBaselineStoreUnavailable):
+                await store.accept(
+                    prepare_governance_baseline(
+                        unchanged, approved_at=NOW - timedelta(milliseconds=1)
+                    )
+                )
+            assert await _counts(admin) == (1, 1, 1)
+            assert await store.resolve_operation(unchanged.command) is None
+
+            expected = GovernanceBaselineUnchanged(created.record)
+            assert await store.accept(_prepare(unchanged, 0)) == expected
+            assert await store.resolve_operation(unchanged.command) == expected
+            assert await _counts(admin) == (2, 1, 1)
+        finally:
+            await admin.dispose()
+            await runtime.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_active_baseline_belongs_to_the_requested_repository(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            records: dict[RepositoryScope, GovernanceBaselineRecord] = {}
+            for scope in (SCOPE, RepositoryScope(7, 12), RepositoryScope(8, 11)):
+                draft = _draft(
+                    operation_id="approve", state=_state("required_status_checks", scope=scope)
+                )
+                async with PostgresGovernanceBaselineUnitOfWork(engine) as transaction:
+                    created = await transaction.governance_baselines.accept(_prepare(draft, 1))
+                    assert isinstance(created, GovernanceBaselineCreated)
+                    await transaction.commit()
+                records[scope] = created.record
+            async with PostgresGovernanceBaselineUnitOfWork(engine) as transaction:
+                for scope, record in records.items():
+                    assert record.command.scope == scope
+                    assert await transaction.governance_baselines.load_active(scope) == record
+        finally:
+            await engine.dispose()
 
     asyncio.run(scenario())
 
@@ -319,7 +392,7 @@ def _draft(
 ) -> GovernanceBaselineDraft:
     return GovernanceBaselineDraft(
         command=GovernanceBaselineCommand(
-            scope=SCOPE,
+            scope=state.repository.scope,
             operation_id=operation_id,
             expected_state_digest=sha256_hex(encode_governance_state(state)),
             expected_active=expected_active,
@@ -341,7 +414,7 @@ def _prepare(
     )
 
 
-def _state(rule_type: str) -> GovernanceState:
+def _state(rule_type: str, *, scope: RepositoryScope = SCOPE) -> GovernanceState:
     value = {
         "parameters": {},
         "ruleset_id": 41,
@@ -358,7 +431,7 @@ def _state(rule_type: str) -> GovernanceState:
     )
     return GovernanceState(
         GovernanceRepository(
-            SCOPE,
+            scope,
             owner_id=101,
             owner="example",
             name="repository",

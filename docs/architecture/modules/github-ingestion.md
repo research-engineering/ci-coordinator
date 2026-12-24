@@ -60,7 +60,7 @@ body-hash binding
   -> byte and structural preflight
   -> strict JSON parse and immutable freeze
   -> event-family binding and normalization
-     (repository extraction is required except for the no-authority ping)
+     (repository extraction is required for every planning and workflow family)
   -> immutable preparation result
   -> idempotency claim
   -> seed, observation, no-op, unsupported, or rejection result
@@ -111,11 +111,18 @@ Measured throughput and process/ingress capacity remain separate obligations.
 | `ping`         | `PingDelivery`                             | no repository authority, seed, workflow observation or preparation offer |
 | other          | `UnsupportedWebhook`                       | no implicit success                                                      |
 
-`merge_group` identity is independent of pull-request identity. A missing merge
-group ref produces a FullCI-invalidating range rather than a synthetic ref. An
-ambiguous base SHA produces a FullCI-invalidating range. For repository-scoped
-CI families, an event action outside the profile is a `NoopDelivery`, not a
-planning seed.
+`merge_group` identity is independent of pull-request identity. A merge-group ref
+that is missing or outside `refs/heads/` produces a FullCI-invalidating range
+without a ref rather than a synthetic one. An ambiguous base SHA produces a
+FullCI-invalidating range. For repository-scoped CI families, an event action
+outside the profile is a `NoopDelivery`, not a planning seed.
+
+GitHub delivers `installation`, `installation_repositories` and
+`github_app_authorization` to every App, whatever it subscribes to. They name no
+single repository, so their `UnsupportedWebhook` carries none: the delivery is
+claimed and answered as an ignored `unsupported_event`, and grants no
+installation or repository authority. A body with the keys of an admitted family
+still rejects under any other event name.
 
 `ping` admits the bounded core `zen: string`, positive safe integer `hook_id`,
 `hook: object` with the same positive safe integer `id`, and absent/null action.
@@ -164,6 +171,8 @@ dispatch but may not regain field-level family parsing.
 - a duplicate key emits neither a second seed nor observation;
 - an actual task cancellation propagates unchanged;
 - merge-group input cannot use a pull-request ref;
+- an admitted payload relabelled with an unsupported event name reaches no claim;
+- an App lifecycle event without a repository is unsupported, not invalid;
 - an unadmitted action cannot become a planning seed;
 - a workflow-run result preserves run, attempt, workflow, SHA, and status;
 - an installed wheel exposes a byte-identical ingestion profile through

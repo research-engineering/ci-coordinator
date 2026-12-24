@@ -212,8 +212,13 @@ PostgresActivityStore.cleanup. Shared fixtures reset both tables. All four HTTP
 routes share four concurrent requests and a five-second ceiling inside the global
 deadline. The store caps reads at four/three seconds and diagnostics at two/half
 a second. Optional observer calls also have a half-second cooperative deadline,
-contain ordinary exceptions and propagate caller cancellation. Lock contention
-is limited to 100ms. SQL and JSON bounds are not performance qualification.
+contain ordinary exceptions and propagate caller cancellation. Optional
+diagnostics and maintenance cleanup give up on the journal lock after 100ms.
+Required session effects (login, logout, expiry and revocation) keep the
+compatibility profile's participant lock timeout: the identity provider does not
+repeat a failed logout, so a burst of identity writes must queue rather than leave
+a revoked session valid. The request deadline still bounds the wait. SQL and JSON
+bounds are not performance qualification.
 
 ## Finite Hook Inventory
 

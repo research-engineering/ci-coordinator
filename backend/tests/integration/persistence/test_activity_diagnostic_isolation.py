@@ -25,6 +25,7 @@ from ci_coordinator.persistence import activity_write
 from ci_coordinator.persistence._schema_activity import activity_diagnostic_buckets, activity_events
 from ci_coordinator.persistence._schema_control_plane_identity import control_plane_logout_replays
 from ci_coordinator.persistence.activity_repository import PostgresActivityStore
+from ci_coordinator.persistence.compatibility_profile import CompatibilityTimeouts
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.control_plane_session_repository import (
     PostgresBackChannelLogoutStore,
@@ -44,6 +45,10 @@ def test_held_journal_mutex_spares_anonymous_but_not_ordered_writers(
             sessions = PostgresControlPlaneSessionStore(engine)
             record = await _session(sessions)
             logouts = PostgresBackChannelLogoutStore(engine)
+            impatient = PostgresBackChannelLogoutStore(engine)
+            impatient._profile = replace(
+                impatient._profile, participant_timeouts=CompatibilityTimeouts(200, 2_000, 4_000)
+            )
             evidence = _logout(record)
             activity = PostgresActivityStore(engine, ActivityCursorCodec(b"k" * 32))
             principal = replace(human_principal(), expires_at=record.expires_at)
@@ -54,7 +59,7 @@ def test_held_journal_mutex_spares_anonymous_but_not_ordered_writers(
                     await activity.principal_diagnostic(principal, action)
                 _assert_lock_timeout(diagnostic.value)
                 with pytest.raises(BackChannelLogoutStoreUnavailable) as revocation:
-                    await logouts.consume_and_delete(
+                    await impatient.consume_and_delete(
                         evidence=evidence, replay_retained_until=evidence.expires_at
                     )
                 _assert_lock_timeout(revocation.value)
@@ -80,6 +85,58 @@ def test_held_journal_mutex_spares_anonymous_but_not_ordered_writers(
                         select(activity_events.c.action).order_by(activity_events.c.sequence)
                     )
                 ) == ["login", action, "revoked"]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_required_session_effects_outwait_the_journal_mutex_that_optional_writers_give_up_on(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            sessions = PostgresControlPlaneSessionStore(engine)
+            logouts = PostgresBackChannelLogoutStore(engine)
+            revoked = await _session(sessions, "revoked")
+            ended = await _session(sessions, "ended")
+            opened = replace(
+                ended, handle_digest=sha256(b"opened").digest(), keycloak_session_id="opened"
+            )
+            evidence = replace(
+                _logout(revoked), target=BackChannelLogoutTarget(keycloak_session_id="revoked")
+            )
+            activity = PostgresActivityStore(engine, ActivityCursorCodec(b"k" * 32))
+            principal = replace(human_principal(), expires_at=revoked.expires_at)
+            async with (
+                asyncio.timeout(10),
+                asyncio.TaskGroup() as group,
+                engine.begin() as holder,
+            ):
+                await activity_write.lock_activity(holder)
+                revocation = group.create_task(
+                    logouts.consume_and_delete(
+                        evidence=evidence, replay_retained_until=evidence.expires_at
+                    )
+                )
+                group.create_task(sessions.delete(ended.handle_digest))
+                group.create_task(sessions.replace(previous_handle_digest=None, record=opened))
+                await _observe_journal_waiters(holder, 3)
+                # These waits begin after the required ones and still end before them.
+                with pytest.raises(ActivityUnavailable) as diagnostic:
+                    await activity.principal_diagnostic(principal, "export")
+                _assert_lock_timeout(diagnostic.value)
+                with pytest.raises(ActivityUnavailable) as maintenance:
+                    await activity.cleanup()
+                _assert_lock_timeout(maintenance.value)
+                await _observe_journal_waiters(holder, 3)
+            applied = revocation.result()
+            assert isinstance(applied, BackChannelLogoutApplied)
+            assert applied.deleted_session_count == 1
+            assert await sessions.load(revoked.handle_digest) is None
+            assert await sessions.load(ended.handle_digest) is None
+            assert await sessions.load(opened.handle_digest) == opened
         finally:
             await engine.dispose()
 
@@ -162,14 +219,26 @@ async def _observe_counter_waiters(
             return
 
 
-async def _session(store: PostgresControlPlaneSessionStore) -> ControlPlaneSessionRecord:
+async def _observe_journal_waiters(holder: AsyncConnection, expected: int) -> None:
+    waiters = text(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+        "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+    )
+    while True:
+        if await holder.scalar(waiters) == expected:
+            return
+
+
+async def _session(
+    store: PostgresControlPlaneSessionStore, key: str = "diagnostic-isolation-session"
+) -> ControlPlaneSessionRecord:
     now = await store.current_time()
     principal = human_principal()
     record = ControlPlaneSessionRecord(
-        handle_digest=sha256(b"diagnostic-isolation-session").digest(),
+        handle_digest=sha256(key.encode()).digest(),
         issuer=principal.issuer,
         subject=principal.subject,
-        keycloak_session_id="diagnostic-isolation-session",
+        keycloak_session_id=key,
         actor_id=principal.actor_id,
         roles=principal.roles,
         authority_profile_digest="a" * 64,
