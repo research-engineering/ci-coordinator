@@ -330,27 +330,32 @@ jobs:
           }' "${root}/scan.json" > "${root}/vulnerabilities.json"
           scan db status --output json > "${root}/db-after.json"
           cmp "${root}/db-before.json" "${root}/db-after.json"
-          QUALIFICATION_ROOT="${root}" backend/.venv/bin/python - <<'PY'
+          QUALIFICATION_ROOT="${root}" backend/.venv/bin/python -I -B - <<'PY'
           import json
           import os
+          import sys
           from datetime import UTC, datetime
           from pathlib import Path
+          sys.path.insert(0, os.getcwd())  # Isolated mode omits the checkout with its owner modules.
           from scripts.release_repair_admission import RepairEvidence, read_policy, validate_observations, occurrence_is_repaired
           root = Path(os.environ["QUALIFICATION_ROOT"])
           digest, policy = read_policy(Path("docker/runtime/security/repaired-matches.v1.json"), Path.cwd())
           proof = RepairEvidence.model_validate_json((root / "repair-evidence.json").read_bytes())
           validate_observations(policy=policy, policy_sha256=digest, evidence=proof, observed=datetime.now(UTC))
           report = json.loads((root / "vulnerabilities.json").read_bytes())
-          assert proof.sourceKind == "local" and proof.imageId == report["imageId"]
-          assert proof.subject == json.loads((root / "image.json").read_bytes())["Id"]
+          if proof.sourceKind != "local" or proof.imageId != report["imageId"]:
+              raise SystemExit("repair evidence describes another image")
+          if proof.subject != json.loads((root / "image.json").read_bytes())["Id"]:
+              raise SystemExit("repair evidence describes another image")
           for match in report["matches"]:
-              assert match["severity"] in {"Negligible", "Low", "Medium", "High", "Critical"}
-              if match["severity"] in {"High", "Critical"}:
-                  assert occurrence_is_repaired(
-                      policy, proof, cve=match["id"], severity=match["severity"],
-                      package=match["package"], version=match["version"], package_type=match["type"],
-                      purl=match["purl"], locations=tuple((loc["path"], loc["annotations"].get("evidence", ""), loc["layerID"]) for loc in match["locations"]),
-                  ), match["id"]
+              if match["severity"] not in {"Negligible", "Low", "Medium", "High", "Critical"}:
+                  raise SystemExit(f"finding without a known severity: {match['id']}")
+              if match["severity"] in {"High", "Critical"} and not occurrence_is_repaired(
+                  policy, proof, cve=match["id"], severity=match["severity"],
+                  package=match["package"], version=match["version"], package_type=match["type"],
+                  purl=match["purl"], locations=tuple((loc["path"], loc["annotations"].get("evidence", ""), loc["layerID"]) for loc in match["locations"]),
+              ):
+                  raise SystemExit(f"unrepaired High or Critical finding: {match['id']}")
           PY
       - name: Preserve bounded qualification results
         if: always()

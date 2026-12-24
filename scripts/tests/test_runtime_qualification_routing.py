@@ -1,10 +1,21 @@
 from __future__ import annotations
 
+import json
+import re
+import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from ruamel.yaml import YAML
+from scripts.bounded_process import spawn
+from scripts.release_repair_admission import (
+    INSTALLED_PATHS,
+    SOURCE_PATHS,
+    _expected_witnesses,
+    file_hash,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -164,5 +175,138 @@ def test_runtime_scanner_collects_all_findings_with_an_unambiguous_process_resul
         assert "grep -Fq 'owner-invalid-presenter'" in scripts
         assert 'test ! -s "${root}/invalid-presenter.json"' in scripts
         assert "printf 'Raw scanner exit status: %s\\n'" in scripts
-        assert 'if match["severity"] in {"High", "Critical"}' in scripts
-        assert "assert occurrence_is_repaired(" in scripts
+
+
+def _qualification_program() -> tuple[tuple[str, ...], str]:
+    workflow = YAML(typ="safe").load(ROOT / ".github/workflows/runtime-image-qualification.yml")
+    steps = workflow["jobs"]["qualify"]["steps"]
+    script = next(step["run"] for step in steps if "occurrence_is_repaired" in step.get("run", ""))
+    found = re.search(
+        r'^QUALIFICATION_ROOT="\$\{root\}" backend/\.venv/bin/python (?P<options>.*)'
+        r"<<'PY'\n(?P<program>.*?)^PY$",
+        script,
+        re.DOTALL | re.MULTILINE,
+    )
+    assert found is not None
+    return tuple(found["options"].split()), found["program"]
+
+
+def _qualified_candidate(root: Path) -> Path:
+    """Recreate the checkout paths and the bounded evidence that the program reads."""
+    (root / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
+    for name in SOURCE_PATHS:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes((ROOT / name).read_bytes())
+    observed = datetime.now(UTC)
+    digest = "sha256:" + "e" * 64
+    locations = {
+        "/usr/local/bin/python3.13": "primary",
+        "/usr/local/lib/libpython3.13.so.1.0": "supporting",
+    }
+    policy = {
+        "schemaVersion": "ci-coordinator.runtime-repair-policy/v1",
+        "validFrom": (observed - timedelta(days=1)).isoformat(),
+        "validUntil": (observed + timedelta(days=1)).isoformat(),
+        "sourceInputs": {name: file_hash(ROOT / name) for name in SOURCE_PATHS},
+        "installedFiles": dict.fromkeys(INSTALLED_PATHS, "e" * 64),
+        "occurrences": [
+            {
+                "cve": "CVE-2026-82049",
+                "severity": "High",
+                "package": "python",
+                "version": "3.13.15",
+                "packageType": "binary",
+                "purl": "pkg:generic/python@3.13.15",
+                "locations": [{"path": path, "evidence": kind} for path, kind in locations.items()],
+            }
+        ],
+    }
+    policy_path = root / "docker/runtime/security/repaired-matches.v1.json"
+    policy_path.write_text(json.dumps(policy), encoding="utf-8")
+    evidence = {
+        "schemaVersion": "ci-coordinator.runtime-repair-evidence/v1",
+        "sourceKind": "local",
+        "subject": digest,
+        "imageId": digest,
+        "repoDigests": [],
+        "runtimeLayer": digest,
+        "sourceCommit": "a" * 40,
+        "productionEligible": False,
+        "observedAt": observed.isoformat(),
+        "policySha256": file_hash(policy_path),
+        "sourceInputs": policy["sourceInputs"],
+        "installedFiles": policy["installedFiles"],
+        "witnesses": _expected_witnesses(),
+    }
+    report = {
+        "imageId": digest,
+        "matches": [
+            {
+                "id": "CVE-2026-82049",
+                "severity": "High",
+                "package": "python",
+                "version": "3.13.15",
+                "type": "binary",
+                "purl": "pkg:generic/python@3.13.15",
+                "locations": [
+                    {"path": path, "layerID": digest, "annotations": {"evidence": kind}}
+                    for path, kind in locations.items()
+                ],
+            }
+        ],
+    }
+    qualification = root / "qualification"
+    qualification.mkdir()
+    for name, value in (
+        ("repair-evidence", evidence),
+        ("vulnerabilities", report),
+        ("image", {"Id": digest}),
+    ):
+        (qualification / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
+    return qualification
+
+
+@pytest.mark.parametrize("optimize", ["", "1"])
+@pytest.mark.parametrize(
+    "mutation", ["none", "unrepaired", "severity", "image", "subject", "non-local"]
+)
+def test_image_qualification_rejects_findings_at_every_optimization_level(
+    tmp_path: Path, mutation: str, optimize: str
+) -> None:
+    qualification = _qualified_candidate(tmp_path)
+    if mutation != "none":
+        name = {"unrepaired": "vulnerabilities", "severity": "vulnerabilities"}.get(
+            mutation, "image" if mutation == "subject" else "repair-evidence"
+        )
+        path = qualification / f"{name}.json"
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if mutation == "unrepaired":
+            value["matches"][0]["id"] = "CVE-2026-99999"
+        elif mutation == "severity":
+            value["matches"][0]["severity"] = "Unknown"
+        elif mutation == "image":
+            value["imageId"] = "sha256:" + "f" * 64
+        elif mutation == "subject":
+            value["Id"] = "sha256:" + "f" * 64
+        else:
+            value["sourceKind"] = "registry"
+        path.write_text(json.dumps(value), encoding="utf-8")
+    options, program = _qualification_program()
+    result = spawn(
+        sys.executable,
+        options,
+        cwd=tmp_path,
+        env={"QUALIFICATION_ROOT": str(qualification), "PYTHONOPTIMIZE": optimize},
+        input_text=program,
+        timeout_seconds=30,
+        max_buffer=65_536,
+    )
+    assert result.error is None
+    if mutation == "none":
+        assert result.status == 0, result.stderr
+    else:
+        assert result.status == 1
+        assert {
+            "unrepaired": "CVE-2026-99999",
+            "severity": "CVE-2026-82049",
+        }.get(mutation, "repair evidence") in result.stderr
