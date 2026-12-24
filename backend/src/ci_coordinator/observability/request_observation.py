@@ -207,6 +207,8 @@ class HttpRequestObservationMiddleware:
             await self._app(scope, receive, send)
             return
         started = monotonic()
+        # A mount rewrites root_path in this scope before the route is observed.
+        root_path = scope.get("root_path", "")
         observation = RequestObservation()
         scope.setdefault("state", {})[_OBSERVATION_STATE_KEY] = observation
         observation_failed = False
@@ -242,17 +244,21 @@ class HttpRequestObservationMiddleware:
             if not observation_failed:
                 with suppress(Exception):
                     observation.capture_expiry()
-                    self._observe(scope, observation, monotonic() - started)
+                    self._observe(scope, root_path, observation, monotonic() - started)
 
     def _observe(
-        self, scope: Scope, observation: RequestObservation, duration_seconds: float
+        self,
+        scope: Scope,
+        root_path: str,
+        observation: RequestObservation,
+        duration_seconds: float,
     ) -> None:
         plan_result = observation.plan_result()
         if self._plan_metrics is not None and plan_result is not None:
             with suppress(Exception):
                 self._plan_metrics.plan_request(plan_result)
         method = str(scope.get("method", "OTHER")).upper()
-        route = _route_template(scope, self._admitted_routes)
+        route = _route_template({**scope, "root_path": root_path}, self._admitted_routes)
         if self._metrics is not None:
             histogram_duration: float | None = duration_seconds
             if method == "POST" and route == "/api/v1/dynamic-ci/plan":

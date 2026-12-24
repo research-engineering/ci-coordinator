@@ -8,6 +8,7 @@ from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
+from prometheus_support import prometheus_samples
 from starlette.types import Scope
 
 import ci_coordinator.api.http.operator_ui as operator_ui_module
@@ -122,6 +123,39 @@ def test_production_bundle_is_served_from_the_backend_origin(tmp_path: Path) -> 
 
     (assets / "app-01234567.js").write_text("caller mutation", encoding="utf-8")
     assert client.get("/assets/app-01234567.js").text == "export {}"
+
+
+def test_mounted_asset_requests_are_observed_under_the_mount_template(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text(
+        '<script src="/assets/app-01234567.js"></script>', encoding="utf-8"
+    )
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "app-01234567.js").write_text("export {}", encoding="utf-8")
+    _write_manifest(tmp_path)
+    metrics = RuntimeMetrics()
+    dependencies = HttpRouteDependencies(
+        observability=ObservabilityRouteDependencies(readiness=_ready, metrics=metrics)
+    )
+    client = TestClient(create_app(dependencies, operator_ui_directory=tmp_path))
+
+    assert client.get("/assets/app-01234567.js").status_code == 200
+    assert client.get("/assets/healthz").status_code == 404
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/workbench").status_code == 200
+    assert client.get("/absent").status_code == 404
+
+    assert {
+        (dict(labels)["route"], dict(labels)["status_class"]): value
+        for (name, labels), value in prometheus_samples(metrics).items()
+        if name == "ci_coordinator_http_requests_total"
+    } == {
+        ("/assets", "2xx"): 1,
+        ("/assets", "3xx"): 1,
+        ("/assets", "4xx"): 1,
+        ("/healthz", "2xx"): 1,
+        ("/workbench", "2xx"): 1,
+        ("unmatched", "4xx"): 1,
+    }
 
 
 def test_etag_admission_reads_every_repeated_header_line() -> None:
