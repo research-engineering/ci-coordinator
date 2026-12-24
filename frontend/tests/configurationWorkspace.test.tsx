@@ -463,6 +463,51 @@ test("a rollback reason survives an invisible page for its own target, but its r
   expect(screen.getByLabelText("Reason")).toHaveValue("");
 });
 
+test.each([
+  { outcome: "confirmed", message: "Rollback confirmed at revision 5.", kept: "" },
+  {
+    outcome: "rejected",
+    message: "Active configuration changed. Refresh and review the new revision.",
+    kept: "Restore prior source",
+  },
+])(
+  "a $outcome rollback leaves this reason for the next rollback to its target: '$kept'",
+  async ({ outcome, message, kept }) => {
+    const target = configEpoch().epochId;
+    const initial = configStatus();
+    let active = initial.active;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        if (!new URL(request.url).pathname.endsWith("/rollbacks"))
+          return configJson({ ...initial, active });
+        if (outcome === "rejected")
+          return configJson({ ok: false, error: "revision_conflict", diagnostics: [] }, 409);
+        // Another activation follows at once, so the same target is offered again.
+        active = initial.active && { ...initial.active, revision: 6 };
+        return configJson({
+          schemaVersion: "ci-config-epoch-activation-result/v1",
+          ok: true,
+          epochId: target,
+          duplicate: false,
+          revision: 5,
+        });
+      }),
+    );
+    render(<ConfigurationPage {...props()} />);
+    await selectRollback();
+    await userEvent.click(screen.getByRole("button", { name: "Confirm rollback" }));
+    await screen.findByText(message);
+    await userEvent.click(
+      await screen.findByRole("button", { name: `Inspect epoch ${target.slice(0, 12)}` }),
+    );
+    expect(screen.getByLabelText("Reason")).toHaveValue(kept);
+    const review = screen.getByRole("button", { name: "Review rollback" });
+    if (kept) expect(review).toBeEnabled();
+    else expect(review).toBeDisabled();
+  },
+);
+
 test("older active revisions and equal-revision identity drift fail closed", async () => {
   const status = configStatus();
   const fetch = vi

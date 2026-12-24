@@ -271,6 +271,8 @@ test.each(["status", "validation", "export"] as const)(
           minimumActive: undefined,
           readRevision: 0,
           canRollback: true,
+          reasonDraft: undefined,
+          onReasonDraft: vi.fn(),
           onRollback: vi.fn(),
         };
         const view = render(createElement(RetainedEpochs, props));

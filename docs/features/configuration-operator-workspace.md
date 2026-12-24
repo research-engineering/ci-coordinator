@@ -58,7 +58,8 @@ scope/authority changes unmount it and cancel obsolete work. Hiding a view
 cancels reads and invalidates export/review without automatically replaying C.
 A typed rollback reason is a draft for one target epoch, not a review. It stays
 in the workspace within S/A while the epoch page is hidden, refreshed or paged,
-and is offered again when the same target is selected.
+and is offered again when the same target is selected. A confirmed rollback ends
+its draft, so the text cannot explain a later one; a rejected rollback keeps it.
 Page reload does not retain commands; browser storage never contains sources,
 CSRF tokens or commands. This is a deliberate same-task lifetime boundary.
 

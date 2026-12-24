@@ -14,6 +14,8 @@ export function RetainedEpochs({
   minimumActive,
   readRevision,
   canRollback,
+  reasonDraft,
+  onReasonDraft,
   onRollback,
   sharedReadRevision = 0,
   minimumConflict = false,
@@ -23,6 +25,9 @@ export function RetainedEpochs({
   readonly minimumActive: ConfigStatus["active"] | undefined;
   readonly readRevision: number;
   readonly canRollback: boolean;
+  /** Owned by the parent: hiding, refreshing or paging replaces the epoch page. */
+  readonly reasonDraft: RollbackReasonDraft | undefined;
+  readonly onReasonDraft: (draft: RollbackReasonDraft) => void;
   readonly onRollback: (command: RollbackCommand) => void;
   readonly sharedReadRevision?: number;
   readonly minimumConflict?: boolean;
@@ -35,8 +40,6 @@ export function RetainedEpochs({
     sharedReadRevision,
     minimumConflict,
   );
-  // Hiding, refreshing or paging replaces the epoch page; typed text must outlive it.
-  const [reasonDraft, setReasonDraft] = useState<RollbackReasonDraft>();
   return (
     <section aria-label="Retained configuration epochs">
       <div className="configuration-toolbar">
@@ -64,7 +67,7 @@ export function RetainedEpochs({
             scope={scope}
             canRollback={canRollback}
             reasonDraft={reasonDraft}
-            onReasonDraft={setReasonDraft}
+            onReasonDraft={onReasonDraft}
             onRollback={onRollback}
           />
           <nav className="configuration-actions" aria-label="Epoch pages">
