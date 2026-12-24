@@ -70,6 +70,18 @@ def test_bundle_admission_rejects_non_production_evidence(
         write_bundle_manifest(tmp_path)
 
 
+@pytest.mark.parametrize("algorithm", ["", "RSA ", "EC ", "ENCRYPTED ", "OPENSSH "])
+def test_bundle_admission_rejects_every_private_key_header(tmp_path: Path, algorithm: str) -> None:
+    _write_minimal_bundle(tmp_path)
+    asset = tmp_path / "assets" / "app-01234567.js"
+    asset.write_text(f"const key = `-----BEGIN {algorithm}PUBLIC KEY-----`")
+    write_bundle_manifest(tmp_path)
+
+    asset.write_text(f"const key = `-----BEGIN {algorithm}PRIVATE KEY-----`")
+    with pytest.raises(BundleAdmissionError, match="forbidden marker"):
+        write_bundle_manifest(tmp_path)
+
+
 def test_bundle_admission_rejects_symlinks(tmp_path: Path) -> None:
     (tmp_path / "index.html").write_text("<main></main>")
     assets = tmp_path / "assets"
