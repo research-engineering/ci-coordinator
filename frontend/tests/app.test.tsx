@@ -1233,7 +1233,7 @@ test.each([
       ? Response.json({ error, ok: false, retryAfterSeconds: null }, { status: 503 })
       : admittedResponse(request),
   );
-  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
   await userEvent.click(screen.getByRole("link", { name: "Governance" }));
   expect(await screen.findByText(title)).toBeVisible();
   expect(screen.queryByText("Governance response rejected")).not.toBeInTheDocument();
