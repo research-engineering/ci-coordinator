@@ -444,6 +444,13 @@ def test_removed_requirement_source_is_admitted_with_its_retirement_and_replacem
             r"lacks live requirement replacements: REQ-PREVIOUS$",
             id="replacement-is-not-live",
         ),
+        pytest.param(
+            lambda manifest: manifest["requirementReplacements"].append(
+                _replacement("REQ-UNRELATED", "REQ-OTHER")
+            ),
+            r"does not belong to a removed source: REQ-UNRELATED$",
+            id="unrelated-replacement",
+        ),
     ),
 )
 def test_removed_requirement_source_without_a_live_successor_is_rejected(
