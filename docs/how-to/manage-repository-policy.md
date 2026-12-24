@@ -144,6 +144,12 @@ The epoch registered above must equal its target epoch: registration of an
 unrelated `config.example.yaml` does not make a proposal activatable. If they differ,
 stop and register the exact reviewed policy; do not substitute identities.
 
+A custom policy, including any policy with a `dynamicCi` section, cannot obtain
+such a review today: the review covers only the generated proposal, which always
+sets `dynamicCi` to `null`. A custom policy can be validated, registered and
+exported, but its activation answers `409` with `attestation_invalid`. Reviewing
+a registered custom policy is open work under [CI-018](../../ROADMAP.md).
+
 Set the independently retained target and baseline. Use JSON `null` only for a
 reviewed baseline with no active configuration; otherwise use its exact integer
 revision. The activation operation id identifies a separate command, not the

@@ -151,6 +151,10 @@ For trust boundaries, internal contexts, dataflow and state machines, see the
 | `non_enforcing` | Observe, configure and evaluate candidate plans; issued execution plans remain FullCI.                         |
 | `enforcing`     | Selected plans only after external receipt admission and transactional scope, epoch, expiry and safety checks. |
 
+Selective planning needs an active policy with a `dynamicCi` section. No supported
+command can activate such a policy yet, so every issued plan is currently FullCI;
+reviewing a registered custom policy is open work under [CI-018](ROADMAP.md).
+
 The [meta-specification](docs/architecture/01-meta-specification.md) owns these
 laws. [Production admission](docs/architecture/cross-cutting/production-admission.md)
 defines the deployment, provider, shadow and rollback evidence required before

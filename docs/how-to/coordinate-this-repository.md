@@ -109,8 +109,12 @@ backend/.venv/bin/python -m scripts.self_ci_generate --policy \
 
 The CLI admits this document through the public repository-policy compiler and
 checks that compilation preserves the generated validation catalog. It does
-not activate the policy. Review and register it through the normal configuration
-lifecycle, using the actual repository's current default branch.
+not activate the policy. Validate and register it through the normal
+configuration lifecycle, using the actual repository's current default branch.
+It contains a `dynamicCi` section, so no supported command can activate it yet:
+review and activation accept only the generated workflow proposal. Reviewing a
+registered custom policy is open work under [CI-018](../../ROADMAP.md). Until it
+is delivered, a qualification push receives signed FullCI, not a candidate plan.
 
 The policy's observation rule watches the existing native Full Check for pull
 requests targeting that default branch. Its `dynamicCi` section independently
