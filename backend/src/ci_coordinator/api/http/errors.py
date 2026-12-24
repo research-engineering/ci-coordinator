@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from re import Pattern
-from typing import Literal
+from typing import Final, Literal
 
 from fastapi import Request
 from fastapi.exception_handlers import http_exception_handler
@@ -20,6 +20,9 @@ from ci_coordinator.api.http.request_admission import RequestAdmissionPolicy
 from ci_coordinator.api.http.security import WWW_AUTHENTICATE_HEADER
 from ci_coordinator.observability import RuntimeDiagnosticObserver
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
+
+# The framework reports a body it cannot decode as this 400 unless the JSON syntax is wrong.
+_FRAMEWORK_BODY_ERROR: Final = "There was an error parsing the body"
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +82,12 @@ async def request_validation_error(_: Request, error: Exception) -> JSONResponse
 async def framework_http_error(request: Request, error: Exception) -> Response:
     if not isinstance(error, HTTPException):
         raise TypeError("HTTP error handler received an unexpected exception")
-    if error.status_code == 400 and isinstance(error.__cause__, UnicodeDecodeError):
+    # Invalid text and an oversized integer are ValueErrors; deep nesting exhausts recursion.
+    if (
+        error.status_code == 400
+        and error.detail == _FRAMEWORK_BODY_ERROR
+        and isinstance(error.__cause__, ValueError | RecursionError)
+    ):
         return JSONResponse(
             status_code=422,
             content={"code": "invalid_request"},

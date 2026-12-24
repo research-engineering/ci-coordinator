@@ -315,6 +315,11 @@ elements than the largest valid command can contain, or an unclosed string,
 return the typed `422 {"code":"invalid_request"}`. This bounds the number of
 parsed values and validation errors; it is not a CPU or allocator-peak claim.
 
+A body that the framework cannot decode for a reason other than its syntax, such
+as invalid text, an integer with too many digits or excessive nesting, receives
+the same typed `no-store` answer as a syntax error. Routes with their own strict
+decoder keep their own typed answer.
+
 Configuration registration admits source validity by UTF-8 bytes, not Python
 character count. Its transport envelope allows the worst-case six-byte JSON
 escape expansion plus fixed framing, while the DTO and domain both enforce the

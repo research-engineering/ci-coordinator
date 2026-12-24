@@ -49,6 +49,12 @@ _APP = create_app(_ROUTES, request_timeout_seconds=30, include_operator_ui=False
 _PATH_ENDINGS = ("", "\n", "\r", "\n\n", "\x00", " ")
 _OPERATIONS = mounted_operations(_APP)
 _OPENAPI = _APP.openapi()
+# JSON text which the decoder refuses for a reason other than its syntax.
+_UNDECODABLE_BODIES = (
+    b'{"value":' + b"9" * 4_301 + b"}",
+    b"[" * 30_000 + b"]" * 30_000,
+    b'{"value":"\xc3"}',
+)
 _PUBLIC_LIMITS = KEYCLOAK_PUBLIC_REQUEST_LIMITS + REPOSITORY_ATTESTATION_PUBLIC_REQUEST_LIMITS
 # Operations whose finite bound belongs to another owner, or which do no database or provider work.
 _OPERATIONS_WITHOUT_AN_EDGE_CONCURRENCY_BOUND = {
@@ -88,6 +94,40 @@ def test_route_body_bound_covers_every_path_the_router_dispatches(policy: BodyLi
         else:
             assert response.status_code == 404
     assert dispatched[""] and dispatched["\n"]
+
+
+@pytest.mark.parametrize("body", _UNDECODABLE_BODIES, ids=["digits", "nesting", "encoding"])
+@pytest.mark.parametrize(
+    "operation",
+    [operation for operation, route in _OPERATIONS.items() if route.body_field is not None],
+    ids=" ".join,
+)
+def test_undecodable_json_body_is_a_typed_rejection_on_every_route(
+    operation: tuple[str, str], body: bytes
+) -> None:
+    method, path = operation
+    client = TestClient(_APP, raise_server_exceptions=False)
+    (limit,) = {
+        policy.maximum_body_bytes
+        for policy in _body_limit_policies(_ROUTES)
+        if policy.path == path and method in policy.methods
+    }
+
+    response = client.request(
+        method,
+        _concrete_path(path),
+        content=body,
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.headers["cache-control"] == "no-store"
+    if len(body) > limit:
+        assert response.status_code == 413
+    else:
+        assert (response.status_code, response.json()) in (
+            (422, {"code": "invalid_request"}),
+            (400, {"ok": False, "error": "invalid_request"}),
+        )
 
 
 @pytest.mark.parametrize("ending", _PATH_ENDINGS, ids=repr)
