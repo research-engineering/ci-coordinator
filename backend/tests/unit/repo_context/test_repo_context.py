@@ -343,6 +343,31 @@ def test_planning_input_has_no_fallback_for_complete_compatible_evidence() -> No
     assert len(planning_input.input_hash) == 64
 
 
+def test_planning_input_falls_back_for_an_incomplete_diff_with_a_fresh_graph() -> None:
+    epoch = repository_epoch()
+    policy = policy_snapshot()
+    diff = build_diff_context(
+        DiffBuildInput(
+            base_sha=BASE_SHA,
+            head_sha=HEAD_SHA,
+            files=(DiffFileChangeInput(path="src/a.py", status="modified"),),
+            source=DiffSource(
+                provider="github",
+                complete=False,
+                page_count=1,
+                file_count=1,
+                max_files=100,
+            ),
+        )
+    )
+    graph = build_dependency_graph(epoch, diff, policy, graph_artifact(("graph/**",)))
+    planning_input = build_planning_input(epoch, diff, graph, policy)
+
+    assert graph.invalidating_reasons == ()
+    assert planning_input.full_ci_invalidating is True
+    assert planning_input.fallback_reasons == ("diff_source_incomplete",)
+
+
 def test_planning_input_rejects_graph_replayed_for_another_diff() -> None:
     epoch = repository_epoch()
     policy = policy_snapshot()

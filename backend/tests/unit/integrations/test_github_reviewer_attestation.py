@@ -232,7 +232,16 @@ def test_exchange_preserves_oauth_rejection_and_unavailability(
         ),
         (
             {"id": 17, "login": "maintainer"},
-            {"id": 2, "permissions": {"admin": False, "maintain": False}},
+            {
+                "id": 2,
+                "permissions": {
+                    "admin": False,
+                    "maintain": False,
+                    "push": True,
+                    "triage": True,
+                    "pull": True,
+                },
+            },
             GitHubReviewerForbidden,
         ),
     ],

@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import select, text, update
@@ -260,6 +261,54 @@ def test_workbench_snapshot_sees_a_transaction_committed_before_fence_admission(
         finally:
             await runtime.dispose()
             await migration.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_workbench_snapshot_is_read_in_a_read_only_transaction(
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        admit = admit_schema_dependent_operation
+        observed: list[object] = []
+
+        async def observe_admission(
+            reader: AsyncConnection,
+            profile: CompatibilityProfile,
+            required: tuple[CapabilityDeclaration, ...],
+        ) -> CurrentCompatibility:
+            observed.append(await reader.scalar(text("SHOW transaction_read_only")))
+            return await admit(reader, profile, required)
+
+        monkeypatch.setattr(workbench_module, "admit_schema_dependent_operation", observe_admission)
+        try:
+            await PostgresWorkbenchRepository(engine).load(PRIMARY_SCOPE, limit=1)
+            assert observed == ["on"]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_workbench_rejects_a_transaction_that_stayed_writable(
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        writable: Any = "SET TRANSACTION READ WRITE"
+        profile = replace(load_bundled_profile(), snapshot_read_only_statement=writable)
+        monkeypatch.setattr(workbench_module, "load_bundled_profile", lambda: profile)
+        try:
+            with pytest.raises(WorkbenchReadError) as rejected:
+                await PostgresWorkbenchRepository(engine).load(PRIMARY_SCOPE, limit=1)
+            assert str(rejected.value.__cause__) == (
+                "workbench snapshot transaction is not read-committed and read-only"
+            )
+        finally:
+            await engine.dispose()
 
     asyncio.run(scenario())
 

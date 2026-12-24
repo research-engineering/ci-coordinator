@@ -441,6 +441,7 @@ def test_capped_pull_request_pagination_is_full_ci_invalidating() -> None:
 
     assert result.diff.full_ci_invalidating is True
     assert result.diff.invalidating_reasons == ("diff_source_incomplete",)
+    assert "diff_source_incomplete" in result.planning_input.fallback_reasons
     diff_requests = [
         request
         for request in transport.requests
