@@ -410,7 +410,11 @@ function AnalyticsEvidence({
                 : slowdown.reason.replaceAll("_", " ")}
             </p>
           ) : (
-            <p>Observed duration change only. Its cause is unclassified.</p>
+            <p>
+              {slowdown.status === "clear"
+                ? `No slowdown lasted ${report.query.persistenceDays} consecutive days after the baseline.`
+                : "Observed duration change only. Its cause is unclassified."}
+            </p>
           )}
           {report.query.workflowId !== null && report.query.jobName !== null ? (
             <SlowdownBasis report={report} />

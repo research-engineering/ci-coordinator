@@ -410,6 +410,21 @@ test.each([8, 9])(
   },
 );
 
+test.each(["clear", "pending", "observed_slowdown", "recovered"] as const)(
+  "a %s duration signal is explained by its own state",
+  async (status) => {
+    serveReport((report) => {
+      report.degradation = { ...report.degradation, status, reason: "observed_duration_only" };
+    });
+    const signal = await openJobSignal();
+    const changed = "Observed duration change only. Its cause is unclassified.";
+    const unchanged = "No slowdown lasted 3 consecutive days after the baseline.";
+    expect(within(signal).getByText(status.replaceAll("_", " "))).toBeVisible();
+    expect(within(signal).getByText(status === "clear" ? unchanged : changed)).toBeVisible();
+    expect(within(signal).queryByText(status === "clear" ? changed : unchanged)).toBeNull();
+  },
+);
+
 test("a duration signal without a baseline or recorded changes claims neither", async () => {
   serveReport((report) => {
     report.cohort = { ...report.cohort, knownWorkflowVersions: 1, unknownWorkflowAttempts: 0 };
