@@ -71,6 +71,8 @@ COPY backend/alembic.ini ./alembic.ini
 COPY backend/alembic ./alembic
 RUN --mount=type=cache,id=runtime-uv-amd64-313,target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev
+RUN .venv/bin/python -I -B -m compileall -f --invalidation-mode checked-hash -q \
+    /app/backend/src/ci_coordinator
 COPY docker/runtime/application_layer.py /tmp/application_layer.py
 RUN .venv/bin/python -I -B /tmp/application_layer.py
 COPY LICENSE NOTICE frontend/src/assets/fonts/OFL.txt \

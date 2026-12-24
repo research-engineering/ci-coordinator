@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
+import py_compile
 import re
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -286,6 +289,43 @@ def _image_verifier(*names: str) -> dict[str, object]:
     namespace: dict[str, object] = {}
     exec(compile(ast.Module(selected, []), "verify.py", "exec"), namespace)  # noqa: S102 - owned image witness
     return namespace
+
+
+def test_image_build_compiles_the_interpreter_library_and_the_application() -> None:
+    dockerfile = _repo_path("Dockerfile").read_text(encoding="utf-8")
+    assembly = _repo_path("docker/runtime/assemble.sh").read_text(encoding="utf-8")
+    application = (
+        "RUN .venv/bin/python -I -B -m compileall -f --invalidation-mode checked-hash -q \\\n"
+        "    /app/backend/src/ci_coordinator\n"
+    )
+    library = (
+        "chroot /runtime /usr/local/bin/python3.13 -I -B -m compileall \\\n"
+        "    --invalidation-mode checked-hash -q /usr/local/lib/python3.13\n"
+    )
+
+    # Both run after the last change of the sources that they compile.
+    assert (
+        dockerfile.index("runtime_settings/resources/build-identity.v1.json")
+        < dockerfile.index(application)
+        < dockerfile.index("RUN .venv/bin/python -I -B /tmp/application_layer.py")
+    )
+    assert assembly.index("cp -a /repairs/stdlib/.") < assembly.index(library)
+
+
+def test_image_verifier_names_owned_modules_without_bytecode(tmp_path: Path) -> None:
+    verifier = _image_verifier("uncompiled_modules")
+    find = cast(Callable[[list[object]], list[str]], verifier["uncompiled_modules"])
+    source = tmp_path / "probe.py"
+    source.write_text("VALUE = 1\n", encoding="utf-8")
+    modules: list[object] = [None, sys]
+    for name in ("ci_coordinator.probe", "json.probe", "foreign.probe"):
+        spec = importlib.util.spec_from_file_location(name, source)
+        assert spec is not None
+        modules.append(importlib.util.module_from_spec(spec))
+
+    assert find(modules) == ["ci_coordinator.probe", "json.probe"]
+    py_compile.compile(str(source), doraise=True)
+    assert find(modules) == []
 
 
 def _distrusted_roots() -> Callable[[bytes], list[str]]:

@@ -59,10 +59,10 @@ while IFS= read -r elf; do
         --preload /usr/local/lib/libpython3.13.so.1.0 "${elf#/runtime}" \
         >> /tmp/runtime-loader.txt
 done < /tmp/runtime-elf.txt
-find /repairs/stdlib -name '*.py' | while IFS= read -r repaired; do
-    chroot /runtime /usr/local/bin/python3.13 -I -B -m compileall \
-        --invalidation-mode checked-hash -q "/usr/local/lib/python3.13/${repaired#/repairs/stdlib/}"
-done
+# The upstream image has no standard-library bytecode and a read-only container
+# cannot cache it. Without this step every process compiles its imports again.
+chroot /runtime /usr/local/bin/python3.13 -I -B -m compileall \
+    --invalidation-mode checked-hash -q /usr/local/lib/python3.13
 
 mkdir -p /runtime/home/ci-coordinator /runtime/tmp /runtime/usr/share/ci-coordinator
 printf 'root:x:0:0:root:/root:/nonexistent\nci-coordinator:x:10001:10001::/home/ci-coordinator:/nonexistent\n' \

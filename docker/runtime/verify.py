@@ -73,6 +73,20 @@ def zlib_libraries(directories: Iterable[Path]) -> list[Path]:
     )
 
 
+def uncompiled_modules(modules: Iterable[object]) -> list[str]:
+    """Name the interpreter and application modules that have no bytecode file."""
+    owned = {"ci_coordinator", *sys.stdlib_module_names}
+    specs = (getattr(module, "__spec__", None) for module in modules)
+    return sorted(
+        spec.name
+        for spec in specs
+        if spec is not None
+        and spec.name.partition(".")[0] in owned
+        and spec.cached is not None
+        and not Path(spec.cached).is_file()
+    )
+
+
 class _RepairRecord(TypedDict):
     cve: str
     path: str
@@ -164,6 +178,7 @@ assert json.loads(response.read(4096)) == {"ok": True, "status": "alive"}
 connection.close()
 
 assert bundled_operator_ui_directory().is_dir()
+assert not uncompiled_modules(tuple(sys.modules.values()))
 dsn = os.environ["QUALIFICATION_DATABASE_DSN"]
 database_address = socket.gethostbyname("database")
 with psycopg.connect(dsn, hostaddr=database_address, connect_timeout=5) as conn:
@@ -252,6 +267,7 @@ print(
                 "postgres-hostname-rejection",
                 "async-rollback",
                 "packaged-ui",
+                "precompiled-modules",
             ],
             "nonClaims": [
                 "No release admission, complete test-suite proof, performance "

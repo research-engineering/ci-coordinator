@@ -59,7 +59,12 @@ the same support, runtime, performance and admission predicates at lower cost.
 5. Keep three content layers: runtime, frozen third-party Python dependencies,
    application/UI/build identity. Application-only changes must preserve both
    lower-layer digests; measure the rebuild rather than assuming cache benefit.
-6. Keep UID/GID 10001, read-only root compatibility, runtime assets and Alembic
+6. Compile the standard library and the application to checked-hash bytecode in
+   the build. The official interpreter image has no standard-library bytecode and
+   a read-only container cannot cache it, so every start and every health check
+   compiled its imports again. The files add about 18 MB unpacked and 7 MB
+   compressed. Qualification rejects an imported module without bytecode.
+7. Keep UID/GID 10001, read-only root compatibility, runtime assets and Alembic
    migrations. Existing smoke remains required; a successful image build is
    not runtime qualification.
 
