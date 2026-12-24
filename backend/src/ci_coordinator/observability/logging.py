@@ -289,7 +289,11 @@ def _sanitize_mapping(
             if top_level and key in _RESERVED_FIELDS:
                 state.warnings.add("reserved_field")
                 continue
-            if len(key[: _MAX_KEY_BYTES + 1].encode("utf-8")) > _MAX_KEY_BYTES:
+            encoded_key = _encoded_text(key[: _MAX_KEY_BYTES + 1])
+            if encoded_key is None:
+                state.warnings.add("unsupported_key")
+                continue
+            if len(encoded_key) > _MAX_KEY_BYTES:
                 state.warnings.add("key_limit")
                 continue
             result[key] = _sanitize_value(key, nested_value, state, depth=depth + 1)
@@ -360,9 +364,19 @@ def _sanitize_sequence(
         state.active_container_ids.remove(container_id)
 
 
+def _encoded_text(value: str) -> bytes | None:
+    """Encode text that strict JSON can carry; a lone surrogate has no such form."""
+    try:
+        return value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+
+
 def _bounded_text(value: str, state: _SanitizationState) -> str:
-    candidate = value[: _MAX_SCALAR_BYTES + 1]
-    encoded = candidate.encode("utf-8")
+    encoded = _encoded_text(value[: _MAX_SCALAR_BYTES + 1])
+    if encoded is None:
+        state.warnings.add("unsupported_value")
+        return _UNSUPPORTED
     if len(value) <= _MAX_SCALAR_BYTES and len(encoded) <= _MAX_SCALAR_BYTES:
         return value
     state.warnings.add("scalar_limit")

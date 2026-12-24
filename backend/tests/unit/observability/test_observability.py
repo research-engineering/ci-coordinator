@@ -1228,6 +1228,33 @@ def test_structured_logs_project_record_budget_without_fallback(
     assert structured.failure_count == 0
 
 
+def test_unencodable_text_keeps_the_rest_of_the_event() -> None:
+    output = StringIO()
+    logger = logging.Logger("surrogate-observability-test")
+    logger.addHandler(logging.StreamHandler(output))
+    structured = StructuredEventLogger(logger)
+
+    structured.emit(
+        {
+            "event": "sample",
+            "malformed": "private\ud800",
+            "nested": {"private\udfff": "dropped", "items": ["\ud800", "kept"]},
+            "paired": "\U0001f600",
+        },
+        correlation_id="f" * 32,
+    )
+
+    record = json.loads(output.getvalue())
+    assert structured.failure_count == 0
+    assert record["event"] == "sample"
+    assert record["correlationId"] == "f" * 32
+    assert record["malformed"] == "[UNSUPPORTED]"
+    assert record["nested"] == {"items": ["[UNSUPPORTED]", "kept"]}
+    assert record["paired"] == "\U0001f600"
+    assert record["logSanitization"] == ["unsupported_key", "unsupported_value"]
+    assert "private" not in output.getvalue()
+
+
 def test_structured_logger_emits_fixed_fallback_for_instrumentation_failure() -> None:
     output = StringIO()
     logger = logging.Logger("failing-observability-test")
