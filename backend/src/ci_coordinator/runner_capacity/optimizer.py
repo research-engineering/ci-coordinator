@@ -6,6 +6,7 @@ import math
 from collections.abc import Mapping
 from datetime import datetime
 from heapq import heapify, heappop, heappush
+from typing import Literal
 
 from ci_coordinator.kernel import utf16_sort_key
 from ci_coordinator.runner_capacity.model import (
@@ -17,6 +18,14 @@ from ci_coordinator.runner_capacity.model import (
     TestManifest,
 )
 from ci_coordinator.validation_contract import ExecutionProfile, ShardingPolicy
+
+type CapacityFallbackReason = Literal[
+    "runner_capacity_shared_pool_exhausted",
+    "runner_capacity_stale",
+    "runner_capacity_unavailable",
+    "runner_capacity_unknown",
+    "test_duration_history_missing",
+]
 
 
 def optimize_shards(
@@ -104,7 +113,7 @@ def _zero_capacity_reason(
     snapshot: RunnerSnapshot,
     profile: ExecutionProfile,
     allocated_slots: int | None,
-) -> str:
+) -> CapacityFallbackReason:
     pool_slots = snapshot.free_slots_for(profile.capacity_class_id)
     return (
         "runner_capacity_shared_pool_exhausted"
@@ -119,7 +128,7 @@ def _optimize_profile(
     free_slots: int | None,
     history: Mapping[str, float],
     *,
-    zero_capacity_reason: str,
+    zero_capacity_reason: CapacityFallbackReason,
 ) -> ProfileShardPlan:
     tests = manifest.tests_for_profile(profile.profile_id)
     minimum_shards = _minimum_shards(profile.sharding_policy, len(tests))
@@ -254,7 +263,7 @@ def _cost(plan: ProfileShardPlan) -> float:
 
 def _conservative_plan(
     manifest: TestManifest,
-    reason: str,
+    reason: CapacityFallbackReason,
     history: Mapping[str, float],
 ) -> ShardPlan:
     profile_plans: list[ProfileShardPlan] = []
@@ -280,7 +289,7 @@ def _conservative_profile(
     manifest_id: str,
     profile: ExecutionProfile,
     tests: tuple[ManifestTest, ...],
-    reason: str,
+    reason: CapacityFallbackReason,
     history: Mapping[str, float],
 ) -> ProfileShardPlan:
     buckets = tuple(

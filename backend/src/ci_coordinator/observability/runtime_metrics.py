@@ -197,11 +197,19 @@ _OIDC_REASONS: Final = frozenset(
 )
 _CAPACITY_REASONS: Final = frozenset(
     {
-        "capacity_exception",
-        "capacity_inputs_unavailable",
+        "capacity_inputs_exception",
+        "capacity_manifest_invalid",
+        "capacity_manifest_unavailable",
+        "execution_authority_revision_unavailable",
+        "execution_inputs_unavailable",
+        "required_target_execution_unselected",
+        "runner_capacity_shared_pool_exhausted",
         "runner_capacity_stale",
         "runner_capacity_unavailable",
         "runner_capacity_unknown",
+        "runner_snapshot_exception",
+        "target_execution_registry_mismatch",
+        "target_execution_workflow_mismatch",
         "test_duration_history_missing",
     }
 )
@@ -211,9 +219,14 @@ _GITHUB_SURFACES: Final = frozenset(
         "app_identity",
         "checks",
         "diff",
+        "governance_observation",
+        "provider_inventory",
         "repositories",
+        "reviewer_attestation",
         "runner",
+        "workflow_authority",
         "workflow_catalog",
+        "workflow_discovery",
     }
 )
 _HTTP_METHODS: Final = frozenset({"DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"})

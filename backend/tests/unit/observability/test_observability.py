@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+from collections import Counter as Counts
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -19,7 +20,9 @@ from prometheus_support import SampleKey, prometheus_samples
 from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
+from ci_coordinator.app.capacity_planning import CapacityWithheldReason
 from ci_coordinator.app.config_management import ConfigActivationState
+from ci_coordinator.integrations.github.contracts import GitHubOperation
 from ci_coordinator.observability import (
     BackgroundHealth,
     BackgroundHealthState,
@@ -31,6 +34,7 @@ from ci_coordinator.observability import (
     assess_readiness,
     health,
     redacted_log_event,
+    runtime_metrics,
     scope_request_observation,
 )
 from ci_coordinator.observability import logging as event_logging
@@ -39,6 +43,7 @@ from ci_coordinator.observability.runtime_metrics import (
     CiEconomicsCollectionItemMetricOutcome,
 )
 from ci_coordinator.repo_context import dependency_graph, diff_builder, planning_input
+from ci_coordinator.runner_capacity.optimizer import CapacityFallbackReason
 
 _ACTIVATION_STATES = (
     "applied",
@@ -493,6 +498,50 @@ def test_every_planning_input_reason_keeps_its_fallback_metric_identity() -> Non
         reason for reason in reasons if samples.get((name, (("reason", reason),))) == 1
     }
     assert samples[(name, (("reason", "other"),))] == 0
+
+
+def test_every_capacity_reason_and_github_surface_keeps_its_metric_identity() -> None:
+    capacity_reasons = {
+        *get_args(CapacityWithheldReason.__value__),
+        *get_args(CapacityFallbackReason.__value__),
+    }
+    github_operations = get_args(GitHubOperation.__value__)
+    metrics = RuntimeMetrics()
+
+    for reason in capacity_reasons:
+        metrics.capacity_decision("conservative", reason)
+    for operation in github_operations:
+        metrics.github_unavailable(operation, "timeout")
+
+    capacity = "ci_coordinator_capacity_decisions_total"
+    github = "ci_coordinator_github_api_unavailable_total"
+    surfaces = Counts(operation.partition(".")[0] for operation in github_operations)
+    assert _samples_for(metrics, capacity, github) == {
+        **{
+            (capacity, (("mode", "conservative"), ("reason", reason))): 1
+            for reason in capacity_reasons
+        },
+        **{
+            (github, (("reason", "timeout"), ("surface", surface))): count
+            for surface, count in surfaces.items()
+        },
+    }
+    assert capacity_reasons == runtime_metrics._CAPACITY_REASONS
+    assert surfaces.keys() == runtime_metrics._GITHUB_SURFACES
+
+
+def test_unknown_capacity_reason_and_github_surface_stay_bounded() -> None:
+    metrics = RuntimeMetrics()
+    metrics.capacity_decision("conservative", "capacity_exception")
+    metrics.github_unavailable("caller/path.get", "caller text")
+    names = (
+        "ci_coordinator_capacity_decisions_total",
+        "ci_coordinator_github_api_unavailable_total",
+    )
+    assert _samples_for(metrics, *names) == {
+        (names[0], (("mode", "conservative"), ("reason", "other"))): 1,
+        (names[1], (("reason", "other"), ("surface", "other"))): 1,
+    }
 
 
 def test_runtime_metrics_project_bounded_operational_signals() -> None:
