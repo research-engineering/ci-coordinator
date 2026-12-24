@@ -192,7 +192,7 @@ class RuntimeReadiness:
         try:
             async with timeout:
                 database = await self._database_probe.check()
-                available = database.ready
+                available = database.runtime_reason == "ready"
         except Exception as error:
             if isinstance(error, TimeoutError) and timeout.expired():
                 return

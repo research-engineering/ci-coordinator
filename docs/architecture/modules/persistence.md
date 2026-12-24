@@ -273,7 +273,7 @@ independent. Cryptographic and lifecycle semantics are owned by
 DuplicateDelivery => idempotent read of existing record
 ActiveEpochCASConflict => activation rejected
 TransactionFailure => no partial activation
-MigrationMismatch => readiness fails
+MissingRuntimeCapability => readiness fails; a verified ledger stays reported as verified
 StoreUnavailable => readiness fails; bootstrap uses FullCI fallback
 ```
 
@@ -313,6 +313,22 @@ not a lease. Every schema-dependent transaction repeats current-revision
 admission under the fence. A cached attestation is keyed by revision,
 declaration hash, and required capabilities; it cannot replace the current-head
 read.
+
+Readiness attests the audit ledger completely and, in the same transaction,
+compares the declared capabilities with `connected_runtime_requirements`: the
+union of the requirements of every operation that connected composition wires.
+It compares declarations only and adds no query, because each operation attests
+its own schema facts. Capability sets, not revision identifiers, decide:
+
+```text
+Migration behind the build         => a required capability is missing => not ready
+Additive migration ahead of build  => all required capabilities remain  => ready
+Contract migration removes a required capability                        => not ready
+```
+
+This check affects runtime readiness only. The same probe reports the verified
+ledger to the workbench, and a capability that the ledger does not need cannot
+change that result.
 
 Config-registration pair integrity has two distinct proof planes. Migration
 admission verifies the complete two-way relation between registrations and

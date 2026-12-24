@@ -287,8 +287,11 @@ after database attestation, verification of the retained audit ledger, JWKS
 availability, and one complete reconciliation round. A new process verifies the
 whole ledger again, so the first `503` period after a restart grows with the
 number of retained audit events; the first `/readyz` call starts this work, and
-it continues between calls. The public readiness body intentionally does not
-identify the failed dependency.
+it continues between calls. `/readyz` also stays at `503` while the database does
+not declare every schema capability that this build requires, for example after
+a skipped or failed migration, or when an older image runs after a migration
+that removed one of its capabilities. The public readiness body intentionally
+does not identify the failed dependency.
 
 Keep `/metrics` on a restricted observability network even though connected
 runtime also requires its distinct bearer. Authenticate configuration and

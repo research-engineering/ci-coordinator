@@ -10,6 +10,7 @@ from typing import cast
 
 import jwt
 import pytest
+from alembic import command
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
@@ -28,6 +29,7 @@ from production_admission_support import (
     make_production_admission_fixture,
 )
 from sqlalchemy import func, select, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from ci_coordinator.api.http.control_plane_authentication import (
@@ -58,13 +60,21 @@ from ci_coordinator.persistence import (
     DatabaseReadinessProbe,
     PostgresUnitOfWork,
 )
+from ci_coordinator.persistence.compatibility_contracts import (
+    CapabilityDeclaration,
+    build_declaration,
+)
+from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
+from ci_coordinator.persistence.compatibility_repository import load_current_compatibility
 from ci_coordinator.persistence.connection import create_postgres_engine
+from ci_coordinator.persistence.migration_protocol import apply_forward_declaration
 from ci_coordinator.persistence.schema import (
     production_admission_authorities,
     production_admission_scope_bindings,
     production_scope_states,
     production_staged_grants,
 )
+from ci_coordinator.persistence.schema_capabilities import connected_runtime_requirements
 from ci_coordinator.production_admission import ProductionScopeSubject
 from ci_coordinator.provider_inventory import (
     InstallationSummary,
@@ -90,6 +100,8 @@ from ci_coordinator.runtime_settings.control_plane_identity import (
     CONTROL_PLANE_API_CLIENT_ID,
     CONTROL_PLANE_BROWSER_CLIENT_ID,
 )
+
+from .conftest import RUNTIME_PASSWORD, RUNTIME_ROLE, _provision_runtime_principal, alembic_config
 
 pytestmark = pytest.mark.persistence
 
@@ -300,6 +312,127 @@ def test_composed_readiness_follows_ordinary_traffic_and_recovers_after_restart(
     for scenario in (ordinary_traffic, restart):
         app, resources = runtime_composition.compose_non_enforcing_dependencies(settings)
         asyncio.run(scenario())
+
+
+def test_composed_readyz_follows_the_capabilities_declared_by_the_database(
+    unmigrated_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+    monkeypatch.setattr(
+        runtime_composition,
+        "compose_control_plane_runtime_dependencies",
+        lambda **_: _control_plane_dependencies(),
+    )
+    settings = _settings(
+        make_url(unmigrated_database_url)
+        .set(username=RUNTIME_ROLE, password=RUNTIME_PASSWORD)
+        .render_as_string(hide_password=False),
+        control_plane_identity=True,
+    )
+
+    def readyz() -> int:
+        app, resources = runtime_composition.compose_non_enforcing_dependencies(settings)
+
+        async def request() -> int:
+            async with (
+                resources.lifespan(app),
+                AsyncClient(
+                    transport=ASGITransport(app=app), base_url="https://example.test"
+                ) as client,
+            ):
+                return (await client.get("/readyz")).status_code
+
+        return asyncio.run(request())
+
+    observed = []
+    for revision in ("20260915_0014", "20260915_0015", "20260926_0016", "head"):
+        command.upgrade(alembic_config(unmigrated_database_url), revision)
+        _provision_runtime_principal(unmigrated_database_url)
+        observed.append(readyz())
+    assert observed == [503, 503, 503, 200]
+
+    _declare_additional_capability(unmigrated_database_url)
+    assert readyz() == 200
+
+
+def test_composed_workbench_keeps_a_verified_ledger_when_another_capability_is_missing(
+    runtime_postgres_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+    monkeypatch.setattr(
+        runtime_composition,
+        "compose_control_plane_runtime_dependencies",
+        lambda **_: _control_plane_dependencies(),
+    )
+    missing = CapabilityDeclaration("test-unavailable/v1", "0" * 64)
+    monkeypatch.setattr(
+        runtime_composition,
+        "connected_runtime_requirements",
+        lambda profile, **options: (*connected_runtime_requirements(profile, **options), missing),
+    )
+    app, resources = runtime_composition.compose_non_enforcing_dependencies(
+        _settings(runtime_postgres_database_url, control_plane_identity=True)
+    )
+
+    async def scenario() -> None:
+        async with (
+            resources.lifespan(app),
+            AsyncClient(
+                transport=ASGITransport(app=app), base_url="https://example.test"
+            ) as client,
+        ):
+            await _append_audit_events(resources.engine, "retained", 2)
+            for _ in range(2):
+                readiness = await client.get("/readyz")
+                assert readiness.status_code == 503
+                assert readiness.json() == {"ok": False, "status": "not_ready"}
+                snapshot = await client.get(
+                    "/api/v1/workbench/repositories/1001/2002",
+                    headers={"authorization": f"Bearer {_MACHINE_TOKEN}"},
+                )
+                assert snapshot.status_code == 200
+                replay = snapshot.json()["replay"]
+                assert (replay["status"], replay["verifiedRevision"]) == ("valid", 2)
+
+    asyncio.run(scenario())
+
+
+def _declare_additional_capability(database_url: str) -> None:
+    profile = load_bundled_profile()
+    engine = create_postgres_engine(database_url)
+
+    async def declare() -> None:
+        async with engine.begin() as connection:
+            current = (await load_current_compatibility(connection, profile)).declaration
+            successor = build_declaration(
+                profile,
+                generation=current.generation + 1,
+                revision_id="20991231_9999",
+                parent_revision_id=current.revision_id,
+                transition_kind="expand",
+                capabilities=(
+                    *current.capabilities,
+                    CapabilityDeclaration("test-additional/v1", "0" * 64),
+                ),
+            )
+            await connection.run_sync(
+                lambda migration: apply_forward_declaration(
+                    migration,
+                    profile,
+                    previous_revision_id=current.revision_id,
+                    proposed=successor,
+                    attest_resulting_capabilities=lambda _: None,
+                )
+            )
+            await connection.execute(
+                text("UPDATE public.alembic_version SET version_num = :revision"),
+                {"revision": successor.revision_id},
+            )
+        await engine.dispose()
+
+    asyncio.run(declare())
 
 
 async def _append_audit_events(engine: AsyncEngine, prefix: str, count: int) -> None:

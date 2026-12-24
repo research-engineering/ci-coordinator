@@ -123,6 +123,28 @@ def test_readiness_requires_active_resources_database_and_healthy_background() -
     assert after == before
 
 
+def test_missing_runtime_capability_blocks_readiness_although_the_ledger_is_verified() -> None:
+    resources = _resources(_Background())
+    metrics = RuntimeMetrics()
+    readiness = _readiness(
+        resources,
+        metrics=metrics,
+        database_probe=_DatabaseProbe(
+            DatabaseReadiness(True, "ready", 7, runtime_capabilities_declared=False)
+        ),
+    )
+
+    async def scenario() -> ReadinessStatus:
+        async with resources.lifespan(FastAPI()):
+            status = await readiness()
+            samples = prometheus_samples(metrics)
+            assert samples[("ci_coordinator_ready", ())] == 0
+            assert samples[("ci_coordinator_dependency_ready", (("dependency", "database"),))] == 0
+            return status
+
+    assert asyncio.run(scenario()).unavailable_dependencies == ("database",)
+
+
 def test_terminal_background_failure_blocks_readiness_and_updates_bounded_metrics() -> None:
     resources = _resources(_Background(BackgroundHealthState.TERMINAL_FAILURE))
     metrics = RuntimeMetrics()

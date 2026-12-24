@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -22,6 +22,10 @@ from ci_coordinator.persistence.audit_repository import (
     load_audit_records_after as load_audit_records_after,
 )
 from ci_coordinator.persistence.compatibility_admission import admit_schema_dependent_operation
+from ci_coordinator.persistence.compatibility_contracts import (
+    CapabilityDeclaration,
+    capabilities_cover,
+)
 from ci_coordinator.persistence.compatibility_fence import (
     CompatibilityFenceMode,
     acquire_compatibility_fence,
@@ -43,9 +47,19 @@ READINESS_CATCH_UP_SECONDS = 1.0
 
 @dataclass(frozen=True)
 class DatabaseReadiness:
+    """Ledger verification state plus the declaration check of the complete runtime."""
+
     ready: bool
     reason: str
     verified_revision: int | None = None
+    runtime_capabilities_declared: bool = True
+
+    @property
+    def runtime_reason(self) -> str:
+        """Reason for the complete runtime, which needs more than a verified ledger."""
+        if self.ready and not self.runtime_capabilities_declared:
+            return "database_capability_unavailable"
+        return self.reason
 
 
 @dataclass(frozen=True)
@@ -65,6 +79,7 @@ class DatabaseReadinessProbe:
         timeout_ms: int = 5_000,
         audit_batch_size: int = READINESS_AUDIT_BATCH_SIZE,
         managed: bool = False,
+        runtime_requirements: tuple[CapabilityDeclaration, ...] = (),
     ) -> None:
         if type(timeout_ms) is not int or timeout_ms < 1:
             raise ValueError("readiness timeout must be positive milliseconds")
@@ -77,6 +92,7 @@ class DatabaseReadinessProbe:
         self._alembic_config_path = alembic_config_path
         self._timeout_ms = timeout_ms
         self._audit_batch_size: Final[int] = audit_batch_size
+        self._runtime_requirements: Final = runtime_requirements
         self._inflight: asyncio.Task[tuple[DatabaseReadiness, AuditEventRecord | None]] | None = (
             None
         )
@@ -200,6 +216,7 @@ class DatabaseReadinessProbe:
                     previous_record=previous_record,
                     audit_batch_size=self._audit_batch_size,
                     deadline=deadline,
+                    runtime_requirements=self._runtime_requirements,
                 )
         except TimeoutError:
             return DatabaseReadiness(False, "readiness_timeout"), None
@@ -223,10 +240,8 @@ class DatabaseReadinessProbe:
             if self._integrity_failure is not None:
                 # A new pass is not ordinary catch-up until it verifies the ledger that failed.
                 return self._integrity_failure, last_record
-            result = DatabaseReadiness(
-                result.ready,
-                result.reason,
-                0 if last_record is None else last_record.sequence,
+            result = replace(
+                result, verified_revision=0 if last_record is None else last_record.sequence
             )
         elif result.reason in {"audit_chain_invalid", "audit_head_invalid"}:
             # Every other failure says nothing about the verified rows: the next wave admits the
@@ -267,6 +282,7 @@ async def _check_database_readiness(
     previous_record: AuditEventRecord | None,
     audit_batch_size: int,
     deadline: float,
+    runtime_requirements: tuple[CapabilityDeclaration, ...],
 ) -> tuple[DatabaseReadiness, AuditEventRecord | None]:
     try:
         code_heads = migration_heads(alembic_config_path)
@@ -288,10 +304,13 @@ async def _check_database_readiness(
                 head_row = await _load_head_row(connection)
                 if head_row is None:
                     return DatabaseReadiness(False, "database_capability_unavailable"), None
-                await admit_schema_dependent_operation(
+                current = await admit_schema_dependent_operation(
                     connection,
                     profile,
                     audit_ledger_requirements(profile),
+                )
+                runtime_declared = capabilities_cover(
+                    runtime_requirements, current.declaration.capabilities
                 )
                 head = _decode_head(dict(head_row))
                 if head is None:
@@ -303,16 +322,19 @@ async def _check_database_readiness(
                 if prefix_verified and head.revision == checkpoint_sequence:
                     if head.event_hash != checkpoint_hash:
                         return DatabaseReadiness(False, "audit_head_invalid"), None
-                    return DatabaseReadiness(True, "ready"), previous_record
+                    return DatabaseReadiness(
+                        True, "ready", runtime_capabilities_declared=runtime_declared
+                    ), previous_record
                 if prefix_verified and head.revision < checkpoint_sequence:
                     return DatabaseReadiness(False, "audit_head_invalid"), None
-                return await _extend_verified_prefix(
+                result, last_record = await _extend_verified_prefix(
                     connection,
                     head,
                     previous_record,
                     audit_batch_size=audit_batch_size,
                     deadline=deadline,
                 )
+                return replace(result, runtime_capabilities_declared=runtime_declared), last_record
     except TimeoutError:
         return DatabaseReadiness(False, "readiness_timeout"), None
     except DatabaseCapabilityUnavailable:

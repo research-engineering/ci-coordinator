@@ -5,6 +5,7 @@ import traceback
 from dataclasses import fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 from unittest.mock import Mock
 
 import jwt
@@ -64,16 +65,35 @@ from ci_coordinator.observability import (
 )
 from ci_coordinator.operator_controls import OperatorOverrideService
 from ci_coordinator.operator_controls.auth import RepositoryAccessReader
-from ci_coordinator.persistence import TransactionalCiEconomicsStore
+from ci_coordinator.persistence import (
+    DatabaseReadinessProbe,
+    PostgresUnitOfWork,
+    TransactionalCiEconomicsStore,
+)
+from ci_coordinator.persistence.activity_capability import ADMINISTRATOR_ACTIVITY
 from ci_coordinator.persistence.activity_repository import PostgresActivityStore
 from ci_coordinator.persistence.ci_history_adapters import TransactionalHistoryStore
 from ci_coordinator.persistence.ci_observation_adapters import TransactionalObservationStore
+from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
 from ci_coordinator.persistence.errors import (
     CommitCancelledOutcomeUnknown,
     CommitOutcomeUnknown,
     CommittedButCleanupFailed,
     DatabaseCompatibilityError,
     PersistenceError,
+)
+from ci_coordinator.persistence.governance_baseline_unit_of_work import (
+    PostgresGovernanceBaselineUnitOfWork,
+)
+from ci_coordinator.persistence.operator_override_repository import (
+    operator_override_state_requirements,
+)
+from ci_coordinator.persistence.proposal_review_unit_of_work import (
+    PostgresProposalReviewUnitOfWork,
+)
+from ci_coordinator.persistence.schema_capabilities import (
+    control_plane_identity_state_requirements,
+    workbench_read_requirements,
 )
 from ci_coordinator.plan_issuance import PlanRequest, SignedPlanSigner
 from ci_coordinator.production_admission import ProductionAdmissionGrant, ProductionScopeSubject
@@ -94,6 +114,7 @@ from ci_coordinator.runtime.maintenance_round import (
     BoundedMaintenanceOperation,
     MaintenanceOperation,
 )
+from ci_coordinator.runtime.readiness import RuntimeReadiness
 from ci_coordinator.runtime.reconciliation_service import PeriodicReconciliationService
 from ci_coordinator.runtime_settings import (
     BuildIdentity,
@@ -335,6 +356,48 @@ def test_each_maintenance_name_schedules_its_own_operation(
     history_store = scheduled["ci_history_delivery"][1]._store
     assert type(history_store) is TransactionalHistoryStore
     assert scheduled["ci_history_detail_cleanup"][1]._expire == history_store.expire_details
+
+
+@pytest.mark.parametrize("control_plane_identity", [False, True])
+def test_readiness_requires_every_capability_of_the_wired_operations(
+    control_plane_identity: bool,
+) -> None:
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(
+        _non_enforcing_settings(control_plane_identity=control_plane_identity)
+    )
+    asyncio.run(resources.aclose())
+    probe = cast(RuntimeReadiness, resources._readiness)._database_probe
+    assert type(probe) is DatabaseReadinessProbe
+    required = {capability.capability_id for capability in probe._runtime_requirements}
+
+    operations: list[type[PostgresUnitOfWork]] = [PostgresUnitOfWork]
+    for operation in operations:
+        operations.extend(
+            child
+            for child in operation.__subclasses__()
+            if child.__module__.startswith("ci_coordinator.")
+        )
+    assert len(operations) > 10
+    identity_only = {PostgresProposalReviewUnitOfWork, PostgresGovernanceBaselineUnitOfWork}
+    if not control_plane_identity:
+        operations = [operation for operation in operations if operation not in identity_only]
+    assert required == {
+        ADMINISTRATOR_ACTIVITY.capability_id,
+        *(
+            capability.capability_id
+            for operation in operations
+            for capability in operation(resources.engine)._required_capabilities
+        ),
+        *(
+            capability.capability_id
+            for requirements in (
+                control_plane_identity_state_requirements,
+                operator_override_state_requirements,
+                workbench_read_requirements,
+            )
+            for capability in requirements(load_bundled_profile())
+        ),
+    }
 
 
 def test_planner_resolves_overrides_from_the_store_operators_write(
