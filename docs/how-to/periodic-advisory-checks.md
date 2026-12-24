@@ -121,6 +121,6 @@ Primary contracts: [uv audit](https://docs.astral.sh/uv/reference/cli/#uv-audit)
 [GitHub attestation verification](https://cli.github.com/manual/gh_attestation_verify),
 [Sigstore certificate extensions](https://github.com/sigstore/sigstore-go/blob/v1.3.0/pkg/fulcio/certificate/extensions.go),
 [flat certificate serialization](https://github.com/sigstore/sigstore-go/blob/v1.3.0/pkg/fulcio/certificate/summarize.go),
-[pnpm lock document stream](https://github.com/pnpm/pnpm/blob/v12.5.1/pnpm/crates/lockfile/src/yaml_documents.rs),
+[pnpm lock document stream](https://github.com/pnpm/pnpm/blob/v12.10.1/pnpm/crates/lockfile/src/yaml_documents.rs),
 [scheduled workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule),
 and [Actions notifications](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs).

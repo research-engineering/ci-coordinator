@@ -93,7 +93,7 @@ def test_python_audit_rejects_unversioned_package(tmp_path: Path) -> None:
 def test_native_source_inventories_include_every_registry_lock_entry() -> None:
     assert python_inventory(REPO_ROOT, "backend")
     assert python_inventory(REPO_ROOT, "tooling/quality")
-    assert ("pnpm", "12.5.1") in npm_inventory(REPO_ROOT)
+    assert ("pnpm", "12.10.1") in npm_inventory(REPO_ROOT)
     admit_audit_configuration(REPO_ROOT)
 
 

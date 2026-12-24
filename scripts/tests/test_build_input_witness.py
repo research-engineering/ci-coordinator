@@ -19,9 +19,9 @@ from scripts.bounded_process import CommandResult
 
 ROOT = Path(__file__).resolve().parents[2]
 PIN = (
-    "pnpm@12.5.1+sha512."
-    "e3f305bc784a2bc89f5ad3b6138889470fae8d2af5f36b61216ec91c2c3d64089775f"
-    "9de38aac331044ea40f245cb0d5666392dfdf65824e1907ef6a2c62de5f"
+    "pnpm@12.10.1+sha512."
+    "ba40a37eb1a370d60fea8c4cf1d364c13bcccef518e98ad2bcee954f539d38da37458"
+    "e58261a3fa55e06523450ea0ffff9f497b135be41f2c15c1642bacace6c"
 )
 
 
@@ -312,14 +312,14 @@ def test_native_plan_uses_actual_three_recipes_and_single_cause_controls(
         assert failure is None
         assert "FROM node:24.21.0-trixie-slim@sha256:" in recipe
         assert f"corepack prepare {PIN} --activate" in recipe
-        assert 'test "$(pnpm --version)" = 12.5.1' in recipe
+        assert 'test "$(pnpm --version)" = 12.10.1' in recipe
         assert "npm install" not in recipe
         assert "COREPACK_INTEGRITY_KEYS" not in recipe
     expected = PIN.split("+sha512.")[1]
     alternate = "0" + expected[1:]
     assert calls[3][1] == f"Mismatch hashes. Expected {alternate}, got {expected}"
-    assert calls[3][0] == calls[0][0].replace(PIN, "pnpm@12.5.1+sha512." + alternate).removesuffix(
-        'RUN test "$(pnpm --version)" = 12.5.1\n'
+    assert calls[3][0] == calls[0][0].replace(PIN, "pnpm@12.10.1+sha512." + alternate).removesuffix(
+        'RUN test "$(pnpm --version)" = 12.10.1\n'
     )
     assert calls[4][1] == calls[5][1] == "Bundled Corepack version unavailable"
     assert calls[6][1] == "Bundled Node version unavailable"

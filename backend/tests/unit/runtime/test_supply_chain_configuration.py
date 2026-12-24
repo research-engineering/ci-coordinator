@@ -215,9 +215,9 @@ def test_node_recipes_require_bundled_carrier_and_fresh_corepack_home(path: str)
     source = _repo_path(path).read_text(encoding="utf-8")
     spec = json.loads(_repo_path("package.json").read_text(encoding="utf-8"))["packageManager"]
     assert spec == (
-        "pnpm@12.5.1+sha512."
-        "e3f305bc784a2bc89f5ad3b6138889470fae8d2af5f36b61216ec91c2c3d64089775f"
-        "9de38aac331044ea40f245cb0d5666392dfdf65824e1907ef6a2c62de5f"
+        "pnpm@12.10.1+sha512."
+        "ba40a37eb1a370d60fea8c4cf1d364c13bcccef518e98ad2bcee954f539d38da37458"
+        "e58261a3fa55e06523450ea0ffff9f497b135be41f2c15c1642bacace6c"
     )
     guards = (
         'test "$(node --version)" = v24.21.0',

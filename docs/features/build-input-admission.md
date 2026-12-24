@@ -15,14 +15,14 @@ Relative to the earlier design, 39 are equal; module-ownership prose and two
 frontend-related proof projections changed without changing this build contract.
 
 Pinned uv0.12.17 already passes the full-lock hash strategy, including unselected
-groups, into isolated build resolution. Keep setuptools84.0.0, uv.lock,
-requirements-dev.lock and pyproject bytes unchanged. Missing explicit constraints
+groups, into isolated build resolution. That candidate kept setuptools84.0.0,
+uv.lock, requirements-dev.lock and pyproject bytes unchanged. Missing explicit constraints
 does not establish a missing content guard. Retain the existing build positive;
 do not describe the source counterguard or unchanged positive as a new repair.
 
-Root packageManager owns pnpm12.5.1 content identity:
-`sha512:e3f305bc784a2bc89f5ad3b6138889470fae8d2af5f36b61216ec91c2c3d64089775f9de38aac331044ea40f245cb0d5666392dfdf65824e1907ef6a2c62de5f`.
-Complete official archive bytes (991276) and registry signature were independently
+Root packageManager owns pnpm12.10.1 content identity:
+`sha512:ba40a37eb1a370d60fea8c4cf1d364c13bcccef518e98ad2bcee954f539d38da37458e58261a3fa55e06523450ea0ffff9f497b135be41f2c15c1642bacace6c`.
+Complete official archive bytes (1034388) and registry signature were independently
 bound before this candidate. This is not a native Corepack/image receipt.
 
 ## 2. Closed Mechanism

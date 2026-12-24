@@ -291,7 +291,7 @@ def _corepack_checks(commands: _Commands, snapshot: Path, empty: Path) -> dict[s
         prefix, command = _node_stage(snapshot, path, manager)
         positives.append(
             commands.build(
-                empty, prefix + f'RUN {command}\nRUN test "$(pnpm --version)" = 12.5.1\n'
+                empty, prefix + f'RUN {command}\nRUN test "$(pnpm --version)" = 12.10.1\n'
             )
         )
     commands.build(
