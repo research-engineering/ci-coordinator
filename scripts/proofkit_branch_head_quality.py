@@ -93,6 +93,17 @@ def assert_tracked_tree_clean(repository_root: Path, stage: str) -> None:
     )
     if status:
         raise ValueError(f"{stage}: tracked worktree must equal HEAD\n{status}")
+    # `git status` trusts these index flags and omits changed bytes behind them.
+    hidden = [
+        entry
+        for entry in capture_git_text(repository_root, ("ls-files", "-v", "-z")).split("\0")
+        if entry and not entry.startswith("H ")
+    ]
+    if hidden:
+        raise ValueError(
+            f"{stage}: index flags hide tracked files from the cleanliness check: "
+            + ", ".join(hidden[:10])
+        )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

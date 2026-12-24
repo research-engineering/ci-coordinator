@@ -143,7 +143,8 @@ FreshBranchEvidence(B, H) :=
 
 Worktree checks prove the current filesystem only. A branch-head receipt proves
 the committed range only when every predicate above remains true before and
-after execution. Mutation evidence is bounded to the declared mutant manifest;
+after execution. `WorktreeClean` rejects an `assume-unchanged` or `skip-worktree`
+index entry, because Git status omits the changed bytes behind it. Mutation evidence is bounded to the declared mutant manifest;
 it does not imply mutation adequacy outside that set.
 
 ### Derived Proof Refresh

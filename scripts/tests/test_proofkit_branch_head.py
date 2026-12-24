@@ -95,6 +95,17 @@ def test_cleanliness_rejects_tracked_and_untracked_changes(tmp_path: Path) -> No
         assert_tracked_tree_clean(tmp_path, "probe")
 
 
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_cleanliness_rejects_index_flags_that_hide_changes(tmp_path: Path, flag: str) -> None:
+    _repository(tmp_path)
+    _git(tmp_path, "update-index", flag, "tracked.txt")
+    (tmp_path / "tracked.txt").write_text("other bytes\n", encoding="utf-8")
+    assert _git(tmp_path, "status", "--porcelain") == ""
+
+    with pytest.raises(ValueError, match=r"probe: index flags hide tracked files .* tracked\.txt$"):
+        assert_tracked_tree_clean(tmp_path, "probe")
+
+
 def test_branch_head_installs_signal_authority_before_preflight_and_always_cleans_up(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
