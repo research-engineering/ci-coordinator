@@ -79,6 +79,8 @@ test.each([
 });
 
 test.each([
+  ["installation", { installationId: 2 }],
+  ["repository", { repositoryId: 1 }],
   ["generation", { generation: 4 }],
   ["workflow run", { workflowRunId: 102 }],
   ["run attempt", { runAttempt: 2 }],

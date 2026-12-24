@@ -7,7 +7,11 @@ import {
 } from "../src/api/governanceComparison/schema";
 import { canonicalJsonText } from "../src/api/governanceObservation/canonicalJson";
 import { governanceObservationFixture } from "./fixture";
-import { governanceStateDigest } from "./governanceBaselineFixture";
+import {
+  governanceStateDigest,
+  scopedGovernanceBaselineRecord,
+  scopedGovernanceObservation,
+} from "./governanceBaselineFixture";
 import {
   governanceComparisonFixture,
   unbaselinedGovernanceComparisonFixture,
@@ -248,6 +252,25 @@ describe("governance comparison binding", () => {
     const body = await replacedRuleComparison();
     expect(body.comparison).toMatchObject({ addedRuleCount: 1, removedRuleCount: 1 });
     await expect(receive(body)).resolves.toEqual({ evidence: body, kind: "ready" });
+  });
+
+  test.each([
+    ["installation", { installationId: 2, repositoryId: 1 }],
+    ["repository", { installationId: 1, repositoryId: 2 }],
+  ] as const)("rejects a coherent comparison of another %s", async (_name, foreign) => {
+    const baseline = await scopedGovernanceBaselineRecord(foreign);
+    const observation = await scopedGovernanceObservation(foreign);
+    const body = governanceComparisonFixture({
+      baseline,
+      comparison: deriveGovernanceComparison(baseline.state, observation),
+      observation,
+      scope: foreign,
+    });
+    await expect(receive(body)).resolves.toEqual({ kind: "invalid-response" });
+    await expect(fetchGovernanceComparison(foreign)).resolves.toEqual({
+      evidence: body,
+      kind: "ready",
+    });
   });
 
   const unbound = "e".repeat(64);

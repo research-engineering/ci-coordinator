@@ -89,11 +89,12 @@ test.each([
   expect(activityPageSchema.safeParse(page).success).toBe(false);
 });
 
-test.each(["repository", "actor", "window", "event hash"])(
+test.each(["installation", "repository", "actor", "window", "event hash"])(
   "business response binds %s",
   async (change) => {
     const query = activityQuery("business");
     const page = activityPage(query);
+    if (change === "installation") page.context.installationId = 8;
     if (change === "repository") page.context.repositoryId = 32;
     if (change === "actor") query.actor = `keycloak-human:v1:${"d".repeat(64)}`;
     if (change === "window" && page.items[0])

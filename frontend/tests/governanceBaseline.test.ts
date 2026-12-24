@@ -16,6 +16,7 @@ import {
   governanceBaselineReadFixture,
   governanceBaselineRecordFixture,
   governanceStateDigest,
+  scopedGovernanceBaselineRecord,
 } from "./governanceBaselineFixture";
 
 const scope = { installationId: 1, repositoryId: 1 } as const;
@@ -226,6 +227,33 @@ describe("governance baseline approval binding", () => {
     await expect(receive(approval, status, expectedActive)).resolves.toEqual({
       approval,
       kind: "complete",
+    });
+  });
+
+  test.each([
+    ["installation", { installationId: 2, repositoryId: 1 }],
+    ["repository", { installationId: 1, repositoryId: 2 }],
+  ] as const)("rejects a coherent read and approval of another %s", async (_name, foreign) => {
+    const baseline = await scopedGovernanceBaselineRecord(foreign);
+    const read = governanceBaselineReadFixture({ baseline, scope: foreign });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(read)),
+    );
+    await expect(fetchGovernanceBaseline(foreign)).resolves.toEqual({ kind: "ready", read });
+    await expect(fetchGovernanceBaseline(scope)).resolves.toEqual({ kind: "invalid-response" });
+
+    const approval = governanceBaselineApprovalFixture({ baseline, scope: foreign });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(approval, { status: 201 })),
+    );
+    const reviewed = { ...command, expectedStateDigest: baseline.pointer.stateDigest };
+    await expect(
+      approveGovernanceBaseline({ ...reviewed, scope: foreign }, "c".repeat(43)),
+    ).resolves.toEqual({ approval, kind: "complete" });
+    await expect(approveGovernanceBaseline(reviewed, "c".repeat(43))).resolves.toEqual({
+      kind: "invalid-response",
     });
   });
 
