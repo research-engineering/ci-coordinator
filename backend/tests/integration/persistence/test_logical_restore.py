@@ -27,6 +27,7 @@ from .conftest import (
     RUNTIME_ROLE,
     _provision_runtime_principal,
     alembic_config,
+    wait_for_runtime_role_drain,
 )
 
 pytestmark = pytest.mark.persistence
@@ -51,6 +52,7 @@ def test_access_provisioning_readmits_a_logically_restored_schema(
         connection.rollback()
         assert not _is_ready(unmigrated_database_url)
 
+        wait_for_runtime_role_drain(unmigrated_database_url)
         apply_runtime_principal_access(connection, RUNTIME_ROLE)
         connection.commit()
         check_runtime_principal_access(connection, RUNTIME_ROLE)
