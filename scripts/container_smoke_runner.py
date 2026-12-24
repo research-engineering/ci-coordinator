@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Final, Protocol
 
 from scripts.bounded_process import CommandResult, spawn
+from scripts.diagram_process import (
+    cancellation_signals,
+    defer_cancellation,
+    interruptible_cancellation,
+)
 
 type JsonValue = bool | int | float | str | list[JsonValue] | dict[str, JsonValue] | None
 
@@ -20,6 +25,10 @@ _LOG_MAX_BUFFER: Final = 1_000_000
 _DEFAULT_MAX_BUFFER: Final = 1_048_576
 _COMMAND_TIMEOUT_SECONDS: Final = 600
 _IMAGE_BUILD_TIMEOUT_SECONDS: Final = 1500
+# The caller stops the whole smoke after 1800 s and then allows no time for cleanup, so
+# the work ends early enough for the logs and both removals.
+_WORK_TIMEOUT_SECONDS: Final = 1680
+_CLEANUP_TIMEOUT_SECONDS: Final = 30
 _HEALTH_DEADLINE_MS: Final = 60_000
 _FAILURE_TAIL_CHARACTERS: Final = 8_000
 
@@ -64,6 +73,7 @@ class ContainerSmokeProfile:
 class _DockerCommands:
     def __init__(self, docker: str) -> None:
         self._docker = docker
+        self._deadline_ms = _monotonic_ms() + _WORK_TIMEOUT_SECONDS * 1000
 
     def run(
         self,
@@ -71,8 +81,14 @@ class _DockerCommands:
         label: str,
         timeout_seconds: float = _COMMAND_TIMEOUT_SECONDS,
     ) -> CommandResult:
+        remaining = (self._deadline_ms - _monotonic_ms()) / 1000
+        if remaining <= 0:
+            raise RuntimeError(f"{label} did not start: container smoke deadline exceeded")
         result = _spawn(
-            self._docker, args, max_buffer=_RUN_MAX_BUFFER, timeout_seconds=timeout_seconds
+            self._docker,
+            args,
+            max_buffer=_RUN_MAX_BUFFER,
+            timeout_seconds=min(timeout_seconds, remaining),
         )
         if result.error is not None:
             raise RuntimeError(_incomplete(label, result))
@@ -94,6 +110,7 @@ class _DockerCommands:
             self._docker,
             ["logs", container],
             max_buffer=_LOG_MAX_BUFFER,
+            timeout_seconds=_CLEANUP_TIMEOUT_SECONDS,
         )
         if result.stdout:
             sys.stderr.write(result.stdout)
@@ -106,7 +123,12 @@ class _DockerCommands:
         label: str,
         failures: list[str],
     ) -> None:
-        result = _spawn(self._docker, args, max_buffer=_DEFAULT_MAX_BUFFER)
+        result = _spawn(
+            self._docker,
+            args,
+            max_buffer=_DEFAULT_MAX_BUFFER,
+            timeout_seconds=_CLEANUP_TIMEOUT_SECONDS,
+        )
         if result.error is not None:
             failures.append(_incomplete(label, result))
         elif result.status != 0:
@@ -129,53 +151,58 @@ def run_container_smoke(profile: ContainerSmokeProfile) -> bool:
     build_elapsed_ms = 0
 
     try:
-        build_started_at = _monotonic_ms()
-        commands.run(
-            profile.build_args(image),
-            f"{profile.label} image build",
-            _IMAGE_BUILD_TIMEOUT_SECONDS,
-        )
-        build_elapsed_ms = _monotonic_ms() - build_started_at
-        image_created = True
-        commands.run(
-            profile.run_args(
-                ContainerRunContext(
-                    container=container,
-                    image=image,
-                )
-            ),
-            f"{profile.label} startup",
-        )
-        container_created = True
-        _await_healthy(commands.output, container)
-        success = profile.inspect(
-            InspectionContext(
-                container=container,
-                output=commands.output,
-                run=commands.run,
-            )
-        )
-    except Exception as error:
-        failure = str(error)
-        if container_created:
-            commands.print_logs(container)
-    finally:
-        cleanup_failures: list[str] = []
-        if container_created:
-            commands.cleanup(
-                ["rm", "--force", container],
-                "container cleanup",
-                cleanup_failures,
-            )
-        if image_created:
-            commands.cleanup(
-                ["image", "rm", "--force", image],
-                "image cleanup",
-                cleanup_failures,
-            )
-        if cleanup_failures:
-            failure_parts = [part for part in [failure, *cleanup_failures] if part]
-            failure = "; ".join(failure_parts)
+        with cancellation_signals(interrupt=True), defer_cancellation():
+            try:
+                with interruptible_cancellation():
+                    build_started_at = _monotonic_ms()
+                    commands.run(
+                        profile.build_args(image),
+                        f"{profile.label} image build",
+                        _IMAGE_BUILD_TIMEOUT_SECONDS,
+                    )
+                    build_elapsed_ms = _monotonic_ms() - build_started_at
+                    image_created = True
+                    commands.run(
+                        profile.run_args(ContainerRunContext(container=container, image=image)),
+                        f"{profile.label} startup",
+                    )
+                    container_created = True
+                    _await_healthy(commands.output, container)
+                    success = profile.inspect(
+                        InspectionContext(
+                            container=container,
+                            output=commands.output,
+                            run=commands.run,
+                        )
+                    )
+            except KeyboardInterrupt:
+                # The stopped client may have created either object without telling us.
+                image_created = container_created = True
+            except Exception as error:
+                failure = str(error)
+                if container_created:
+                    commands.print_logs(container)
+            finally:
+                cleanup_failures: list[str] = []
+                if container_created:
+                    commands.cleanup(
+                        ["rm", "--force", container],
+                        "container cleanup",
+                        cleanup_failures,
+                    )
+                if image_created:
+                    commands.cleanup(
+                        ["image", "rm", "--force", image],
+                        "image cleanup",
+                        cleanup_failures,
+                    )
+                if cleanup_failures:
+                    failure_parts = [part for part in [failure, *cleanup_failures] if part]
+                    failure = "; ".join(failure_parts)
+    except KeyboardInterrupt:
+        # The deferred signal is raised again here, after the cleanup.
+        cancelled = f"{profile.label} was cancelled"
+        failure = cancelled if failure is None else f"{cancelled}; {failure}"
 
     if failure is not None:
         sys.stderr.write(f"{failure}\n")

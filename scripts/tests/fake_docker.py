@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 
@@ -31,6 +32,10 @@ def main() -> int:
     _record(args)
     scenario = os.environ.get("FAKE_DOCKER_SCENARIO", "success")
     command = args[0] if args else ""
+
+    if scenario == f"interrupted_{command}":
+        # Cleanup must outlast the signal; every other command waits to be stopped.
+        time.sleep(1 if command == "rm" else 60)
 
     if command == "build":
         if scenario == "build_failure":

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -144,6 +145,45 @@ def test_stopped_command_reports_its_last_output(stream: str) -> None:
     assert len(str(failure.value)) < 9_000
 
 
+def test_work_and_cleanup_end_before_the_enclosing_command_limit() -> None:
+    plan = json.loads((runner._REPO_ROOT / "proofkit/witness-plan-input.json").read_bytes())
+    limit = next(row["timeoutMs"] for row in plan["commands"] if row["id"] == "container.smoke")
+    # The logs and both removals can each need the kill delay of a stopped command.
+    cleanup = 3 * (runner._CLEANUP_TIMEOUT_SECONDS + 2)
+
+    assert runner._IMAGE_BUILD_TIMEOUT_SECONDS < runner._WORK_TIMEOUT_SECONDS
+    assert (runner._WORK_TIMEOUT_SECONDS + cleanup) * 1000 < limit
+
+
+def test_commands_share_one_deadline_and_cleanup_keeps_its_own_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 5_000
+    limits: list[float] = []
+
+    def spawn(
+        _command: str, _args: Sequence[str], *, max_buffer: int, timeout_seconds: float = 600
+    ) -> CommandResult:
+        limits.append(timeout_seconds)
+        return CommandResult(0, "", "")
+
+    monkeypatch.setattr(runner, "_monotonic_ms", lambda: now)
+    monkeypatch.setattr(runner, "_spawn", spawn)
+    commands = runner._DockerCommands("docker")
+    commands.run(["run"], "startup")
+    now += 1_500_000
+    commands.run(["run"], "startup")
+    now += 180_000
+    with pytest.raises(
+        RuntimeError, match=r"^startup did not start: container smoke deadline exceeded$"
+    ):
+        commands.run(["run"], "startup")
+    failures: list[str] = []
+    commands.print_logs("container")
+    commands.cleanup(["rm"], "container cleanup", failures)
+    assert (limits, failures) == ([600, 180, 30, 30], [])
+
+
 def test_command_that_never_ran_is_reported_as_not_started(tmp_path: Path) -> None:
     missing = tmp_path / "missing-docker"
     failures: list[str] = []
@@ -206,4 +246,4 @@ def test_runner_rejects_missing_inspection_result_and_still_cleans_up(
     assert calls[0][2] == 10_000_000
     assert calls[3][2:] == (1_048_576,)
     assert calls[4][2:] == (1_048_576,)
-    assert limits == [1_500, 600, 60, 600, 600]
+    assert limits == [1_500, 600, 60, 30, 30]

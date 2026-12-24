@@ -5,8 +5,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -344,6 +346,42 @@ def test_python_entrypoint_preserves_docker_and_http_argv(tmp_path: Path) -> Non
     assert _without_measured_time(result.process.stdout) == EXPECTED_SUCCESS_STDOUT
     assert result.process.stderr == ""
     assert result.process.returncode == 0
+
+
+@pytest.mark.parametrize("interrupted", ["build", "run", "inspect", "rm"])
+def test_termination_signal_removes_the_container_and_the_image(
+    tmp_path: Path, interrupted: str
+) -> None:
+    environment = {
+        **os.environ,
+        "CI_COORDINATOR_DOCKER_BIN": str(FAKE_DOCKER),
+        "FAKE_DOCKER_SCENARIO": f"interrupted_{interrupted}",
+        "FAKE_DOCKER_STATE_DIR": str(tmp_path),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    record = tmp_path / "calls.jsonl"
+    with subprocess.Popen(
+        [sys.executable, *PYTHON_ENTRYPOINT],
+        cwd=REPO_ROOT,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        deadline = time.monotonic() + 15
+        while not (record.exists() and f'["{interrupted}"' in record.read_text(encoding="utf-8")):
+            assert time.monotonic() < deadline and process.poll() is None
+            time.sleep(0.02)
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=15)
+
+    assert (process.returncode, stdout) == (1, "")
+    assert stderr == "Python runtime container was cancelled\n"
+    calls = [call.args for call in _normalize(_read_invocations(record))]
+    assert calls[-2:] == [
+        ("rm", "--force", "ci-coordinator-python-runtime-smoke-<suffix>"),
+        ("image", "rm", "--force", "ci-coordinator:python-runtime-smoke-<suffix>"),
+    ]
 
 
 def test_old_smoke_keeps_its_own_profile_without_qualification(
