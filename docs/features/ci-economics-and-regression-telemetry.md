@@ -337,6 +337,14 @@ increments attempt, generation, and revision. A retry writes a bounded reason,
 advances `nextAttemptAt` with capped backoff, and releases the lease. A deadline
 or attempt limit produces `terminal_unavailable`; unknown failure classes are
 fail-closed into an admitted bounded reason rather than silently disappearing.
+
+A read that finds the run unfinished (`provider_not_terminal`) is waiting, not a
+failure. It returns its attempt, so a run that waits for approval is still
+collected after it finishes; the capped backoff and the source deadline bound
+the wait. The first claim stays counted because a deferred state records at
+least one. The revision still advances, so a returned generation never restores
+an old claim.
+
 The state algebra also preserves causal history: captured evidence requires at
 least one claim, `attempts_exhausted` requires the exact admitted attempt limit,
 and `evidence_conflict` appears as both failure and terminal reason only on its

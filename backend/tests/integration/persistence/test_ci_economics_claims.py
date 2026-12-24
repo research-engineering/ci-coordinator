@@ -476,6 +476,45 @@ def test_overdue_sources_are_claimed_by_due_time_across_states(
     asyncio.run(scenario())
 
 
+def test_waiting_for_an_open_run_persists_without_spending_attempts(
+    postgres_database_url: str, runtime_postgres_database_url: str
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        table = ci_workflow_attempt_collections
+        try:
+            now = await database_now(engine)
+            provider = snapshot(subject(331), now)
+            source = ProviderRunCollectionSource(provider.attempt, now, "2026-03-10", "a" * 64)
+            evidence = replace(provider, subject_id=source.source_id)
+            collection = store(engine)
+            assert await collection.register_provider_source(source) == "registered"
+            waiting: Literal["provider_not_terminal"] = "provider_not_terminal"
+            stored = []
+            previous: CollectionClaim | None = None
+            for _ in range(3):
+                claim = await collection.claim_next(worker_id="1" * 64)
+                assert claim is not None
+                if previous is not None:
+                    assert await collection.defer_claim(previous, waiting) == "claim_lost"
+                assert await collection.defer_claim(claim, waiting) == "applied"
+                previous = claim
+                async with admin.begin() as connection:
+                    row = (await connection.execute(select(table))).mappings().one()
+                    stored.append((row["attempt_count"], row["claim_generation"], row["revision"]))
+                    await connection.execute(update(table).values(next_attempt_at=now))
+            assert stored == [(1, 1, 2), (1, 1, 4), (1, 1, 6)]
+            final = await collection.claim_next(worker_id="1" * 64)
+            assert final is not None
+            assert await collection.record_snapshot(final, evidence) == "captured"
+        finally:
+            await admin.dispose()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("operation", ("capture", "defer"))
 def test_lease_that_ends_during_a_row_lock_wait_cannot_commit_its_transition(
     postgres_database_url: str, runtime_postgres_database_url: str, operation: HolderOperation

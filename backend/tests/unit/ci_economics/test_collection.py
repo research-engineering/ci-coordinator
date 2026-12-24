@@ -19,6 +19,7 @@ from ci_coordinator.ci_economics import (
     defer_collection_claim,
     expire_collection_state,
     initial_collection_state,
+    load_bundled_ci_economics_profile,
     reject_collection_claim,
 )
 from ci_coordinator.ci_economics.collection import (
@@ -92,6 +93,68 @@ def test_transient_failure_advances_state_and_cannot_leave_a_poison_prefix() -> 
     assert deferred.revision == acquired.state.revision + 1
     assert deferred.next_attempt_at is not None
     assert deferred.lease_token is None
+
+
+@pytest.mark.parametrize(
+    ("reason", "measured"), [("provider_not_terminal", True), ("provider_unavailable", False)]
+)
+def test_only_failures_spend_the_attempt_budget_while_a_run_stays_open(
+    reason: RetryableCollectionFailureReason, measured: bool
+) -> None:
+    policy = load_bundled_ci_economics_profile().collection_policy
+    finished_at = NOW + timedelta(hours=60)
+    state = initial_collection_state(PROVIDER_SOURCE.source_id, NOW, NOW, policy)
+    reads = 0
+    while (due_at := state.next_attempt_at) is not None and due_at < finished_at:
+        acquired = acquire_collection_claim(
+            state, PROVIDER_SOURCE, worker_id=WORKER, now=due_at, policy=policy
+        )
+        assert isinstance(acquired, CollectionClaimAcquired)
+        reads += 1
+        deferred = defer_collection_claim(acquired.state, acquired.claim, due_at, reason, policy)
+        assert not isinstance(deferred, CollectionClaimLost)
+        assert deferred.revision == acquired.state.revision + 1
+        assert not collection_claim_is_active(deferred, acquired.claim, due_at)
+        state = deferred
+
+    if not measured:
+        assert reads == policy.maximum_attempts
+        assert state.terminal_reason == "attempts_exhausted"
+        return
+    assert reads > policy.maximum_attempts
+    assert state.status == "deferred" and state.attempt_count == 1
+    assert state.next_attempt_at is not None
+    assert state.next_attempt_at - finished_at <= timedelta(seconds=policy.maximum_backoff_seconds)
+    final = acquire_collection_claim(
+        state, PROVIDER_SOURCE, worker_id=WORKER, now=state.next_attempt_at, policy=policy
+    )
+    assert isinstance(final, CollectionClaimAcquired)
+    captured = complete_collection_claim(final.state, final.claim, final.claim.claimed_at)
+    assert not isinstance(captured, CollectionClaimLost) and captured.status == "captured"
+
+
+def test_waiting_for_an_open_run_keeps_prior_failures_and_ends_at_the_deadline() -> None:
+    state = initial_collection_state(SUBJECT.subject_id, NOW, NOW, POLICY)
+    waiting: RetryableCollectionFailureReason = "provider_not_terminal"
+    counts = []
+    for reason in ("provider_unavailable", "provider_unavailable", waiting, waiting):
+        assert state.next_attempt_at is not None
+        acquired = _acquire(state, state.next_attempt_at)
+        deferred = defer_collection_claim(
+            acquired.state, acquired.claim, acquired.claim.claimed_at, reason, POLICY
+        )
+        assert not isinstance(deferred, CollectionClaimLost)
+        counts.append(deferred.attempt_count)
+        state = deferred
+    assert counts == [1, 2, 2, 2] and state.status == "deferred"
+
+    acquired = _acquire(state, state.deadline_at - timedelta(seconds=POLICY.lease_seconds + 1))
+    ended = defer_collection_claim(
+        acquired.state, acquired.claim, acquired.claim.claimed_at, waiting, POLICY
+    )
+    assert not isinstance(ended, CollectionClaimLost)
+    assert ended.terminal_reason == "deadline_exceeded"
+    assert ended.last_failure_reason == waiting
 
 
 def test_evidence_conflict_cannot_enter_the_retryable_failure_path() -> None:
