@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import cast
 
 import pytest
+from sqlalchemy.engine import make_url
 
 from ci_coordinator.runtime_settings import (
     DisabledRuntimeSettings,
@@ -971,6 +972,52 @@ def test_existing_metrics_reuse_rejection_precedes_new_break_glass_pairs(
             break_glass_bearer_token=SecretValue(reused),
             metrics_bearer_token=SecretValue(reused),
         )
+
+
+@pytest.mark.parametrize("enforcing", [False, True])
+@pytest.mark.parametrize(
+    "database_dsn",
+    [
+        "postgresql+psycopg://runtime:{secret}@database.test:5432/coordinator",
+        "postgresql+psycopg://runtime%40corp:{encoded}@database.test/coordinator",
+        "postgresql+psycopg://runtime@database.test/coordinator?password={secret}",
+        "postgresql+psycopg://runtime:other@database.test/coordinator?a=b&password={encoded}",
+        "postgresql+psycopg://runtime@/coordinator?host=first:5432&password={secret}",
+    ],
+)
+def test_metrics_token_cannot_reuse_the_database_password(
+    enforcing: bool, database_dsn: str
+) -> None:
+    secret = "metrics-and-database-" + "s" * 32
+    encoded = "".join(f"%{byte:02x}" for byte in secret.encode("ascii"))
+    dsn = database_dsn.format(secret=secret, encoded=encoded)
+    url = make_url(dsn)
+    assert secret in {url.password, url.query.get("password")}
+    mapping = _enforcing_mapping() if enforcing else _non_enforcing_mapping()
+    mapping["CI_COORDINATOR_DATABASE_DSN"] = dsn
+    baseline = admit_runtime_settings(mapping)
+    assert isinstance(baseline, NonEnforcingRuntimeSettings | EnforcingRuntimeSettings)
+    mapping["CI_COORDINATOR_METRICS_BEARER_TOKEN"] = secret
+
+    rejected = admit_runtime_settings(mapping)
+
+    assert rejected == RuntimeSettingsRejection(
+        "invalid_setting_value", "CI_COORDINATOR_METRICS_BEARER_TOKEN"
+    )
+    with pytest.raises(ValueError, match="metrics bearer token must be distinct") as failure:
+        replace(baseline, metrics_bearer_token=SecretValue(secret))
+    assert secret not in str(failure.value)
+
+
+def test_metrics_token_may_equal_public_database_location_text() -> None:
+    location = "coordinator-" + "l" * 32
+    mapping = _non_enforcing_mapping()
+    mapping["CI_COORDINATOR_DATABASE_DSN"] = (
+        f"postgresql+psycopg://runtime:secret@database.test/{location}?application_name={location}"
+    )
+    mapping["CI_COORDINATOR_METRICS_BEARER_TOKEN"] = location
+
+    assert isinstance(admit_runtime_settings(mapping), NonEnforcingRuntimeSettings)
 
 
 def test_existing_control_plane_secret_guard_precedes_cross_role_rejection() -> None:

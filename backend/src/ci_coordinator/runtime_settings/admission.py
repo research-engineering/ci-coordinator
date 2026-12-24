@@ -18,6 +18,7 @@ from ci_coordinator.runtime_settings.contracts import (
     RuntimeSettingsRejection,
     SecretValue,
     _break_glass_secrets_are_distinct,
+    _database_passwords,
     is_authentication_secret_text,
     is_break_glass_bearer_token,
     is_metrics_bearer_token,
@@ -238,6 +239,7 @@ def _admit_runtime_settings(source: dict[str, str]) -> RuntimeSettings:
     credential_values = {
         authority.bearer_token,
         provider.database_dsn,
+        *_database_passwords(provider.database_dsn),
         provider.github_private_key,
         provider.webhook_secret,
         signing_private_key,

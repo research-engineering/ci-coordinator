@@ -205,7 +205,9 @@ dot-free base64url alphabet, so no compact JWT can inhabit both the machine and
 emergency credential languages. The authenticator compares only fixed-length
 SHA-256 digests after admission. The metrics bearer uses its separate
 header-safe URL-token alphabet and cannot reuse any configured credential
-secret or authenticate a non-metrics operation.
+secret or authenticate a non-metrics operation. For the database DSN this
+covers the whole value and the decoded password in its user information or its
+`password` query parameter.
 Connected construction additionally rejects exact break-glass text equal to
 the webhook secret, or to the canonical encoded session key when control-plane
 identity is enabled. Mapping admission applies the same finite predicate and

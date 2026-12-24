@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 type RuntimeMode = Literal["disabled", "enforcing", "non_enforcing"]
 MAX_PLAN_TTL_SECONDS = 300
@@ -23,6 +23,7 @@ _MAX_BREAK_GLASS_BEARER_TOKEN_UTF8_BYTES = 4_096
 _MAX_METRICS_BEARER_TOKEN_UTF8_BYTES = 4_096
 _BREAK_GLASS_BEARER_TOKEN = re.compile(r"[A-Za-z0-9_-]{32,4096}")
 _METRICS_BEARER_TOKEN = re.compile(r"[A-Za-z0-9._~-]{32,4096}")
+_DATABASE_DSN_USER_PASSWORD = re.compile(r"[\w+]+://[^:/]*:([^@]*)@")
 
 
 @dataclass(frozen=True, slots=True)
@@ -621,10 +622,24 @@ def _break_glass_secrets_are_distinct(
     return bearer != webhook_secret and (session_key is None or bearer != session_key)
 
 
+def _database_passwords(database_dsn: str) -> frozenset[str]:
+    """Return every decoded password that the SQLAlchemy URL grammar reads from a DSN."""
+    user_password = _DATABASE_DSN_USER_PASSWORD.match(database_dsn)
+    location = database_dsn if user_password is None else database_dsn[user_password.end() :]
+    passwords = {
+        value for name, value in parse_qsl(location.partition("?")[2]) if name == "password"
+    }
+    if user_password is not None:
+        passwords.add(unquote(user_password[1]))
+    return frozenset(passwords)
+
+
 def _require_distinct_metrics_bearer(settings: ConnectedRuntimeSettings) -> None:
     metrics_bearer = settings.metrics_bearer_token.reveal_for_composition()
+    database_dsn = settings.database_dsn.reveal_for_composition()
     forbidden_reuse = {
-        settings.database_dsn.reveal_for_composition(),
+        database_dsn,
+        *_database_passwords(database_dsn),
         settings.github_private_key.reveal_for_composition(),
         settings.break_glass_bearer_token.reveal_for_composition(),
         settings.plan_signing_private_key.reveal_for_composition(),
