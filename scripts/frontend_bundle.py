@@ -37,7 +37,9 @@ _FORBIDDEN_MARKERS: Final = (
     "CI_COORDINATOR_GITHUB_PRIVATE_KEY",
     "CI_COORDINATOR_MIGRATION_DATABASE_DSN",
     "CI_COORDINATOR_BREAK_GLASS_BEARER_TOKEN",
-    "proxyRequestIsAdmitted",
+    # Identifiers do not survive minification; these literals of the proxy code do.
+    "operator proxy target is",
+    "http://ci-coordinator.local",
     "workbenchFixture",
 )
 _MAX_ASSET_COUNT: Final = 1_000
