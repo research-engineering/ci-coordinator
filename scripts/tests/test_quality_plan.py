@@ -558,6 +558,18 @@ def test_build_inputs_has_an_independent_branch_head_envelope() -> None:
     )
 
 
+def test_witness_timeout_ceiling_equals_the_longest_command_envelope() -> None:
+    witness_plan = json.loads(
+        (quality_plan.REPO_ROOT / quality_plan.WITNESS_PLAN_RELATIVE_PATH).read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert witness_plan["vocabulary"]["maxTimeoutMs"] == max(
+        command["timeoutMs"] for command in witness_plan["commands"]
+    )
+
+
 def test_aggregate_preserves_the_distinct_persistence_envelope() -> None:
     plan = load_quality_plan()
     aggregate = [command.command_id for command in plan.branch_head_commands()]
