@@ -104,6 +104,8 @@ witness remains necessary; a bundler-only pass is insufficient.
   deletes content states that it happens now, not the previous expiry.
 - A chart uses a fixed SVG coordinate space and a semantic table alternative.
   Unknown points break a line rather than connecting across missing evidence.
+  The middle date stands under its own point and disappears when it does not fit
+  between the first and last dates.
   Each scrollable table viewport is named and keyboard-focusable, including
   read-only job/gap tables without an interactive descendant.
   Observations and forecasts use distinct styles and an explicit cutoff;

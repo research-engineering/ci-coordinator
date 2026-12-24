@@ -91,6 +91,16 @@ export function UsageChart({
   const hasIncomplete = points.some((point) => point.observed != null && isIncomplete(point));
   const hasInspection = points.some((point) => point.onInspect !== undefined);
   const tickIndexes = [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])];
+  /** Center the label under its point; it collapses unless an outer label fits beside it. */
+  function middleTick(index: number) {
+    const share = x(index) / WIDTH;
+    const length = Math.max(...tickIndexes.map((tick) => points[tick]?.label.length ?? 0));
+    const room = `${Math.min(share, 1 - share) * 100}% - ${1.5 * length + 1}ch`;
+    return {
+      className: "usage-x-middle",
+      style: { left: `${share * 100}%`, maxWidth: `clamp(0px, (${room}) * 9999, ${length}ch)` },
+    };
+  }
   const lastPage = Math.max(0, Math.ceil(points.length / PAGE_SIZE) - 1);
   const currentPage = Math.min(page, lastPage);
   const offset = currentPage * PAGE_SIZE;
@@ -215,8 +225,12 @@ export function UsageChart({
               {hasEstimate ? <path className="usage-estimate" d={line("estimate")} /> : null}
             </svg>
             <div className="usage-x-axis" aria-hidden="true">
-              {tickIndexes.map((index) => (
-                <span key={index} title={points[index]?.label}>
+              {tickIndexes.map((index, position) => (
+                <span
+                  key={index}
+                  title={points[index]?.label}
+                  {...(position === 1 && tickIndexes.length === 3 ? middleTick(index) : {})}
+                >
                   {points[index]?.label}
                 </span>
               ))}

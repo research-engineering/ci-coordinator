@@ -44,6 +44,7 @@
   line-height: 1;
 }
 .usage-x-axis {
+  position: relative;
   grid-column: 2;
   display: flex;
   justify-content: space-between;
@@ -55,6 +56,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.usage-x-axis .usage-x-middle {
+  position: absolute;
+  transform: translateX(-50%);
 }
 .usage-x-axis:has(> :only-child) {
   justify-content: center;

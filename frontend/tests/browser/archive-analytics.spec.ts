@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { analyticsQuerySchema } from "../../src/api/ciEconomics/analyticsSchema";
 import { archiveQuerySchema } from "../../src/api/ciEconomics/archiveReadSchema";
 import { analyticsReport } from "../analyticsFixture";
@@ -15,6 +15,33 @@ import { historyStatus } from "../historyFixture";
 import { purposeSnapshot } from "../purposeSettingsFixture";
 
 test.use({ timezoneId: "America/New_York" });
+
+/** Dates under the usage plot: the middle one belongs to its point and none overlap. */
+async function checkDates(page: Page, count: number, middleFits: boolean) {
+  const chart = page.getByRole("figure", { name: "Retained runner usage", exact: true });
+  await expect(chart.getByText("Data table", { exact: true })).toBeVisible();
+  const axis = await chart.evaluate((figure) => {
+    const plot = figure.querySelector("svg[role=img]")?.getBoundingClientRect();
+    if (!plot) throw new Error("Usage plot is missing");
+    return {
+      width: plot.width,
+      labels: Array.from(figure.querySelectorAll(".usage-x-axis span"), (label) => {
+        const box = label.getBoundingClientRect();
+        return { left: box.left - plot.left, right: box.right - plot.left };
+      }),
+    };
+  });
+  const [first, middle, last] = axis.labels;
+  if (!first || !middle || !last) throw new Error("Usage dates are missing");
+  const point = (Math.floor((count - 1) / 2) / (count - 1)) * axis.width;
+  expect((middle.left + middle.right) / 2).toBeCloseTo(point, 0);
+  expect(middle.right - middle.left > 0).toBe(middleFits);
+  expect(last.left).toBeGreaterThan(first.right);
+  if (middleFits) {
+    expect(middle.left).toBeGreaterThan(first.right);
+    expect(last.left).toBeGreaterThan(middle.right);
+  }
+}
 
 test("archive and analytics remain readable, scoped and accessible in the production shell", async ({
   page,
@@ -144,7 +171,13 @@ test("archive and analytics remain readable, scoped and accessible in the produc
   await expect(
     page.getByRole("heading", { name: "Retained runner usage", exact: true }),
   ).toBeVisible();
+  const wide = test.info().project.name === "desktop-chromium";
+  await checkDates(page, 90, test.info().project.name !== "narrow-chromium");
   await page.getByLabel("From (UTC)", { exact: true }).fill("2026-09-10");
+  await page.getByLabel("Until, exclusive (UTC)", { exact: true }).fill("2026-09-14");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect.poll(() => analyticsUpdatedAt).toBe("2026-09-14T00:00:00Z");
+  await checkDates(page, 4, wide);
   await page.getByLabel("Until, exclusive (UTC)", { exact: true }).fill("2026-09-13");
   await page.getByRole("button", { name: "Apply", exact: true }).click();
   await expect.poll(() => analyticsUpdatedAt).toBe("2026-09-13T00:00:00Z");
