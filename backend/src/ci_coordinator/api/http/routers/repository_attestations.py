@@ -283,7 +283,14 @@ def build_repository_attestation_router(
         principal = admission.principal
         query = _exact_callback_query(request)
         transactions = cookie_values(request, dependencies.transaction_cookie_name)
-        if type(principal) is not KeycloakHumanPrincipal or query is None or len(transactions) != 1:
+        if type(principal) is not KeycloakHumanPrincipal or len(transactions) != 1:
+            return _error(status.HTTP_400_BAD_REQUEST, "invalid_callback")
+        if query is None:
+            # GitHub also returns here without a code when the reviewer cancels.
+            await dependencies.service.abandon(
+                principal=principal,
+                transaction_cookie=transactions[0],
+            )
             return _error(status.HTTP_400_BAD_REQUEST, "invalid_callback")
         outcome = await dependencies.service.complete(
             principal=principal,

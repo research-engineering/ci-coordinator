@@ -96,6 +96,14 @@ class _AttestationService:
             raise self.callback_failure
         return self.callback_result
 
+    async def abandon(
+        self,
+        *,
+        principal: KeycloakHumanPrincipal,
+        transaction_cookie: str,
+    ) -> None:
+        self.calls.append(("abandon", principal, transaction_cookie))
+
 
 def test_start_binds_exact_actor_scope_proposal_and_active_pointer() -> None:
     service = _AttestationService()
@@ -485,6 +493,35 @@ def test_callback_rejects_duplicate_query_or_missing_transaction_before_effect()
     )
     assert "Max-Age=0" in response.headers["set-cookie"]
     assert service.calls == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"error=access_denied&error_description=cancelled&state={'s' * 43}",
+        f"code=one&code=two&state={'s' * 43}",
+        "",
+    ],
+    ids=["cancelled", "duplicate", "empty"],
+)
+@pytest.mark.parametrize("cookies", [1, 2])
+def test_callback_without_a_usable_code_abandons_only_its_own_transaction(
+    query: str, cookies: int
+) -> None:
+    service = _AttestationService()
+
+    response = _client(service).get(
+        f"{REPOSITORY_ATTESTATION_CALLBACK_PATH}?{query}",
+        headers={"Cookie": "; ".join([f"{_TRANSACTION_COOKIE}=sealed-review"] * cookies)},
+        follow_redirects=False,
+    )
+
+    assert (response.status_code, response.json()) == (
+        400,
+        {"ok": False, "error": "invalid_callback"},
+    )
+    assert "Max-Age=0" in response.headers["set-cookie"]
+    assert service.calls == ([("abandon", _PRINCIPAL, "sealed-review")] if cookies == 1 else [])
 
 
 def _client(

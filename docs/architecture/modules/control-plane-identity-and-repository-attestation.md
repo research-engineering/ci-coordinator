@@ -249,8 +249,11 @@ The callback terminates exactly one transaction. It exchanges the GitHub code
 with PKCE, resolves the immutable reviewer, proves current `maintain` or
 `admin` permission for the same repository and installation, reproduces the
 proposal, commits one receipt and audit event, and discards the user token.
-Every terminal rejection also retires the exact pending row. If the store is
-unavailable, expiry remains the bounded cleanup fallback and grants no
+Every terminal rejection also retires the exact pending row. This includes a
+callback without a usable code, which GitHub sends when the reviewer cancels: a
+valid transaction cookie of the same session retires its row without a provider
+request, so cancelled attempts do not use up the session's pending limit. If the
+store is unavailable, expiry remains the bounded cleanup fallback and grants no
 authority. The redirect carries the original operation id only as an untrusted
 navigation hint; the UI must replay that id through the authenticated start
 endpoint before it may display retained review authority.
