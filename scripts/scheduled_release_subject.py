@@ -15,6 +15,7 @@ from scripts.release_repair_admission import REPAIR_PREDICATE, RepairEvidence, e
 
 SHA = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
 Positive = Annotated[int, Field(gt=0)]
+SBOM_PREDICATE = "https://spdx.dev/Document/v2.3"
 
 
 class _Provider(BaseModel):
@@ -100,7 +101,11 @@ def admit_attestation(
 ) -> None:
     if re.fullmatch(re.escape(IMAGE) + r"@sha256:[0-9a-f]{64}", subject) is None:
         raise ValueError("release-attestation-subject-binding")
-    if predicate_type not in {"https://slsa.dev/provenance/v1", REPAIR_PREDICATE}:
+    if predicate_type not in {
+        "https://slsa.dev/provenance/v1",
+        SBOM_PREDICATE,
+        REPAIR_PREDICATE,
+    }:
         raise ValueError("release-attestation-predicate")
     if not isinstance(value, list) or not 1 <= len(value) <= 30:
         raise ValueError("release-attestation-empty-or-unbounded")

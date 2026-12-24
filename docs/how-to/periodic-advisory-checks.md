@@ -47,7 +47,8 @@ evidence fail the image job; they never remove it from required coverage.
 GitHub and OCI attestation verification both require the exact repository,
 source SHA, `master`, release workflow and hosted runner. The verified
 certificate's invocation URI and immutable repository identifier bind the
-digest to the selected release run and attempt. This uses certificate fields
+digest to the selected release run and attempt, separately for the provenance,
+the SBOM and the repair evidence. This uses certificate fields
 derived from GitHub's OIDC identity, rather than trusting a mutable tag or the
 workflow-controlled predicate alone. The canonical packaged build identity is
 copied from an unstarted container and must be production eligible with the

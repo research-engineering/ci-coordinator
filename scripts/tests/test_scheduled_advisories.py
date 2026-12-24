@@ -15,6 +15,7 @@ from scripts.dependency_audit import commands as dependency_commands
 from scripts.release_repair_admission import REPAIR_PREDICATE, SOURCE_PATHS
 from scripts.release_vulnerability_admission import VulnerabilityAdmissionError
 from scripts.scheduled_release_subject import (
+    SBOM_PREDICATE,
     WORKFLOW_PATH,
     admit_attestation,
     admit_build_identity,
@@ -133,6 +134,82 @@ def test_signed_repair_proof_requires_exact_payload_and_certificate(mutation: st
             admit_repair_attestation(payload, run, SUBJECT)
 
 
+def _sbom_binding(payload: list[dict[str, object]]) -> list[dict[str, object]]:
+    selected: list[dict[str, object]] = []
+    for item in deepcopy(payload):
+        result = cast(dict[str, object], item["verificationResult"])
+        statement = cast(dict[str, object], result["statement"])
+        statement["predicateType"] = SBOM_PREDICATE
+        selected.append({"verificationResult": result})
+    return selected
+
+
+@pytest.mark.parametrize("transport", ["github", "oci"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("runInvocationURI", f"https://github.com/{audit.REPOSITORY}/actions/runs/41/attempts/1"),
+        ("runInvocationURI", f"https://github.com/{audit.REPOSITORY}/actions/runs/42/attempts/1"),
+        ("sourceRepositoryIdentifier", "999"),
+        ("predicateType", "https://slsa.dev/provenance/v1"),
+        (None, None),
+    ],
+)
+def test_scan_binds_the_sbom_attestation_to_the_selected_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    transport: str,
+    field: str | None,
+    value: str | None,
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def execute(argv: tuple[str, ...], *args: object, **kwargs: object) -> CommandResult:
+        calls.append(argv)
+        if argv == ("gh", "--version"):
+            return CommandResult(0, "gh version 2.101.0 (2026-09-15)", "")
+        if argv[:2] == ("gh", "api"):
+            return CommandResult(0, json.dumps(release_page()), "")
+        if argv[:2] == ("docker", "buildx") and argv[4] == f"{IMAGE}:run-42-2":
+            index = {
+                "mediaType": "application/vnd.oci.image.index.v1+json",
+                "digest": "sha256:" + "b" * 64,
+            }
+            return CommandResult(0, json.dumps(index), "")
+        if argv[:3] != ("gh", "attestation", "verify"):
+            return CommandResult(1, "", "stop after the attestations")
+        payload = attestation()
+        result = cast(dict[str, object], payload[0]["verificationResult"])
+        statement = cast(dict[str, object], result["statement"])
+        if REPAIR_PREDICATE in argv:
+            proof = _repair_evidence()
+            proof.update(subject=SUBJECT, sourceCommit=SHA, repoDigests=[SUBJECT])
+            statement.update(predicateType=REPAIR_PREDICATE, predicate=proof)
+        elif SBOM_PREDICATE in argv:
+            assert argv[-4:] == ("--format", "json", "--jq", image_scan.ATTESTATION_BINDING)
+            payload = _sbom_binding(payload)
+            result = cast(dict[str, object], payload[0]["verificationResult"])
+            if field is not None and transport == (
+                "oci" if "--bundle-from-oci" in argv else "github"
+            ):
+                target = (
+                    cast(dict[str, object], result["statement"])
+                    if field == "predicateType"
+                    else cast(dict[str, dict[str, object]], result["signature"])["certificate"]
+                )
+                target[field] = value
+        return CommandResult(0, json.dumps(payload), "")
+
+    monkeypatch.setattr(image_scan, "execute", execute)
+    monkeypatch.setattr(image_scan, "now", lambda: OBSERVED)
+    expected = "native-command-failed" if field is None else "release-attestation-"
+    with pytest.raises(ValueError, match=expected):
+        image_scan.scan_release(REPO_ROOT, {}, tmp_path)
+    if field is None:
+        # Both stores were accepted, so the scan went on to inspect the exact image.
+        assert calls[-1][:2] == ("docker", "buildx") and SUBJECT in calls[-1]
+
+
 def test_disagreeing_attestation_stores_reject_before_image_inspection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -162,6 +239,8 @@ def test_disagreeing_attestation_stores_reject_before_image_inspection(
                 cast(dict[str, object], result["statement"]).update(
                     predicateType=REPAIR_PREDICATE, predicate=proof
                 )
+            elif SBOM_PREDICATE in argv:
+                payload = _sbom_binding(payload)
             content = json.dumps(payload)
         else:
             pytest.fail("unverified repair evidence reached image inspection")
