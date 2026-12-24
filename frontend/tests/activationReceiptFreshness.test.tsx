@@ -344,11 +344,16 @@ test("definitive conflict requires a fresh read and consumes the old callback hi
     onLockedChange: vi.fn(),
   };
   const view = render(<RepositoryActivationControl {...props} />);
+  const confirmationRequest = /Confirm the retained review before activation/;
+  expect(screen.getByText(confirmationRequest)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Confirm review" }));
-  await userEvent.click(await screen.findByRole("button", { name: "Activate proposal" }));
+  const activate = await screen.findByRole("button", { name: "Activate proposal" });
+  expect(screen.queryByText(confirmationRequest)).not.toBeInTheDocument();
+  await userEvent.click(activate);
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Verify authority again" })).toBeDisabled(),
   );
+  expect(screen.queryByText(confirmationRequest)).not.toBeInTheDocument();
   expect(bodies[0]?.operationId).toBe("old-review");
   view.rerender(
     <RepositoryActivationControl {...props} expectedActive={C3} snapshotReadRevision={1} />,
