@@ -64,6 +64,8 @@ if status:
     raise SystemExit(status)
 deadline = time.monotonic() + 30
 while label in plan["hold"] and not (home / "release").exists() and time.monotonic() < deadline:
+    if plan["report"]:
+        print({private!r}, flush=True)
     time.sleep(0.02)
 if label == "compose version":
     print("5.3.0")
@@ -86,7 +88,8 @@ note("ended")
 class StandInDocker:
     """A controlled `docker` executable; it proves no Docker behaviour.
 
-    It answers the lifecycle commands; `hold` keeps the named ones running until release.
+    It answers the lifecycle commands; `hold` keeps the named ones running until release
+    and `report` lets a held one write progress to its standard output.
     """
 
     def __init__(self, directory: Path, identity: InstanceIdentity) -> None:
@@ -110,10 +113,17 @@ class StandInDocker:
         stopped: bool = False,
         fail: Mapping[str, int] | None = None,
         hold: Sequence[str] = (),
+        report: bool = False,
     ) -> None:
         (self.directory / "plan.json").write_text(
             json.dumps(
-                {"daemon": daemon, "stopped": stopped, "fail": dict(fail or {}), "hold": list(hold)}
+                {
+                    "daemon": daemon,
+                    "stopped": stopped,
+                    "fail": dict(fail or {}),
+                    "hold": list(hold),
+                    "report": report,
+                }
             )
         )
 

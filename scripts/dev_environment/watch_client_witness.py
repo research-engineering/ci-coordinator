@@ -17,7 +17,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import asdict
@@ -99,12 +99,14 @@ class WatchClientWitnessError(RuntimeError):
         process: InteractiveResult | None = None,
         cancellation: CancelResult | None = None,
         retained_fixture: dict[str, str] | None = None,
+        observation: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.process = process
         self.cancellation = cancellation
         self.retained_fixture = retained_fixture
+        self.observation = {} if observation is None else dict(observation)
 
 
 def verify_isolated_watch_client(
