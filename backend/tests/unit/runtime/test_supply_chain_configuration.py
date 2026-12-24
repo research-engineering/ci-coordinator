@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 from pathlib import Path
 from typing import cast
 
@@ -21,6 +20,7 @@ _ACTIONLINT_IMAGE = (
     "sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
 )
 _DATED_ARCHIVE = re.compile(r"https?://snapshot\.debian\.org/archive/[a-z-]+/[0-9]{8}T[0-9]{6}Z")
+_APT_INSTALL = re.compile(r"(?:^|\s)(?:/\S*/)?apt(?:-get)?\s(?:.*?\s)??install\s(.*)")
 _EXPECTED_UPDATE_ROOTS = {
     ("docker", "/"),
     ("github-actions", "/"),
@@ -256,6 +256,7 @@ def test_exact_distribution_packages_resolve_from_a_dated_archive() -> None:
         (("LIVE", "PIN"), ["tool=1.2-3"]),
         (("DATED", "FROM other", "PIN"), ["tool=1.2-3"]),
         (("FROM other", "UNPINNED"), []),
+        (("MOUNTED",), []),
     ],
 )
 def test_undated_package_pin_detection_distinguishes_stage_and_order(
@@ -266,13 +267,36 @@ def test_undated_package_pin_detection_distinguishes_stage_and_order(
         "LIVE": "RUN echo 'http://deb.debian.org/debian' > list",
         "PIN": "RUN apt-get update \\\n    && apt-get install --yes tool=1.2-3 other",
         "UNPINNED": "RUN apt-get install --yes tool && KEY=value pip install tool==1.2",
+        "MOUNTED": "RUN --mount=type=cache,target=/var/cache/apt pip install tool==1.2",
     }
 
     assert _undated_pins("\n".join(("FROM base", *(lines.get(x, x) for x in stages)))) == expected
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "set -eux; apt-get update; apt-get install --yes tool=1.2-3",
+        "DEBIAN_FRONTEND=noninteractive apt-get install --yes tool=1.2-3",
+        "--mount=type=cache,target=/var/cache/apt apt-get install --yes tool=1.2-3",
+        "if test -d /opt; then /usr/bin/apt-get -qq install tool=1.2-3; fi",
+        "(apt-get install --yes 'tool=1.2-3')",
+        "apt install --yes tool=1.2-3",
+        "apt-get install --yes tool=1.2-3 install",
+        "sh -c 'apt-get update && apt-get install --yes tool=1.2-3'",
+        '["apt-get","install","--yes","tool=1.2-3"]',
+        "apt-get install --yes tool=1.2-3 && echo http://snapshot.debian.org/archive/debian/20261012T000000Z",
+    ],
+)
+def test_undated_package_pin_detection_covers_command_forms(command: str) -> None:
+    dated = "RUN echo http://snapshot.debian.org/archive/debian/20261012T000000Z > list"
+
+    assert _undated_pins(f"FROM base\nRUN {command}") == ["tool=1.2-3"]
+    assert _undated_pins(f"FROM base\n{dated}\nRUN {command}") == []
+
+
 def _undated_pins(dockerfile: str) -> list[str]:
-    """Return exact apt pins whose stage has not itself selected a dated archive first.
+    """Return exact apt pins whose stage has not itself selected a dated archive before them.
 
     Live mirrors keep only the newest version, so an exact pin on them expires.
     """
@@ -282,12 +306,14 @@ def _undated_pins(dockerfile: str) -> list[str]:
         if instruction == "FROM":
             dated = False
         elif instruction == "RUN":
-            dated = dated or _DATED_ARCHIVE.search(argument) is not None
-            command: list[str] = []
-            for word in shlex.split(argument):
-                command = [] if word in {"&&", "||", ";"} else [*command, word]
-                if not dated and command[:1] == ["apt-get"] and "install" in command[1:-1]:
-                    pins += [word] if "=" in word and not word.startswith("-") else []
+            # Quotes and brackets must not hide a nested `sh -c`, subshell or exec-form command.
+            plain = re.sub(r"[\[\](),]", " ", re.sub(r"[\"']", "", argument))
+            for command in re.split(r"[;&|]", plain):
+                install = _APT_INSTALL.search(command)
+                if install and not dated:
+                    words = install[1].split()
+                    pins += [word for word in words if "=" in word and not word.startswith("-")]
+                dated = dated or _DATED_ARCHIVE.search(command) is not None
     return pins
 
 
