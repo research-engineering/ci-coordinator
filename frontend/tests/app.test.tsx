@@ -23,6 +23,7 @@ import {
   governanceComparisonFixture,
   unbaselinedGovernanceComparisonFixture,
 } from "./governanceComparisonFixture";
+import { historyStatus } from "./historyFixture";
 
 afterEach(() => {
   sessionStorage.clear();
@@ -158,6 +159,80 @@ test("a direct repository link is named by its exact ids", async () => {
   expect(pageHeader().getByText("Repository 31, installation 7")).toBeVisible();
   expect(document.title).toBe("Configuration | Repository 31 | CI Coordinator");
 });
+
+async function followLocation(href: string) {
+  await act(async () => {
+    history.pushState(null, "", href);
+    dispatchEvent(new PopStateEvent("popstate"));
+  });
+}
+
+test("another repository inherits no draft, name or creation date of the previous one", async () => {
+  const requests: Request[] = [];
+  renderApp(async (request) => {
+    requests.push(request);
+    const path = requestUrl(request).pathname;
+    const repositoryId = path.includes("/repositories/1/2") ? 2 : 1;
+    if (path === "/api/v1/auth/session") return Response.json(controlPlaneSessionFixture());
+    if (path.endsWith("/history"))
+      return Response.json({ ...historyStatus(null), installationId: 1, repositoryId });
+    if (repositoryId === 1) return admittedResponse(request);
+    if (path.endsWith("/1/2"))
+      return Response.json(workbenchFixture({ scope: { installationId: 1, repositoryId } }));
+    return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+  });
+  const creationDate = () =>
+    screen.queryByRole("button", { name: "Use repository creation date (2020-01-01)" });
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
+  expect(screen.getAllByText("example-org/ci-coordinator")).toHaveLength(2);
+  await userEvent.click(screen.getByRole("link", { name: "Workflows" }));
+  await userEvent.click(await screen.findByRole("textbox", { name: "Revision" }));
+  await userEvent.paste("a".repeat(40));
+  await userEvent.click(screen.getByRole("button", { name: "Scan" }));
+  await userEvent.click(screen.getByRole("link", { name: "CI economics" }));
+  await userEvent.click(screen.getByRole("tab", { name: "History" }));
+  await waitFor(() => expect(creationDate()).toBeVisible());
+
+  const next = "/workbench?installationId=1&repositoryId=2&limit=10";
+  await followLocation(`${next}&view=economics&economicsTab=history`);
+  expect(await screen.findByLabelText("Import runs created since (UTC)")).toBeVisible();
+  expect(creationDate()).not.toBeInTheDocument();
+  expect(pageHeader().getByText("Repository 2, installation 1")).toBeVisible();
+  expect(screen.queryByText("example-org/ci-coordinator")).not.toBeInTheDocument();
+  await followLocation(`${next}&view=workflows`);
+  expect(await screen.findByRole("textbox", { name: "Revision" })).toHaveValue("");
+  const scans = requests.filter(({ url }) => url.includes("/1/2/workflow-discovery"));
+  expect(scans.length).toBeGreaterThan(0);
+  expect(scans.every(({ url }) => !new URL(url).search)).toBe(true);
+});
+
+test.each([
+  ["/workbench", "/workbench?installationId=1&repositoryId=1&limit=10&view=audit"],
+  [
+    "/workbench?installationId=1&repositoryId=1&limit=10&view=configuration",
+    "/workbench?installationId=1&repositoryId=1&limit=10&view=configuration",
+  ],
+])(
+  "the destination kept for sign-in applies only without an explicit one: %s",
+  async (href, adopted) => {
+    sessionStorage.setItem(
+      "ci-coordinator.session-return.v1",
+      JSON.stringify({
+        version: 1,
+        attemptedAt: Date.now(),
+        returnTo: "/workbench?installationId=1&repositoryId=1&limit=10&view=audit",
+      }),
+    );
+    history.replaceState(null, "", href);
+    renderApp((request) =>
+      requestUrl(request).pathname === "/api/v1/auth/session"
+        ? Promise.resolve(Response.json(controlPlaneSessionFixture()))
+        : admittedResponse(request),
+    );
+    expect(await screen.findByText(/A new session has started/)).toBeVisible();
+    expect(`${location.pathname}${location.search}`).toBe(adopted);
+  },
+);
 
 test("scans the selected repository and discloses evidence before policy source", async () => {
   const user = userEvent.setup();
@@ -838,6 +913,32 @@ test("requires repository authority before activating the observed proposal", as
     proposalManifestId: "proposal:c0169591134297170c6402e83fc6b67f",
     targetEpochId: "4".repeat(64),
   });
+});
+
+test.each([
+  { missing: "configure", command: "Verify authority" },
+  { missing: "activate", command: "Activate proposal" },
+] as const)("a session without $missing is not offered: $command", async ({ missing, command }) => {
+  const roles = (["activate", "configure", "read"] as const).filter((role) => role !== missing);
+  const commands: string[] = [];
+  renderApp(async (request) => {
+    const path = requestUrl(request).pathname;
+    if (request.method !== "GET") commands.push(path);
+    if (path === "/api/v1/auth/session")
+      return Response.json(controlPlaneSessionFixture({ roles }));
+    if (path === "/api/v1/repository-attestations/github/start")
+      return Response.json({ error: "already_reviewed", ok: false }, { status: 409 });
+    return admittedResponse(request);
+  });
+  await userEvent.click(await screen.findByRole("button", { name: /^Open / }));
+  await userEvent.click(screen.getByRole("link", { name: "Workflows" }));
+  if (missing === "activate")
+    await userEvent.click(await screen.findByRole("button", { name: "Verify authority" }));
+  expect(await screen.findByText(`${missing} role required`)).toBeVisible();
+  expect(screen.queryByRole("button", { name: command })).not.toBeInTheDocument();
+  expect(commands).toEqual(
+    missing === "activate" ? ["/api/v1/repository-attestations/github/start"] : [],
+  );
 });
 
 test("does not treat a forged repository callback query as retained authority", async () => {

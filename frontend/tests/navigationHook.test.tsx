@@ -28,6 +28,7 @@ test("subview memory is scope-bound while history adopts the active URL", () => 
     dispatchEvent(new PopStateEvent("popstate"));
   });
   expect(result.current.route.economicsTab).toBeUndefined();
+  act(() => result.current.navigate({ ...result.current.route, economicsTab: "history" }));
   act(() =>
     result.current.navigate({
       ...result.current.route,
@@ -36,6 +37,7 @@ test("subview memory is scope-bound while history adopts the active URL", () => 
     }),
   );
   expect(location.search).toContain("activitySource=business");
+  expect(result.current.route.economicsTab).toBe("history");
   act(() =>
     result.current.navigate({
       ...result.current.route,

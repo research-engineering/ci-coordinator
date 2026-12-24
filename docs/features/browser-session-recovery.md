@@ -121,8 +121,9 @@ validation and its fixed `/workbench` destination unchanged. A same-tab
 credentials, fragments, unknown query fields, malformed records and old or
 future timestamps. The hint is at most 1 KiB, valid for ten minutes and consumed
 once after fresh authentication; neither display metadata nor command state is
-stored. Local economics subtabs and unsaved drafts are not restored by this
-bounded change.
+stored. The stored destination applies only to a bare `/workbench`: an explicit
+query opened after sign-in stays as it is. Local economics subtabs and unsaved
+drafts are not restored by this bounded change.
 
 Allow at most one automatic SSO attempt per two minutes per tab; retain the
 attempt timestamp after consuming the route. A recent, malformed or
