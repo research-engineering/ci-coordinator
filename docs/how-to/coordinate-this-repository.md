@@ -15,6 +15,11 @@ backend/.venv/bin/python -m scripts.self_ci_generate --write --refresh-proof-has
 backend/.venv/bin/python -m scripts.self_ci_generate --check
 ```
 
+A proof command that is added, changed or removed in a native job also needs the
+same edit in the admitted command table of `scripts/ci_matrix_risk_execution.py`.
+The refresh rejects a missing, replaced, conditional or failure-tolerant command
+instead of accepting its new hash.
+
 The native job bodies remain owned by
 `.github/workflows/python-persistence.yml`. The generator copies their current
 steps, matrices, runners, permissions, timeouts and artifact relationships. It

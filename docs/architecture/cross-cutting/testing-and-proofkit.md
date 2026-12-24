@@ -207,6 +207,16 @@ is committed. Provider checks add remote evidence; their absence leaves the
 repository in `local proof only` mode and MUST NOT be represented as provider
 or deployment readiness.
 
+The required gate observes job results, not the steps inside a job. Matrix
+admission therefore owns the exact proof commands of every required native job
+in `scripts/ci_matrix_risk_execution.py`. Each command MUST occur exactly once
+in its job, without a step condition or `continue-on-error`. A missing, replaced
+or suppressed command fails `scripts.ci_matrix check` and the derived proof
+refresh. Provisioning steps are not proof commands: losing one leaves a later
+command without its tool. The selective Proofkit routing step is event-scoped,
+and a separate test owns its exact condition. A native test classifies every
+command step as one of these, so a new proof step cannot stay unadmitted.
+
 Before any governed mutation witness executes, one bounded preflight MUST:
 
 - admit every configured suite as a non-empty finite inventory with positive

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 from ruamel.yaml import YAML
+from scripts.ci_matrix_contract import load_matrix
 from scripts.ci_matrix_risks import (
     CLASS_IDS,
     PROPERTY_IDS,
@@ -15,6 +16,7 @@ from scripts.ci_matrix_risks import (
     admit_assertion,
 )
 from scripts.proofkit_common import read_json_object
+from scripts.self_ci_source import NATIVE_PATH, admit_native_source
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -51,6 +53,68 @@ def test_native_watchdog_requires_prior_unsuppressed_GNU_admission(mutation: str
     yaml.dump(workflow, output)
     with pytest.raises(ValueError, match=r"risk execution command|GNU watchdog admission"):
         execution.native_execution_owner(ROOT, output.getvalue().encode())
+
+
+# Provisioning steps carry no proof of their own: a lost one leaves a later command without
+# its tool. The routing step is conditional by design and its exact condition has its own test.
+_STEPS_WITHOUT_COMMAND_ADMISSION = frozenset(
+    {
+        "Admit selective Proofkit routing",
+        "Install checksum-bound Hadolint",
+        "Install dependencies",
+        "Install locked Python dependencies",
+        "Install locked frontend dependencies",
+        "Install locked target-control build dependency",
+        "Install locked utility environment",
+        "Install pinned Go analyzer",
+        "Install the admitted browser provider",
+        "Install the admitted scanner for native falsifiers",
+        "Install the pinned mise binary",
+        "Install the selected Compose client",
+        "Prepare browser effect dependencies explicitly",
+        "Prepare exact module dependencies",
+        "Prepare isolated SSH transport witness",
+        "Record the actual Compose client",
+    }
+)
+
+
+@pytest.mark.parametrize("mutation", ["missing", "emptied", "conditional", "advisory"])
+def test_native_admission_rejects_each_lost_proof_command(mutation: str) -> None:
+    from scripts import ci_matrix_risk_execution as execution
+
+    profile, _ = load_matrix(ROOT)
+    native = admit_native_source((ROOT / NATIVE_PATH).read_bytes())
+    execution.admit_native_commands(profile, native.workflow)
+    provisioning: set[str] = set()
+    checked: list[str] = []
+    unnoticed: list[str] = []
+    for job_id, job in native.jobs.items():
+        steps = job.get("steps", [])
+        for index, step in enumerate(steps):
+            if "run" not in step:
+                continue
+            if step["name"] in _STEPS_WITHOUT_COMMAND_ADMISSION:
+                provisioning.add(step["name"])
+                continue
+            changed = {
+                "missing": [],
+                "emptied": [{**step, "run": "true"}],
+                "conditional": [{**step, "if": "github.event_name == 'never'"}],
+                "advisory": [{**step, "continue-on-error": True}],
+            }[mutation]
+            job["steps"] = [*steps[:index], *changed, *steps[index + 1 :]]
+            checked.append(f"{job_id}: {step['name']}")
+            try:
+                execution.admit_native_commands(profile, native.workflow)
+            except ValueError:
+                continue
+            finally:
+                job["steps"] = steps
+            unnoticed.append(checked[-1])
+    assert unnoticed == []
+    assert "repository-quality: Audit locked dependencies" in checked
+    assert provisioning == _STEPS_WITHOUT_COMMAND_ADMISSION
 
 
 def _profile() -> dict[str, object]:
