@@ -80,11 +80,14 @@ while any of these holds for the requested period and workflow:
 - a run created in the period still waits for its recheck.
 
 Gap rows are never deleted, so a recovered attempt resolves its gap. A gap from
-the original import names only its provider window, so it counts for every
-workflow and every period that window touches. A truncated window names no
-attempt and stays unresolved: a period that includes it has no forecast. A wider
-selection or a rescan restarts the backfill, so forecasts return only after it
-passes the period again. All four refuse a forecast rather than understate it.
+the original import names only its provider window, so until its exact attempt is
+retained it counts for every workflow and every period that window touches. An
+attempt retained partial, unavailable or conflicting states its own workflow and
+creation time, so its gap then counts only for a query that includes that run.
+A truncated window names no attempt and stays unresolved: a period that includes
+it has no forecast. A wider selection or a rescan restarts the backfill, so
+forecasts return only after it passes the period again. All four refuse a
+forecast rather than understate it.
 
 The verdict travels beside the snapshot and is not a published field. It does
 not suppress the slowdown signal: that signal compares means of observed jobs,

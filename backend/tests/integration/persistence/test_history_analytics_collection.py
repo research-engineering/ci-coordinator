@@ -157,7 +157,7 @@ async def _record_facts(
                 dataset, outcome = await store_history_statistics(
                     connection, dataset, fact, now=now
                 )
-                assert outcome in {"recorded", "refined"}
+                assert outcome in {"recorded", "refined", "conflict"}
             else:
                 dataset, stored = await store_history_gap(connection, dataset, fact, now=now)
                 assert stored == "recorded"
@@ -200,6 +200,46 @@ def test_forecast_waits_for_runs_that_collection_recorded_as_missing(
             report = await _report(engine, query)
             assert report.buckets[3].attempts == 20
             assert report.forecast.status == "available"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_an_incomplete_imported_attempt_blocks_only_forecasts_that_include_it(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        at = ARCHIVE_TIME + timedelta(days=30, hours=2)
+        jobs = tuple(_job(at, 600, job_id=job) for job in (1, 2, 3))
+        complete = _record(100001, workflow=405, created_at=at, jobs=jobs)
+        partial = ArchivedAttemptStatistics.model_validate(
+            complete.model_copy(update={"population": "partial", "jobs": jobs[:1]})
+        )
+        service = _collector(engine, _Provider((*_runs(), partial)))
+        query, other = _default_query(), _default_query(workflow_id=405)
+        every = _default_query(workflow_id=None)
+        next_day = ARCHIVE_TIME + timedelta(days=31)
+        try:
+            assert isinstance(
+                await history_store(engine).configure_history(history_command()), HistoryConfigured
+            )
+            await _import_until(engine, service, query.created_until)
+            store = TransactionalHistoryAnalyticsStore(lambda: PostgresPurposeUnitOfWork(engine))
+            assert (await _read(store, other)).collection_incomplete is True
+            assert (await _report(engine, every)).forecast.reason == "incomplete_daily_coverage"
+
+            forecast = (await _report(engine, query)).forecast
+            assert forecast.status == "available"
+            assert forecast.predicted_runner_ms == 7 * 3 * 600000
+            for later in (query, every):
+                later = later.model_copy(update={"created_from": next_day, "horizon_days": 1})
+                assert (await _report(engine, later)).forecast.status == "available"
+
+            await _record_facts(engine, complete)
+            assert (await _read(store, other)).collection_incomplete is False
+            assert (await _report(engine, every)).forecast.status == "available"
         finally:
             await engine.dispose()
 
@@ -397,6 +437,42 @@ def test_a_gap_counts_until_its_exact_attempt_is_retained_complete(
             assert await _incomplete(engine) is False
 
             await _record_facts(engine, _import_gap(inside))
+            assert await _incomplete(engine) is True
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_a_retained_attempt_that_is_not_complete_counts_for_its_workflow_and_day(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        first, end = ARCHIVE_TIME + timedelta(days=10), ARCHIVE_TIME + timedelta(days=20)
+        lost = {"population": "unavailable", "provider_job_total": None, "jobs": ()}
+        try:
+            assert isinstance(
+                await history_store(engine).configure_history(history_command()), HistoryConfigured
+            )
+            await _finish_import(engine)
+            for run, workflow, created_at, selected, every in (
+                (1, 404, first - timedelta(seconds=1), False, False),
+                (2, 404, end, False, False),
+                (3, 405, first, False, True),
+                (4, 404, first, True, True),
+            ):
+                await _record_facts(engine, _import_gap(created_at - timedelta(hours=12), run))
+                assert await _incomplete(engine) is True
+                record = _record(run, workflow=workflow, created_at=created_at)
+                await _record_facts(engine, record.model_copy(update=lost))
+                assert await _incomplete(engine) is selected
+                assert await _incomplete(engine, workflow_id=None) is every
+                await _record_facts(engine, record)
+                assert await _incomplete(engine, workflow_id=None) is False
+
+            contradiction = _record(4, created_at=first, jobs=(_job(first, 60),))
+            await _record_facts(engine, contradiction)
             assert await _incomplete(engine) is True
         finally:
             await engine.dispose()

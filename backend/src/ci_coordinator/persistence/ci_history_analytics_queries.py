@@ -120,7 +120,8 @@ def analytics_collection_incomplete(query: AnalyticsQuery) -> ColumnElement[bool
     """Whether the archive's own records show that runs of the requested period are missing.
 
     Gap rows are never deleted, so a gap counts only until its exact attempt is retained complete.
-    A gap of the original import names just its provider window, so it counts for every workflow.
+    A gap of the original import names just its provider window, so it counts for every workflow
+    until its attempt is retained; an incomplete attempt counts only where the query selects it.
     """
     scan = _canonical_json(ci_history_scans.c.state_canonical)
     cursor = scan["checkpoint"]["cursor"]
@@ -144,13 +145,21 @@ def analytics_collection_incomplete(query: AnalyticsQuery) -> ColumnElement[bool
         >= query.created_until,
     )
     gap = _canonical_json(ci_history_gaps.c.gap_canonical)
-    retained = _recorded(
+    attempts = ci_history_attempts.c
+    settled = _recorded(
         ci_history_attempts,
         query,
-        ci_history_attempts.c.workflow_run_id == cast(gap["workflowRunId"].astext, BigInteger),
-        ci_history_attempts.c.run_attempt == cast(gap["runAttempt"].astext, BigInteger),
-        ci_history_attempts.c.has_conflict.is_(False),
-        _canonical_json(ci_history_attempts.c.header_canonical)["population"].astext == "complete",
+        attempts.workflow_run_id == cast(gap["workflowRunId"].astext, BigInteger),
+        attempts.run_attempt == cast(gap["runAttempt"].astext, BigInteger),
+        or_(
+            and_(
+                attempts.has_conflict.is_(False),
+                _canonical_json(attempts.header_canonical)["population"].astext == "complete",
+            ),
+            attempts.run_created_at < query.created_from,
+            attempts.run_created_at >= query.created_until,
+            *(() if query.workflow_id is None else (attempts.workflow_id != query.workflow_id,)),
+        ),
     )
     unresolved_gap = _recorded(
         ci_history_gaps,
@@ -170,7 +179,7 @@ def analytics_collection_incomplete(query: AnalyticsQuery) -> ColumnElement[bool
                 == query.workflow_id,
             )
         ),
-        not_(retained),
+        not_(settled),
     )
     pending = _recorded(
         ci_history_rechecks,
