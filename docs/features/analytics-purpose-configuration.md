@@ -37,11 +37,14 @@ generation cannot replay or write into a replacement generation. Revisions reset
 only at generation boundaries; the current table has at most one row per scope.
 
 GET uses audit authorization and returns exact scope/generation plus either a
-current snapshot or missing settings. Analytics reads load the mapping inside
-their existing database context and recheck its monotonic identity after all
-aggregations, alongside the existing dataset revision check. A changed operand
-returns snapshot_changed. The operation neither calls a provider nor scans audit
-history; receipt lookup uses the existing indexed identity.
+current snapshot or missing settings. After loading the settings it rechecks only
+dataset state and generation: a concurrent import advances the data revision and
+usage, which these settings do not depend on, so it does not invalidate the read.
+Analytics reads load the mapping inside their existing database context and
+recheck its monotonic identity after all aggregations, alongside the existing
+dataset revision check. A changed operand returns snapshot_changed. The operation
+neither calls a provider nor scans audit history; receipt lookup uses the existing
+indexed identity.
 
 ## Complete Operands And Protected Observables
 

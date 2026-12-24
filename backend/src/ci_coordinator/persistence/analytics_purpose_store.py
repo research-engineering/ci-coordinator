@@ -173,7 +173,12 @@ class TransactionalPurposeSettingsStore:
                 if dataset.generation != query.generation:
                     return AnalyticsUnavailable(reason="generation_changed")
                 snapshot = await load_purpose_settings(connection, query)
-                if await load_history_dataset(connection, query.scope) != dataset:
+                current = await load_history_dataset(connection, query.scope)
+                # Imports advance the data revision and usage without touching these settings.
+                if current is None or (current.state, current.generation) != (
+                    dataset.state,
+                    dataset.generation,
+                ):
                     return AnalyticsUnavailable(reason="snapshot_changed")
                 return snapshot
         except (SQLAlchemyError, PersistenceError, ValueError) as error:
