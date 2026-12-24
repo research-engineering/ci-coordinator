@@ -22,6 +22,7 @@ from scripts.ci_matrix_inventory import classify_paths
 from scripts.ci_utility_checks import UtilityCommand
 from scripts.ci_utility_inventory import repository_paths
 from scripts.proofkit_common import read_json_object
+from scripts.quality_plan import load_quality_plan
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -89,6 +90,27 @@ def test_current_input_universe_has_predicate_specific_native_or_owned_dispositi
     assert rows["docs/images/repository-overview.png"].predicate.endswith(
         "image pixels are not analyzed"
     )
+
+
+def test_resource_dispositions_name_the_program_that_reads_the_input() -> None:
+    rows = input_dispositions(
+        ROOT, MatrixProfile.model_validate(_profile()), repository_paths(ROOT)
+    )
+    text_policy = load_quality_plan().commands["text.policy"].argv
+    for path in (
+        "LICENSE",
+        "NOTICE",
+        "docs/specs/ci-coordinator-release/SPDX-LICENSE.txt",
+        "backend/alembic/script.py.mako",
+    ):
+        assert rows[path].command_id == "text.policy"
+        assert rows[path].owner_path == f"{text_policy[2].replace('.', '/')}.py"
+    for path, command in (
+        (".env.example", "python.test"),
+        ("backend/src/ci_coordinator/py.typed", "python.package-check"),
+    ):
+        assert rows[path].command_id == command
+        assert Path(path).name in (ROOT / rows[path].owner_path).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

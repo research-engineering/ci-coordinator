@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from importlib.metadata import PackagePath
 from pathlib import Path
 
 import pytest
 from scripts import python_package_witness as witness
 from scripts.bounded_process import CommandResult
+from scripts.package_resource_inspection import _admit_typing_marker
 from scripts.python_package_witness import PackageWitnessError, _inspection_payload
 
 _VALID_INSPECTION = {
@@ -29,6 +31,13 @@ def test_package_inspection_accepts_complete_exact_resource_inventory() -> None:
         "/isolated/site-packages",
         counts,
     )
+
+
+def test_package_inspection_requires_the_typing_marker() -> None:
+    module, marker = (PackagePath(f"ci_coordinator/{name}") for name in ("__init__.py", "py.typed"))
+    _admit_typing_marker((module, marker))
+    with pytest.raises(RuntimeError, match="omitted the Python typing marker"):
+        _admit_typing_marker((module, PackagePath("ci_coordinator/api/py.typed")))
 
 
 def test_package_report_repeats_the_inspected_counts(
