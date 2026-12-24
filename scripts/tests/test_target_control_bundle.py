@@ -83,6 +83,21 @@ def test_write_and_check_use_exact_regular_bytes(tmp_path: Path) -> None:
     )
 
 
+def test_bundle_write_keeps_the_projection_readable(tmp_path: Path) -> None:
+    source_root = _copy_sources(tmp_path)
+    esbuild = str(_fake_esbuild(tmp_path))
+    bundle = tmp_path / "ci-coordinator.cjs"
+
+    write_bundle(source_root=source_root, bundle_path=bundle, esbuild=esbuild)
+    created = bundle.stat().st_mode & 0o777
+    bundle.write_bytes(b"stale\n")
+    bundle.chmod(0o664)
+    write_bundle(source_root=source_root, bundle_path=bundle, esbuild=esbuild)
+
+    assert (created, bundle.stat().st_mode & 0o777) == (0o644, 0o664)
+    assert check_bundle(source_root=source_root, bundle_path=bundle, esbuild=esbuild)
+
+
 @pytest.mark.parametrize("mutation", ["missing", "extra", "symlink"])
 def test_source_inventory_must_be_exact_regular_files(tmp_path: Path, mutation: str) -> None:
     source_root = _copy_sources(tmp_path)

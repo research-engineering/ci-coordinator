@@ -28,6 +28,7 @@ from ci_coordinator.target_artifacts import (
     write_artifacts,
 )
 from ci_coordinator.target_artifacts.cli import main
+from ci_coordinator.target_artifacts.workflow import write_exact_file
 
 ROOT = Path(__file__).resolve().parents[4]
 FIXTURE_DIRECTORY = ROOT / "fixtures" / "target-repository" / ".ci-coordinator"
@@ -246,6 +247,27 @@ def test_write_and_check_modes_detect_exact_byte_drift(tmp_path: Path) -> None:
 
     (output / "test-manifest.v1.json").write_text("{}\n")
     assert check_artifacts(output, rendered) == ("test-manifest.v1.json",)
+
+
+def test_rendered_artifacts_stay_readable_for_other_users(tmp_path: Path) -> None:
+    def modes() -> dict[str, int]:
+        return {path.name: path.stat().st_mode & 0o777 for path in tmp_path.iterdir()}
+
+    rendered = render_target_artifacts(parse_target_artifacts_source(SOURCE_PATH.read_bytes()))
+    write_artifacts(tmp_path, rendered)
+    assert modes() == dict.fromkeys(dict(rendered.by_filename()), 0o644)
+
+    control, trust_root = tmp_path / CONTROL_FILENAME, tmp_path / "plan-trust-root.v1.json"
+    control.write_bytes(b"stale\n")
+    control.chmod(0o664)
+    write_artifacts(tmp_path, rendered)
+    write_exact_file(trust_root, b"root\n")
+    assert modes() == {
+        **dict.fromkeys(dict(rendered.by_filename()), 0o644),
+        CONTROL_FILENAME: 0o664,
+        trust_root.name: 0o644,
+    }
+    assert check_artifacts(tmp_path, rendered) == ()
 
 
 def test_check_does_not_create_a_missing_output_directory(tmp_path: Path) -> None:

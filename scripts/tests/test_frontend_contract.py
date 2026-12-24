@@ -583,6 +583,17 @@ def test_contract_write_is_reproducible_and_check_detects_drift(tmp_path: Path) 
         check_contract(path)
 
 
+def test_contract_write_keeps_the_projection_readable(tmp_path: Path) -> None:
+    path = tmp_path / "workbench.openapi.json"
+
+    write_contract(path)
+    created = path.stat().st_mode & 0o777
+    path.chmod(0o664)
+    write_contract(path)
+
+    assert (created, path.stat().st_mode & 0o777) == (0o644, 0o664)
+
+
 def test_openapi_provenance_closes_every_imported_route_owner() -> None:
     repo_root = CONTRACT_PATH.parents[2]
     profile = json.loads((repo_root / "proofkit/repo-profile.json").read_bytes())
