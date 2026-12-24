@@ -190,6 +190,20 @@ test.each([
     "invalid-response",
   );
 });
+test("rejects a coherent later discovery page than the one requested", async () => {
+  const page = { ...economicsDiscovery(), pageNumber: 2, providerTotal: 101 };
+  expect(sourceDiscoverySchema.safeParse(page).success).toBe(true);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(page)),
+  );
+  expect(
+    (await discoverEconomicsSources({ ...DISCOVERY_INPUT, pageNumber: 2 }, ECONOMICS_CSRF)).kind,
+  ).toBe("ready");
+  expect((await discoverEconomicsSources(DISCOVERY_INPUT, ECONOMICS_CSRF)).kind).toBe(
+    "invalid-response",
+  );
+});
 test("rejects a discovered source whose identity is not the digest of its attempt", async () => {
   const page = economicsDiscovery([
     { ...economicsSource(), sourceId: economicsSource(4202).sourceId },

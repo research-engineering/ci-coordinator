@@ -23,6 +23,7 @@ import {
   governanceComparisonFixture,
   unbaselinedGovernanceComparisonFixture,
 } from "./governanceComparisonFixture";
+import { historyStatus } from "./historyFixture";
 
 afterEach(() => {
   sessionStorage.clear();
@@ -807,6 +808,60 @@ test("invalidates personalized repository evidence after logout", async () => {
   expect(await screen.findByText(/Repositories authentication required/)).toBeVisible();
   expect(screen.queryByText("ci-coordinator")).not.toBeInTheDocument();
   expect(installationCalls).toBeGreaterThanOrEqual(2);
+});
+
+test("a selected repository label does not survive the authority that disclosed it", async () => {
+  let signedOut = false;
+  renderApp(async (request) => {
+    const path = requestUrl(request).pathname;
+    if (path === "/api/v1/auth/keycloak/logout") {
+      signedOut = true;
+      return Response.json({ ok: true, redirectUrl: "/workbench" });
+    }
+    if (path === "/api/v1/auth/session" && !signedOut)
+      return Response.json(controlPlaneSessionFixture());
+    return admittedResponse(request);
+  });
+  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  const navigation = screen.getByRole("navigation", { name: "Primary navigation" });
+  expect(within(navigation).getByText("example-org/ci-coordinator")).toBeVisible();
+
+  await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+  expect(await within(navigation).findByText("Repository 1")).toBeVisible();
+  expect(within(navigation).queryByText("example-org/ci-coordinator")).not.toBeInTheDocument();
+});
+
+test("selected repository metadata does not follow navigation to another repository", async () => {
+  renderApp(async (request) => {
+    const path = requestUrl(request).pathname;
+    const read = path.match(/^\/api\/v2\/economics\/repositories\/1\/([12])\/history$/);
+    if (read) return Response.json({ ...historyStatus(null), repositoryId: Number(read[1]) });
+    if (path === "/api/v1/workbench/repositories/1/2")
+      return Response.json(workbenchFixture({ scope: { installationId: 1, repositoryId: 2 } }));
+    return admittedResponse(request);
+  });
+  const openHistory = (repositoryId: number) =>
+    act(async () => {
+      history.pushState(
+        null,
+        "",
+        `/workbench?installationId=1&repositoryId=${repositoryId}&limit=10` +
+          "&view=economics&economicsTab=history",
+      );
+      dispatchEvent(new PopStateEvent("popstate"));
+    });
+  await userEvent.click(await screen.findByRole("button", { name: "Open" }));
+  const navigation = screen.getByRole("navigation", { name: "Primary navigation" });
+
+  await openHistory(1);
+  const shortcut = { name: "Use repository creation date (2020-01-01)" };
+  expect(await screen.findByRole("button", shortcut)).toBeVisible();
+  expect(within(navigation).getByText("example-org/ci-coordinator")).toBeVisible();
+
+  await openHistory(2);
+  expect(await screen.findByLabelText("Import runs created since (UTC)")).toBeVisible();
+  expect(screen.queryByRole("button", shortcut)).not.toBeInTheDocument();
+  expect(within(navigation).getByText("Repository 2")).toBeVisible();
 });
 
 test("invalidates personalized repository evidence at session expiry", async () => {

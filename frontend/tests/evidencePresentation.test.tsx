@@ -5,6 +5,7 @@ import { IdentityDisclosure } from "../src/components/IdentityDisclosure";
 import { StatePanel } from "../src/components/StatePanel";
 import { shortIdentity } from "../src/domain/format";
 import { EconomicsError } from "../src/features/ciEconomics/EconomicsControls";
+import { WorkbenchEvidence } from "../src/features/workbench/WorkbenchEvidence";
 import { WorkbenchSummary } from "../src/features/workbench/WorkbenchSummary";
 import { workbenchFixture } from "./fixture";
 
@@ -42,6 +43,27 @@ test("ledger revisions are identifiers, not grouped quantities", () => {
   expect(screen.getByText("1284")).toBeVisible();
   expect(screen.queryByText("1,284")).not.toBeInTheDocument();
 });
+
+test.each(["plans", "runs", "overrides", "configEpochs", "auditEvents"] as const)(
+  "truncation of %s is disclosed in the summary and only in its own section",
+  (section) => {
+    const complete = workbenchFixture();
+    const truncated = workbenchFixture({ truncated: { ...complete.truncated, [section]: true } });
+    const warning = "One or more sections reached the requested item limit.";
+
+    const summary = render(<WorkbenchSummary snapshot={complete} />);
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
+    summary.rerender(<WorkbenchSummary snapshot={truncated} />);
+    expect(screen.getByRole("status")).toHaveTextContent(warning);
+
+    const sections = Object.keys(complete.truncated) as (keyof typeof complete.truncated)[];
+    for (const shown of sections) {
+      const evidence = render(<WorkbenchEvidence snapshot={truncated} section={shown} />);
+      expect(screen.queryAllByText("truncated")).toHaveLength(shown === section ? 1 : 0);
+      evidence.unmount();
+    }
+  },
+);
 
 test("unvalidated repository data offers recovery without claiming success", async () => {
   const retry = vi.fn();

@@ -89,7 +89,24 @@ test.each([
   expect(activityPageSchema.safeParse(page).success).toBe(false);
 });
 
-test.each(["installation", "repository", "actor", "window", "event hash"])(
+test("a coherent page cannot exceed the requested limit", async () => {
+  const query = activityQuery("business");
+  const page = activityPage(query);
+  const [first] = page.items;
+  if (!first) throw new Error("fixture activity row missing");
+  page.items.push({ ...first, sequence: first.sequence - 1 });
+  expect(activityPageSchema.safeParse(page).success).toBe(true);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(page)),
+  );
+  const read = (limit: number) =>
+    fetchActivity({ ...query, limit }, null, new AbortController().signal);
+  expect((await read(2)).kind).toBe("ready");
+  expect((await read(1)).kind).toBe("invalid-response");
+});
+
+test.each(["installation", "repository", "actor", "window", "window end", "event hash"])(
   "business response binds %s",
   async (change) => {
     const query = activityQuery("business");
@@ -99,6 +116,7 @@ test.each(["installation", "repository", "actor", "window", "event hash"])(
     if (change === "actor") query.actor = `keycloak-human:v1:${"d".repeat(64)}`;
     if (change === "window" && page.items[0])
       page.items[0].occurredAt = "2026-09-09T23:59:59.999999Z";
+    if (change === "window end" && page.items[0]) page.items[0].occurredAt = query.until;
     if (change === "event hash" && page.items[0]) page.items[0].eventHash = "d".repeat(64);
     vi.stubGlobal(
       "fetch",
