@@ -129,6 +129,10 @@ Each source is revalidated before transferring its hint. Source fingerprint,
 independent query columns, canonical body and retained lifetime must agree.
 No SQL transaction spans provider I/O.
 
+The joined source table belongs to the economics evidence capability, not to
+the archive. Before a transfer reads it, the same fenced transaction must also
+admit that capability. Archive reads and other history work do not require it.
+
 Use generation-based pending indexes, with separate scope and scope/workflow
 access paths. An initial pending generation is zero; transferred generation
 is a positive exact dataset generation. Query only pending generations below

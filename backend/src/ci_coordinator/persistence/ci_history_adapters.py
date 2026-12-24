@@ -185,6 +185,7 @@ class TransactionalHistoryStore:
     async def transfer_deliveries(self, scope: RepositoryScope) -> HistoryDeliveryTransfer:
         try:
             async with self._transaction() as transaction:
+                await transaction.admit_delivery_sources()
                 result = await transfer_history_deliveries(transaction.history_connection, scope)
                 if result.transferred_count:
                     await transaction.commit()

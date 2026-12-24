@@ -690,6 +690,12 @@ def ci_history_requirements(profile: CompatibilityProfile) -> tuple[CapabilityDe
     )
 
 
+def ci_history_delivery_source_requirements(
+    profile: CompatibilityProfile,
+) -> tuple[CapabilityDeclaration, ...]:
+    return required_capabilities(profile, (CI_ECONOMICS_EVIDENCE_V4.declaration(),))
+
+
 def webhook_ingestion_requirements(
     profile: CompatibilityProfile,
 ) -> tuple[CapabilityDeclaration, ...]:
