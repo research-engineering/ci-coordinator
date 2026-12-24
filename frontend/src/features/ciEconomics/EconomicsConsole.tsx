@@ -73,6 +73,15 @@ function ScopedEconomicsConsole({
   const [comparison, setComparison] = useState<ComparisonSelection>({});
   const registration = useSourceRegistration(session);
   const buttons = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
+  useEffect(() => {
+    const button = buttons.current[tab];
+    const strip = button?.parentElement;
+    if (!active || !button || !strip) return;
+    // Center the tab in its own strip; scrollIntoView could also scroll the page.
+    const item = button.getBoundingClientRect();
+    const view = strip.getBoundingClientRect();
+    strip.scrollLeft += (item.left + item.right - view.left - view.right) / 2;
+  }, [active, tab]);
   function selectTab(next: Tab) {
     onSelectTab(next);
   }

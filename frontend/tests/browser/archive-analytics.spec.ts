@@ -246,6 +246,12 @@ test("archive and analytics remain readable, scoped and accessible in the produc
   await expect(
     page.getByRole("cell", { name: "10 Sep 2026, 09:00:00 UTC", exact: true }),
   ).toBeVisible();
+  const archiveRefresh = page
+    .getByRole("region", { name: "Retained runs", exact: true })
+    .getByRole("button", { name: "Refresh evidence", exact: true });
+  const refreshSize = await archiveRefresh.boundingBox();
+  expect.soft(refreshSize?.width).toBeCloseTo(36, 1);
+  expect.soft(refreshSize?.height).toBeCloseTo(36, 1);
   await page.getByRole("button", { name: /#101/ }).click();
   await expect.soft(page.getByRole("cell", { name: "Ruff #301", exact: true })).toBeVisible();
   const viewport = page.getByRole("region", { name: "Retained job table", exact: true });
