@@ -13,8 +13,9 @@ import uvicorn
 class RuntimeServer(uvicorn.Server):
     """Withdraw application startup on a signal instead of finishing it and opening the listener.
 
-    Uvicorn only records a signal that arrives before its main loop. A withdrawn startup drains
-    through the lifespan, and Uvicorn then re-raises the signal exactly as after a normal stop.
+    Uvicorn only records a signal that arrives before its main loop. Here the signal also marks the
+    lifespan as exiting, which Uvicorn checks right before it opens the listener. The application
+    drains through the lifespan, and Uvicorn re-raises the signal exactly as after a normal stop.
     """
 
     def __init__(
@@ -35,10 +36,14 @@ class RuntimeServer(uvicorn.Server):
         except SystemExit:
             if not self.should_exit:
                 raise
+            await self.lifespan.shutdown()
         finally:
             self._startup_loop = None
 
     def handle_exit(self, sig: int, frame: FrameType | None) -> None:
         super().handle_exit(sig, frame)
-        if self._startup_loop is not None and self._withdraw_startup is not None:
+        if self._startup_loop is None:
+            return
+        self.lifespan.should_exit = True
+        if self._withdraw_startup is not None:
             self._startup_loop.call_soon_threadsafe(self._withdraw_startup)

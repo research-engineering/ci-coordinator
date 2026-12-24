@@ -132,11 +132,14 @@ returns a redacted rejection; the original failure remains primary.
 The ASGI lifespan yields only after one reconciliation round succeeds within
 the admitted startup timeout. First-round failure, scheduler failure, stop, or
 timeout raises a redacted startup error and drains before any route is served.
-`SIGTERM` or `SIGINT` before the listener opens withdraws the startup: the
-running preparation or first round is cancelled, the owned resources drain
-within the cleanup partition, and no listener opens. The process then ends by
-that signal, exactly as after a normal stop. A startup that fails on its own
-still exits with status 3.
+`SIGTERM` or `SIGINT` during the ASGI startup withdraws it: a running
+preparation or first round is cancelled, the owned resources drain within the
+cleanup partition, and no listener opens. This includes a signal that arrives
+after the startup outcome is published, up to the last check before Uvicorn
+creates the listener. A signal after that check takes the normal stop: a
+listener that is just being opened closes again without entering the serving
+loop. In both cases the process then ends by that signal. A startup that fails
+on its own still exits with status 3.
 A later failed round makes readiness false until a successful recovery round.
 Readiness samples background health after its asynchronous dependency probes,
 which defines one final-observation linearization point. Periodic cadence begins
@@ -305,7 +308,7 @@ RuntimeDependencyConfigurationError -> redacted runtime_dependencies_unavailable
 InvalidEntrypointEvidence -> process exits 2 with a resource category only
 DisabledRuntime -> liveness 200; readiness 503; no mutable or planning route
 InitialReconciliationFailureOrTimeout -> ASGI startup rejected; no route served; exit 3
-TerminationSignalBeforeListener -> startup withdrawn and drained; ends by that signal
+TerminationSignalDuringStartup -> drained without a listener; ends by that signal
 NonEnforcingDependencyFailure -> readiness false or typed unavailable/FullCI-safe response
 InvalidProductionAdmission -> process exits 2 with production_admission_unavailable
 ```
@@ -327,7 +330,7 @@ secret, bearer token, raw request body, or stack trace.
   ephemeral;
 - non-enforcing mode serves before its first successful reconciliation round;
 - shutdown wins before first-round publication but startup is still admitted;
-- a termination signal arrives during startup and the listener still opens;
+- a termination signal arrives during the ASGI startup and a listener still opens;
 - concurrent close changes startup state but lifespan later reactivates it;
 - a failed periodic round leaves readiness true before a recovery succeeds;
 - readiness returns success from a background-health sample taken before a

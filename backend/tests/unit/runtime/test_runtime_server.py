@@ -4,7 +4,8 @@ import asyncio
 import os
 import signal
 import socket
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from typing import cast
 
 import pytest
@@ -50,6 +51,23 @@ class _FirstRound:
     async def stop(self) -> bool:
         self._events.append("background-stop")
         return True
+
+
+class _SignallingReadiness:
+    """Signal the process after the startup outcome is published, before Uvicorn binds."""
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def activate(self) -> None:
+        self._events.append("published")
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    def stop(self) -> None:
+        self._events.append("readiness-stop")
+
+    async def drain(self) -> None:
+        self._events.append("readiness-drain")
 
 
 @pytest.fixture
@@ -130,6 +148,49 @@ def test_signal_before_the_lifespan_never_starts_the_application(
     _serve(server)
 
     assert events == []
+    assert not server.started and not hasattr(server, "servers")
+    assert received_signals == [signal.SIGTERM]
+
+
+def test_signal_after_the_published_startup_still_opens_no_listener(
+    received_signals: list[int],
+) -> None:
+    events: list[str] = []
+    server, resources = _server(events)
+    resources.bind_readiness(_SignallingReadiness(events))
+
+    _serve(server)
+
+    assert events == [
+        "first-round",
+        "published",
+        "readiness-stop",
+        "readiness-drain",
+        *_DRAINED,
+    ]
+    assert not resources.is_open
+    assert not server.started and not hasattr(server, "servers")
+    assert received_signals == [signal.SIGTERM]
+
+
+def test_signal_during_a_startup_without_withdrawal_drains_it_without_a_listener(
+    received_signals: list[int],
+) -> None:
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        os.kill(os.getpid(), signal.SIGTERM)
+        events.append("started")
+        yield
+        events.append("drained")
+
+    config = uvicorn.Config(FastAPI(lifespan=lifespan), access_log=False, log_config=None)
+    server = RuntimeServer(config, withdraw_startup=None)
+
+    _serve(server)
+
+    assert events == ["started", "drained"]
     assert not server.started and not hasattr(server, "servers")
     assert received_signals == [signal.SIGTERM]
 
