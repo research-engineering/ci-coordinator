@@ -527,7 +527,7 @@ def _request_admission_policies(
             RequestAdmissionPolicy(
                 path=path,
                 methods=frozenset({"GET"}),
-                overload_response={"ok": False, "error": "unavailable"},
+                overload_response={"ok": False, "error": "overloaded"},
                 timeout_response={"ok": False, "error": "unavailable"},
                 concurrency_limit=CI_ECONOMICS_REQUEST_CONCURRENCY_LIMIT,
                 admission_key="ci_economics_query",

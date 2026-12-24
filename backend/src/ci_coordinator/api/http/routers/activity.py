@@ -56,7 +56,7 @@ ACTIVITY_REQUEST_LIMITS = tuple(
     RequestAdmissionPolicy(
         path=path,
         methods=frozenset({"GET"}),
-        overload_response={"ok": False, "error": "unavailable"},
+        overload_response={"ok": False, "error": "overloaded"},
         timeout_response={"ok": False, "error": "unavailable"},
         concurrency_limit=4,
         admission_key="administrator_activity",

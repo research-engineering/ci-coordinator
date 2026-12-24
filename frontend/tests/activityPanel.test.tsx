@@ -75,6 +75,17 @@ test("source replacement aborts old reads and never displays their late rows", a
   expect(screen.queryByRole("table", { name: "Retained access events" })).not.toBeInTheDocument();
 });
 
+test("a busy activity service is told apart from a failed one", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ ok: false, error: "overloaded" }, { status: 503 })),
+  );
+  render(<ActivityPanel scope={undefined} />);
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Activity busy");
+  expect(alert).toHaveTextContent("Too many activity reads are running. Retry shortly.");
+});
+
 test("export failure is explicit, bounded and never silently retried", async () => {
   const fetch = vi.fn(async (request: Request) =>
     new URL(request.url).pathname.endsWith("/export")

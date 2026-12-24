@@ -906,7 +906,7 @@ export interface components {
              * Error
              * @enum {string}
              */
-            readonly error: "invalid_request" | "unauthenticated" | "forbidden" | "unavailable";
+            readonly error: "invalid_request" | "unauthenticated" | "forbidden" | "overloaded" | "unavailable";
             /**
              * Ok
              * @default false
@@ -1425,7 +1425,7 @@ export interface components {
             readonly totalJobCount: number;
         };
         /** @enum {string} */
-        readonly CiEconomicsErrorCode: "unauthenticated" | "forbidden" | "not_found" | "unavailable";
+        readonly CiEconomicsErrorCode: "unauthenticated" | "forbidden" | "not_found" | "overloaded" | "unavailable";
         /** CiEconomicsErrorResponse */
         readonly CiEconomicsErrorResponse: {
             readonly error: components["schemas"]["CiEconomicsErrorCode"];

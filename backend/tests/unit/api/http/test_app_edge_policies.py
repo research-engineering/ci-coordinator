@@ -39,7 +39,9 @@ from ci_coordinator.api.http.routers.control_plane_identity import (
 from ci_coordinator.api.http.routers.observability import (
     HEALTH_PATH,
     METRICS_PATH,
+    READINESS_PATH,
     VERSIONED_HEALTH_PATH,
+    VERSIONED_READINESS_PATH,
 )
 from ci_coordinator.api.http.routers.repository_attestations import (
     REPOSITORY_ATTESTATION_CALLBACK_PATH,
@@ -229,6 +231,23 @@ def test_every_operation_has_a_concurrency_bound_or_a_named_exception() -> None:
     }
 
     assert set(_OPERATIONS) - bounded == _OPERATIONS_WITHOUT_AN_EDGE_CONCURRENCY_BOUND
+
+
+def test_only_public_readiness_hides_overload_behind_its_timeout_answer() -> None:
+    bounded = [
+        policy
+        for policy in _request_admission_policies(_ROUTES)
+        if policy.concurrency_limit is not None
+    ]
+
+    assert {
+        policy.path for policy in bounded if policy.overload_response == policy.timeout_response
+    } == {READINESS_PATH, VERSIONED_READINESS_PATH}
+    assert {
+        (policy.overload_response["error"], policy.timeout_response["error"])
+        for policy in bounded
+        if policy.path not in {READINESS_PATH, VERSIONED_READINESS_PATH}
+    } == {("overloaded", "unavailable")}
 
 
 @pytest.mark.parametrize("operation", _OPERATIONS, ids=" ".join)

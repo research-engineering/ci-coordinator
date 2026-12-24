@@ -302,10 +302,11 @@ lookups itself, and public browser navigation is rate-limited. Operator console
 reads form two classes of four concurrent requests: the repository snapshot and
 active baseline share the retained-state class; the installation and repository
 catalogs, governance observation and governance comparison share the GitHub-backed
-class. Their overload answer is `503` with `overloaded`, distinct from
-`unavailable` for an expired deadline or an unobservable provider. Both bodies
-satisfy the route's published error schema, including its nullable
-`retryAfterSeconds` where the schema has one.
+class. Every class, including the economics and activity reads, answers overload
+with `503` and `overloaded`, distinct from `unavailable` for an expired deadline
+or an unobservable provider. Public readiness is the exception: it discloses only
+`not_ready`. Both bodies satisfy the route's published error schema, including its
+nullable `retryAfterSeconds` where the schema has one.
 
 Native JSON and model validation run synchronously on the event loop, where the
 request deadline cannot interrupt them, and allocate one error per unknown

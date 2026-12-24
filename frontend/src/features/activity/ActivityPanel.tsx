@@ -294,12 +294,16 @@ function ActivityResults({ query }: { readonly query: ActivityQuery }) {
               ? "Authentication required"
               : result.kind === "forbidden"
                 ? "Activity access denied"
-                : "Activity could not be loaded"}
+                : result.kind === "overloaded"
+                  ? "Activity busy"
+                  : "Activity could not be loaded"}
           </strong>
           <p>
             {result.kind === "invalid-response"
               ? "The response or continuation could not be validated. Refresh the first page."
-              : "Refresh the page after checking your session and activity access."}
+              : result.kind === "overloaded"
+                ? "Too many activity reads are running. Retry shortly."
+                : "Refresh the page after checking your session and activity access."}
           </p>
           <button type="button" className="button button--secondary" onClick={restart}>
             <RefreshCw aria-hidden="true" className="button-icon" />
