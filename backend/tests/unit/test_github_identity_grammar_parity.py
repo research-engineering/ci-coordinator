@@ -18,6 +18,12 @@ from ci_coordinator.runtime_settings import contracts as runtime_contracts
 _OWNER = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"
 _REPOSITORY = r"[A-Za-z0-9_.-]{1,100}"
 _WORKFLOW_PATH = r"\.github/workflows/[^/\\]+\.ya?ml"
+# These published versions also admit a backslash and keep their domain; their decoders reject it.
+_WIDER_PUBLISHED_WORKFLOW_PATH = r"\.github/workflows/[^/]+\.ya?ml"
+_WIDER_PUBLISHED_SCHEMAS = (
+    "target-artifacts-source.schema.v1.json",
+    "target-execution-registry.schema.v1.json",
+)
 _SCHEMA_DIRECTORY = Path(__file__).resolve().parents[3] / "docs/specs/ci-coordinator-runtime"
 
 
@@ -64,7 +70,7 @@ def test_package_local_grammars_are_identical(
     assert {(copy.pattern, copy.flags) for copy in copies} == {(expected, re.UNICODE)}
 
 
-def test_published_workflow_path_schemas_use_the_decoder_grammar() -> None:
+def test_workflow_path_schemas_use_the_decoder_grammar_or_their_published_one() -> None:
     schemas = {
         path.name: tuple(
             pattern
@@ -74,11 +80,13 @@ def test_published_workflow_path_schemas_use_the_decoder_grammar() -> None:
         for path in _SCHEMA_DIRECTORY.glob("*.schema.v*.json")
     }
 
-    assert schemas["target-artifacts-source.schema.v1.json"]
-    assert schemas["target-execution-registry.schema.v1.json"]
+    assert all(schemas[name] for name in _WIDER_PUBLISHED_SCHEMAS)
     for name, patterns in schemas.items():
+        grammar = (
+            _WIDER_PUBLISHED_WORKFLOW_PATH if name in _WIDER_PUBLISHED_SCHEMAS else _WORKFLOW_PATH
+        )
         for pattern in patterns:
-            assert _WORKFLOW_PATH in pattern, name
+            assert grammar in pattern, name
 
 
 def _patterns(value: object) -> Iterator[str]:
