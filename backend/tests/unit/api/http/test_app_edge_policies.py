@@ -273,6 +273,9 @@ def test_every_edge_owned_answer_matches_the_published_contract(operation: tuple
             (503, body_limit.overload_response),
             (503, body_limit.timeout_response),
         ]
+        rejection = None if body_limit.reject_headers is None else body_limit.reject_headers(())
+        if rejection is not None:
+            answers.append(rejection)
     if public_limit is not None:
         answers.append((429, public_limit.rejection_response))
 

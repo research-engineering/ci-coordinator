@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from typing import Literal, Never, cast
+from typing import Literal, Never
 
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
 
-from ci_coordinator.api.http.body_limits import BodyLimitPolicy
+from ci_coordinator.api.http.body_limits import BodyLimitPolicy, HeaderRejection, RawHeaders
 from ci_coordinator.api.http.contracts import ErrorBody
 from ci_coordinator.api.http.dependencies import GitHubWebhookRouteDependencies
 from ci_coordinator.api.http.model_contracts import ResponseModel
@@ -27,7 +27,7 @@ from ci_coordinator.github_ingestion import (
     WorkflowRunObservation,
     load_bundled_profile,
 )
-from ci_coordinator.identity_admission import RejectedIdentity
+from ci_coordinator.identity_admission import RejectedIdentity, has_canonical_webhook_signature
 
 GITHUB_WEBHOOK_PATH = "/webhooks/github"
 _IDENTITY_HEADER_NAMES = frozenset({"x-github-delivery", "x-github-event", "x-hub-signature-256"})
@@ -41,7 +41,14 @@ def github_webhook_body_limit() -> BodyLimitPolicy:
         too_large_response={"ok": False, "error": "request body too large"},
         overload_response={"ok": False, "error": "webhook ingestion overloaded"},
         timeout_response={"ok": False, "error": "webhook ingestion unavailable"},
+        reject_headers=_reject_unsigned_delivery,
     )
+
+
+def _reject_unsigned_delivery(headers: RawHeaders) -> HeaderRejection | None:
+    if has_canonical_webhook_signature(_duplicate_capable_headers(headers)):
+        return None
+    return status.HTTP_401_UNAUTHORIZED, {"ok": False, "error": "invalid signature"}
 
 
 type WebhookErrorMessage = Literal[
@@ -135,7 +142,7 @@ def create_github_webhooks_router(
         },
     )
     async def github_webhook(request: Request) -> JSONResponse:
-        headers = _duplicate_capable_headers(request)
+        headers = _duplicate_capable_headers(request.scope.get("headers", ()))
         if headers.get("content-type") != ("application/json",) or "content-encoding" in headers:
             return _error_response(status.HTTP_400_BAD_REQUEST, "invalid webhook")
         raw_body = await request.body()
@@ -156,9 +163,8 @@ def create_github_webhooks_router(
     return router
 
 
-def _duplicate_capable_headers(request: Request) -> dict[str, tuple[str, ...]]:
+def _duplicate_capable_headers(raw_headers: RawHeaders) -> dict[str, tuple[str, ...]]:
     # ASGI preserves field lines that higher-level header mappings may coalesce.
-    raw_headers = cast(list[tuple[bytes, bytes]], request.scope.get("headers", []))
     values_by_name: dict[str, list[str]] = {}
     for raw_name, raw_value in raw_headers:
         name = raw_name.decode("latin-1").lower()

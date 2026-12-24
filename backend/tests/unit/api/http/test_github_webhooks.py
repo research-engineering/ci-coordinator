@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -8,6 +9,7 @@ from hashlib import sha256
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.types import Message, Scope
 
 from ci_coordinator.api.http.app import create_app
 from ci_coordinator.api.http.dependencies import (
@@ -105,24 +107,17 @@ def test_admitted_media_invokes_ingress_once_with_exact_headers_and_body() -> No
     assert ingress.commands[0].raw_body == raw_body
 
 
-def test_duplicate_signature_lines_are_preserved_for_identity_admission() -> None:
+def test_duplicate_header_lines_are_preserved_for_identity_admission() -> None:
     raw_body = b'{"secret":"must-not-enter-ingestion"}'
     app, ingress = mounted_app(
         RejectedIdentity(
-            reason_code="ambiguous_webhook_signature",
+            reason_code="ambiguous_webhook_delivery",
             message="redacted",
             verified_at=NOW,
             verifier_version="test",
         )
     )
-    signature = webhook_signature(raw_body)
-    headers = [
-        ("content-type", "application/json"),
-        ("x-github-delivery", "delivery-1"),
-        ("x-github-event", "push"),
-        ("x-hub-signature-256", signature),
-        ("x-hub-signature-256", signature),
-    ]
+    headers = [*signed_headers(raw_body), ("x-github-delivery", "delivery-2")]
 
     with TestClient(app) as client:
         response = client.post("/webhooks/github", content=raw_body, headers=headers)
@@ -130,12 +125,66 @@ def test_duplicate_signature_lines_are_preserved_for_identity_admission() -> Non
     assert response.status_code == 401
     assert response.json() == {"ok": False, "error": "invalid signature"}
     assert len(ingress.commands) == 1
-    assert ingress.commands[0].headers[-1] == (
-        "x-hub-signature-256",
-        (signature, signature),
-    )
-    assert signature not in response.text
+    assert ingress.commands[0].headers[0] == ("x-github-delivery", ("delivery-1", "delivery-2"))
+    assert webhook_signature(raw_body) not in response.text
     assert "must-not-enter-ingestion" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("signatures", "admitted"),
+    [
+        ((), False),
+        ((b"",), False),
+        ((b"sha256=" + b"a" * 63,), False),
+        ((b"sha256=" + b"A" * 64,), False),
+        ((b"sha1=" + b"a" * 64,), False),
+        ((b"sha256=" + b"\xe0" * 64,), False),
+        ((b"sha256=" + b"a" * 64, b"sha256=" + b"a" * 64), False),
+        ((b"sha256=" + b"a" * 64,), True),
+    ],
+    ids=["absent", "empty", "short", "uppercase", "prefix", "non-ascii", "repeated", "canonical"],
+)
+def test_delivery_without_one_canonical_signature_is_rejected_before_its_body_is_read(
+    signatures: tuple[bytes, ...], admitted: bool
+) -> None:
+    app, ingress = mounted_app(seed_result(b"{}"))
+    received = 0
+    sent: list[Message] = []
+    scope: Scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "scheme": "https",
+        "method": "POST",
+        "path": "/webhooks/github",
+        "raw_path": b"/webhooks/github",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"x-github-delivery", b"delivery-1"),
+            (b"x-github-event", b"push"),
+            *((b"X-Hub-Signature-256", signature) for signature in signatures),
+        ],
+        "client": ("192.0.2.1", 1),
+        "server": ("ci.example.test", 443),
+    }
+
+    async def receive() -> Message:
+        nonlocal received
+        received += 1
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    asyncio.run(app(scope, receive, send))
+
+    assert received == len(ingress.commands) == int(admitted)
+    assert sent[0]["status"] == (200 if admitted else 401)
+    if not admitted:
+        assert (b"cache-control", b"no-store") in sent[0]["headers"]
+        assert sent[1]["body"] == b'{"ok":false,"error":"invalid signature"}'
 
 
 @pytest.mark.parametrize(

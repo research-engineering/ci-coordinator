@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -23,6 +23,9 @@ _ASCII_ZERO: Final = ord("0")
 _INVALID_CONTENT_LENGTH: Final = -1
 _BODY_READ_CHECKPOINT_MESSAGES: Final = 64
 
+type RawHeaders = Sequence[tuple[bytes, bytes]]
+type HeaderRejection = tuple[int, Mapping[str, object]]
+
 
 @dataclass(frozen=True, slots=True)
 class BodyLimitPolicy:
@@ -33,6 +36,8 @@ class BodyLimitPolicy:
     overload_response: Mapping[str, object]
     timeout_response: Mapping[str, object]
     methods: frozenset[str] = frozenset({"POST"})
+    # Rejects a request whose header lines alone prove that its body cannot be admitted.
+    reject_headers: Callable[[RawHeaders], HeaderRejection | None] | None = None
 
     def __post_init__(self) -> None:
         if type(self.path) is not str or not self.path.startswith("/"):
@@ -97,6 +102,14 @@ class RequestBodyLimitMiddleware:
         if content_length is not None and content_length > policy.maximum_body_bytes:
             await _send_json(send, 413, policy.too_large_response)
             return
+        rejection = (
+            None
+            if policy.reject_headers is None
+            else policy.reject_headers(scope.get("headers", ()))
+        )
+        if rejection is not None:
+            await _send_json(send, *rejection)
+            return
         path_lease = self._admissions[policy.path].try_acquire()
         if path_lease is None:
             await _send_json(send, 503, policy.overload_response)
@@ -149,7 +162,7 @@ class RequestBodyLimitMiddleware:
 
 
 def _bounded_content_length(
-    headers: Sequence[tuple[bytes, bytes]],
+    headers: RawHeaders,
     maximum_body_bytes: int,
 ) -> int | None:
     """Return absent, invalid, admitted, or one bounded oversized sentinel."""

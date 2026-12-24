@@ -224,8 +224,12 @@ AuthenticatorAccepts(authorization, P) without P
 This order is necessary because a cryptographically valid token is insufficient
 unless its claims bind the same immutable run identity consumed by issuance.
 
-`POST /webhooks/github` applies the profile-owned raw-body maximum before
-signature verification, preserves the received bytes and duplicate header
+`POST /webhooks/github` first requires exactly one canonical signature field
+line. A delivery without it receives the typed `401` before any body byte is read
+and before it can occupy a body lane or the verification worker. This is a shape
+check only: a well-formed but wrong signature still costs one bounded body read
+and one verification. The route then applies the profile-owned raw-body maximum
+before signature verification, preserves the received bytes and duplicate header
 field-lines, rejects any `Content-Encoding`, and admits only the exact JSON
 media contract. Signature verification, body hashing, strict JSON parsing,
 event-family binding, and normalization execute in one cancellable no-queue
