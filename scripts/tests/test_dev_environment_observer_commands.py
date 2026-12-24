@@ -178,7 +178,7 @@ def test_opener_never_receives_unadmitted_urls(url: str, monkeypatch: pytest.Mon
     def reject(*_args: object, **_kwargs: object) -> None:
         pytest.fail("unadmitted URL reached OS opener")
 
-    monkeypatch.setattr("scripts.dev_environment.opening.subprocess.run", reject)
+    monkeypatch.setattr("scripts.dev_environment.opening.subprocess.Popen", reject)
     with pytest.raises(ComposeError):
         opening.open_loopback_ui(url)
 

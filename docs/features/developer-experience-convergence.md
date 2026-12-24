@@ -294,6 +294,9 @@ channels, both configuration locations and a missing-header negative control.
 `dev:open` resolves the owned UI endpoint anew and opens only an admitted loopback
 HTTP URL using an argument-vector OS opener. No arbitrary user-supplied URL or
 shell interpolation. On a headless host, print the endpoint and a clear outcome.
+The opener runs in its own session, because the browser belongs to the user and not
+to the supervised command. An opener that is still running after a short failure
+window counts as opened: a foreground opener returns only when its browser exits.
 Opening a page never seeds data, changes identity or starts remote work.
 
 ## 7. Lifecycle Concurrency And Cancellation

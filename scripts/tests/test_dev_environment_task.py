@@ -893,6 +893,76 @@ print(json.dumps({'status':status, 'result':json.loads(out.getvalue()), 'imports
     assert value["result"]["operationPerformed"] is False
 
 
+_OPENER = """#!{python}
+import os, sys, time
+from pathlib import Path
+detached, foreground, marker = {detached!r}, {foreground!r}, Path({marker!r})
+if os.fork() == 0:
+    if detached:
+        os.setsid()
+    time.sleep(1)
+    marker.write_text(sys.argv[1])
+    os._exit(0)
+if foreground:
+    time.sleep(2)
+"""
+
+_OPEN_CHILD = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from scripts.dev_environment import opening
+opening._OPENER_FAILURE_WINDOW_SECONDS = 0.5
+raise SystemExit(0 if opening.open_loopback_ui('http://127.0.0.1:41002') else 3)
+"""
+
+
+@pytest.mark.parametrize(
+    "detached,foreground",
+    [(False, False), (False, True), (True, False)],
+    ids=["opener-leaves-its-browser", "opener-waits-for-its-browser", "browser-detaches-itself"],
+)
+def test_open_task_leaves_the_users_browser_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detached: bool, foreground: bool
+) -> None:
+    identity = dependency_identity_fixture(tmp_path)
+    marker = tmp_path / "browser"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("open", "xdg-open"):
+        tool = tools / name
+        tool.write_text(
+            _OPENER.format(
+                python=sys.executable,
+                detached=detached,
+                foreground=foreground,
+                marker=str(marker),
+            )
+        )
+        tool.chmod(0o700)
+    monkeypatch.setattr(task, "admit_dependencies", lambda *_args: None)
+    monkeypatch.setattr(
+        task,
+        "_command",
+        lambda *_args: (sys.executable, ("-c", _OPEN_CHILD, str(_SOURCE_ROOT))),
+    )
+    stderr = io.StringIO()
+
+    status = task.run(
+        ["dev:open"],
+        repo_root=identity.repo_root,
+        stdout=io.StringIO(),
+        stderr=stderr,
+        state_home=identity.state_home,
+        environment={"DISPLAY": ":0", "PATH": str(tools)},
+    )
+
+    assert (status, stderr.getvalue()) == (0, "")
+    deadline = time.monotonic() + 10
+    while not (marker.exists() and marker.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert marker.read_text() == "http://127.0.0.1:41002"
+
+
 def test_mise_bootstrap_selects_backend_tools_without_an_implicit_installing_front_door() -> None:
     config = tomllib.loads((_SOURCE_ROOT / "mise.toml").read_text())
     assert config["settings"]["auto_install"] is False
