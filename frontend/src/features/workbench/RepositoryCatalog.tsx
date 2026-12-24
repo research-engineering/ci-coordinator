@@ -267,77 +267,77 @@ export function RepositoryCatalog({ itemLimit, onSelect }: RepositoryCatalogProp
             </label>
           </div>
           <section aria-label="Repository results" tabIndex={-1}>
-          {available.length === 0 ? (
-            <CatalogMessage
-              icon={catalog.catalog.failures.length > 0 ? AlertTriangle : Building2}
-              title={
-                catalog.catalog.failures.length > 0
-                  ? "Authorized organizations unavailable"
-                  : "No authorized organizations"
-              }
-            />
-          ) : !hasActive ? (
-            <CatalogMessage icon={AlertTriangle} title="No active organizations" />
-          ) : activeInstallationId === undefined ||
-            repositories.state.kind === "idle" ||
-            repositories.state.kind === "loading" ? (
-            <LoadingState label="Loading repositories" />
-          ) : repositoryPage === undefined ? (
-            <CatalogFailure
-              kind={repositoryResult?.kind ?? "network-failure"}
-              onRetry={repositories.refresh}
-              retryAfterSeconds={
-                repositoryResult?.kind === "rate-limited"
-                  ? repositoryResult.retryAfterSeconds
-                  : undefined
-              }
-            />
-          ) : (
-            <>
-              <div className="catalog-count" aria-live="polite">
-                <FolderGit2 aria-hidden="true" />
-                <span>
-                  {repositoryPage.repositories.length} loaded of {repositoryPage.totalCount}
-                  {search.trim() ? `; ${filteredRepositories.length} matching the search` : null}
-                </span>
-              </div>
-              <DataTable
-                columns={columns}
+            {available.length === 0 ? (
+              <CatalogMessage
+                icon={catalog.catalog.failures.length > 0 ? AlertTriangle : Building2}
+                title={
+                  catalog.catalog.failures.length > 0
+                    ? "Authorized organizations unavailable"
+                    : "No authorized organizations"
+                }
+              />
+            ) : !hasActive ? (
+              <CatalogMessage icon={AlertTriangle} title="No active organizations" />
+            ) : activeInstallationId === undefined ||
+              repositories.state.kind === "idle" ||
+              repositories.state.kind === "loading" ? (
+              <LoadingState label="Loading repositories" />
+            ) : repositoryPage === undefined ? (
+              <CatalogFailure
+                kind={repositoryResult?.kind ?? "network-failure"}
+                onRetry={repositories.refresh}
+                retryAfterSeconds={
+                  repositoryResult?.kind === "rate-limited"
+                    ? repositoryResult.retryAfterSeconds
+                    : undefined
+                }
+              />
+            ) : (
+              <>
+                <div className="catalog-count" aria-live="polite">
+                  <FolderGit2 aria-hidden="true" />
+                  <span>
+                    {repositoryPage.repositories.length} loaded of {repositoryPage.totalCount}
+                    {search.trim() ? `; ${filteredRepositories.length} matching the search` : null}
+                  </span>
+                </div>
+                <DataTable
+                  columns={columns}
                   emptyLabel={
                     search ? "No matching repositories on this page." : "No repositories."
                   }
-                keyOf={(repository) =>
-                  `${repository.scope.installationId}:${repository.scope.repositoryId}`
-                }
-                rows={filteredRepositories}
-              />
-              {repositoryPage.page > 1 || repositoryPage.hasNextPage ? (
-                <nav className="catalog-pagination" aria-label="Repository pages">
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label="Previous repository page"
-                    title="Previous repository page"
-                    disabled={repositoryPage.page === 1}
-                    onClick={() => setPage((value) => value - 1)}
-                  >
-                    <ChevronLeft aria-hidden="true" />
-                  </button>
-                  <span>Page {repositoryPage.page}</span>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label="Next repository page"
-                    title="Next repository page"
-                    disabled={!repositoryPage.hasNextPage}
-                    onClick={() => setPage((value) => value + 1)}
-                  >
-                    <ChevronRight aria-hidden="true" />
-                  </button>
-                </nav>
-              ) : null}
-            </>
-          )}
+                  keyOf={(repository) =>
+                    `${repository.scope.installationId}:${repository.scope.repositoryId}`
+                  }
+                  rows={filteredRepositories}
+                />
+                {repositoryPage.page > 1 || repositoryPage.hasNextPage ? (
+                  <nav className="catalog-pagination" aria-label="Repository pages">
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="Previous repository page"
+                      title="Previous repository page"
+                      disabled={repositoryPage.page === 1}
+                      onClick={() => setPage((value) => value - 1)}
+                    >
+                      <ChevronLeft aria-hidden="true" />
+                    </button>
+                    <span>Page {repositoryPage.page}</span>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="Next repository page"
+                      title="Next repository page"
+                      disabled={!repositoryPage.hasNextPage}
+                      onClick={() => setPage((value) => value + 1)}
+                    >
+                      <ChevronRight aria-hidden="true" />
+                    </button>
+                  </nav>
+                ) : null}
+              </>
+            )}
           </section>
         </>
       )}

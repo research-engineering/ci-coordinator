@@ -178,7 +178,7 @@ function ActivityQueryPanel({
         <p role="alert">Choose a valid UTC interval of at most 31 days and an admitted actor.</p>
       ) : null}
       <section aria-label="Activity results" tabIndex={-1}>
-      <ActivityResults key={JSON.stringify(query)} query={query} />
+        <ActivityResults key={JSON.stringify(query)} query={query} />
       </section>
     </>
   );
