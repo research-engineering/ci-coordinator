@@ -39,8 +39,10 @@ from ci_coordinator.plan_issuance import (
     AuthenticatedRunBinding,
     FullCiExecution,
     InMemoryIssuanceStore,
+    IssuanceConflict,
     IssuanceGuardRejected,
     IssuanceRejected,
+    IssuanceResult,
     IssuanceSaveResult,
     Issued,
     IssuedPlanRecord,
@@ -1105,6 +1107,35 @@ def test_issuance_binds_a_selected_plan_to_the_request_epoch_and_enforcement_mod
         )
 
 
+def test_changed_request_under_one_run_key_is_a_conflict_not_a_replay() -> None:
+    request = _plan_request()
+    issue = _selected_issuance()
+    first = issue(request)
+    replayed = issue(request)
+    changed = issue(replace(request, request_id="request-2"))
+
+    assert isinstance(first, Issued) and first.duplicate is False
+    assert isinstance(first.record.envelope.payload.execution, SelectedExecution)
+    assert replayed == Issued(first.record, True)
+    assert isinstance(changed, IssuanceConflict)
+    assert changed.existing == first.record
+    assert changed.attempted.idempotency_key == first.record.idempotency_key
+    assert changed.attempted.request_hash != first.record.request_hash
+
+
+def test_each_run_attempt_receives_its_own_envelope() -> None:
+    issue = _selected_issuance()
+    issued = [issue(replace(_plan_request(), run_attempt=attempt)) for attempt in (1, 2)]
+
+    records = []
+    for attempt, outcome in enumerate(issued, start=1):
+        assert isinstance(outcome, Issued) and outcome.duplicate is False
+        assert isinstance(outcome.record.envelope.payload.execution, SelectedExecution)
+        assert outcome.record.envelope.payload.request.run_attempt == attempt
+        records.append(outcome.record)
+    assert records[0].idempotency_key != records[1].idempotency_key
+
+
 def test_execution_projection_must_bind_the_exact_verified_plan() -> None:
     input = make_input(DiffFileChangeInput(path="docs/guide.md", status="modified"))
     policy = make_policy()
@@ -1272,6 +1303,51 @@ def test_production_authority_bounds_expiry_and_revalidation_falls_back(
     assert isinstance(rejected, Issued)
     assert rejected.record.envelope.payload.fallback_reason == "production_revalidation_failed"
     assert rejected.record.envelope.payload.production_admission_receipt_id is None
+
+
+def _selected_issuance() -> Callable[[PlanRequest], IssuanceResult]:
+    value = make_input(DiffFileChangeInput(path="docs/guide.md", status="modified"))
+    verified = verify(value, make_policy(), _candidate(plan(value, make_policy())))
+    projection = make_execution_projection(verified, now=NOW)
+    scope = RepositoryScope(100, 200)
+    grant = make_production_grant(verified, projection, _trusted_identity(), scope, now=NOW)
+    issuer = SignedPlanIssuer(
+        store=InMemoryIssuanceStore(),
+        signer=SignedPlanSigner(
+            key_id="test-key",
+            private_key_pem=Ed25519PrivateKey.generate().private_bytes(
+                Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+            ),
+            ttl_seconds=60,
+            clock=FixedClock(NOW),
+        ),
+    )
+
+    def issue(request: PlanRequest) -> IssuanceResult:
+        identity = replace(_trusted_identity(), run_attempt=request.run_attempt)
+        authorization = grant.authorize(
+            project_plan_subject(
+                scope,
+                verified,
+                identity,
+                projection.target_registry_hash,
+                _reconciliation_subject_id(request),
+            )
+        )
+        return asyncio.run(
+            issuer.issue(
+                request,
+                identity,
+                PlanIssuanceContext(
+                    RepositoryBinding(100, 200, "example-org", "ci-coordinator"),
+                    verified,
+                    authorization,
+                    execution_projection=projection,
+                ),
+            )
+        )
+
+    return issue
 
 
 class _RejectingProductionStore:

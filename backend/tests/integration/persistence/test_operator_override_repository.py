@@ -629,6 +629,46 @@ def test_latched_omission_control_requires_an_exact_audited_release(
     asyncio.run(scenario())
 
 
+def test_second_omission_disable_conflicts_while_the_first_is_latched(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        await _grant_runtime_columns(postgres_database_url, runtime_postgres_database_url)
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        store = DurableOperatorOverrideStore(lambda: PostgresOperatorOverrideUnitOfWork(engine))
+        first = _override(kind="disable_omission", subject_id=None, operation_id="disable-first")
+        second = _override(
+            kind="disable_omission",
+            subject_id=None,
+            operation_id="disable-second",
+            applied_at=_NOW + timedelta(minutes=1),
+        )
+        try:
+            assert isinstance(
+                await store.apply(first, OverrideAuditEvent.applied(first)),
+                OverrideApplied,
+            )
+            assert isinstance(
+                await store.apply(second, OverrideAuditEvent.applied(second)),
+                OverrideConflict,
+            )
+            active = await resolve_active_overrides(
+                store,
+                scope=_SCOPE,
+                subject_id="run-7",
+                now=_NOW + timedelta(minutes=2),
+            )
+            assert active.disable_dynamic_override == first
+            assert await _row_count(postgres_database_url, "operator_overrides") == 1
+            assert await _row_count(postgres_database_url, "audit_events") == 1
+        finally:
+            await engine.dispose()
+            await _clear_override_state(postgres_database_url)
+
+    asyncio.run(scenario())
+
+
 def test_state_insert_failure_rolls_back_the_preceding_audit_append(
     postgres_database_url: str,
     runtime_postgres_database_url: str,
