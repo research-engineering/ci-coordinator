@@ -7,7 +7,11 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Literal, Protocol
 
-from ci_coordinator.app.proposal_review import ProposalReviewOutcome, ProposalReviewService
+from ci_coordinator.app.proposal_review import (
+    ProposalReviewAuthorizer,
+    ProposalReviewOutcome,
+    ProposalReviewService,
+)
 from ci_coordinator.config_control import RepositoryScope, ValidatedEpochDraft
 from ci_coordinator.config_epochs import ActiveConfigEpoch
 from ci_coordinator.control_plane_identity import (
@@ -130,6 +134,7 @@ class RepositoryAttestationService:
     def __init__(
         self,
         *,
+        authorizer: ProposalReviewAuthorizer,
         crypto: ControlPlaneIdentityCrypto,
         provider: GitHubReviewerProvider,
         discovery: WorkflowDiscoveryUseCase,
@@ -145,6 +150,7 @@ class RepositoryAttestationService:
             or any(character not in "0123456789abcdef" for character in authority_profile_digest)
         ):
             raise ValueError("repository-attestation authority profile is invalid")
+        self._authorizer = authorizer
         self._crypto = crypto
         self._provider = provider
         self._discovery = discovery
@@ -172,6 +178,8 @@ class RepositoryAttestationService:
             return RepositoryAttestationStartOutcome("forbidden")
         session_digest = self._crypto.handle_digest(principal.session_handle)
         if session_digest is None:
+            return RepositoryAttestationStartOutcome("forbidden")
+        if not await self._authorizer.allows_scope(actor=command.actor, scope=command.scope):
             return RepositoryAttestationStartOutcome("forbidden")
         try:
             replay = await self._store.resolve_operation(command)
@@ -305,6 +313,12 @@ class RepositoryAttestationService:
             or "configure" not in principal.roles
         ):
             return RepositoryAttestationCallbackOutcome("invalid")
+        if not await self._authorizer.allows_scope(
+            actor=oauth.binding.initiating_actor, scope=oauth.binding.scope
+        ):
+            return RepositoryAttestationCallbackOutcome(
+                "completed", review=ProposalReviewOutcome("forbidden")
+            )
         try:
             if not await self._store.attestation_is_pending(transaction):
                 return RepositoryAttestationCallbackOutcome("replayed")
@@ -368,6 +382,8 @@ class RepositoryAttestationService:
 
 @dataclass(frozen=True, slots=True)
 class _ExactAttestationAuthorizer:
+    """Carry the scope this callback has already admitted; it grants nothing new."""
+
     command: ProposalReviewCommand
 
     async def allows_scope(self, *, actor: str, scope: RepositoryScope) -> bool:

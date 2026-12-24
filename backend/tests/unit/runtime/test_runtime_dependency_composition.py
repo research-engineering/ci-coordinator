@@ -26,6 +26,7 @@ from ci_coordinator.app.ci_history_collection import CiHistoryCollectionService
 from ci_coordinator.app.ci_history_delivery import CiHistoryDeliveryService
 from ci_coordinator.app.ci_history_read import CiHistoryReadService
 from ci_coordinator.app.ci_observation_scanning import CiObservationScanningService
+from ci_coordinator.app.repository_attestation import RepositoryAttestationService
 from ci_coordinator.ci_economics.observation_ports import ObservationClaimStore, ObservationProvider
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.control_plane_identity.activity_query import ActivityReadService
@@ -46,7 +47,10 @@ from ci_coordinator.observability import (
     RuntimeDiagnosticObserver,
     RuntimeMetrics,
 )
-from ci_coordinator.operator_controls.auth import RepositoryAccessReader
+from ci_coordinator.operator_controls.auth import (
+    ControlPlaneScopeAuthorizer,
+    RepositoryAccessReader,
+)
 from ci_coordinator.persistence.activity_repository import PostgresActivityStore
 from ci_coordinator.persistence.ci_history_adapters import TransactionalHistoryStore
 from ci_coordinator.persistence.ci_observation_adapters import TransactionalObservationStore
@@ -84,6 +88,7 @@ from ci_coordinator.runtime_settings.contracts import (
 from ci_coordinator.runtime_settings.contracts import (
     is_workflow_path_identity as settings_workflow_path_is_admitted,
 )
+from ci_coordinator.workflow_discovery import WorkflowDiscoveryService
 
 EXAMPLE_KEYCLOAK_ISSUER = "https://auth.example.test/realms/coordinator"
 GITHUB_REVIEWER_CLIENT_ID = "Iv1SyntheticClient01"
@@ -274,6 +279,27 @@ def test_observation_composes_background_membership_and_independent_bounds(
     assert routes.activity.service._observer is cleanup._store
     assert routes.activity.authenticator is routes.ci_history.authenticator
     assert routes.activity.role_admission is routes.ci_history.role_admission
+
+
+def test_reviewer_step_up_shares_the_control_plane_scope_admission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = Mock(wraps=create_app)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "create_app", factory)
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(
+        _non_enforcing_settings(control_plane_identity=True)
+    )
+    asyncio.run(resources.aclose())
+    routes = factory.call_args.args[0]
+    assert type(routes) is HttpRouteDependencies
+    assert routes.repository_attestation is not None and routes.workflow_discovery is not None
+    step_up = routes.repository_attestation.service
+    discovery = routes.workflow_discovery.use_case
+    assert type(step_up) is RepositoryAttestationService
+    assert type(discovery) is WorkflowDiscoveryService
+    assert type(step_up._authorizer) is ControlPlaneScopeAuthorizer
+    assert step_up._authorizer is discovery._authorizer
 
 
 def test_connected_composition_uses_the_github_runner_snapshot_provider(

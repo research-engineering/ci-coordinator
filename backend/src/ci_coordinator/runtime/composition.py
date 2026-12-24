@@ -668,6 +668,7 @@ def _compose_connected_dependencies(
                 role_admission=control_plane.role_admission,
                 mutation_admission=control_plane.mutation_admission,
                 service=RepositoryAttestationService(
+                    authorizer=control_plane_authorizer,
                     crypto=control_plane.identity_crypto,
                     provider=reviewer_provider,
                     discovery=workflow_discovery,
