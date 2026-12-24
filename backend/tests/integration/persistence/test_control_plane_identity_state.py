@@ -15,12 +15,23 @@ from ci_coordinator.control_plane_identity import (
     BackChannelLogoutEvidence,
     BackChannelLogoutReplay,
     BackChannelLogoutTarget,
+    BrowserIdentityPolicy,
+    BrowserIdentityService,
+    BrowserLoginCompleted,
+    BrowserLoginStart,
+    ControlPlaneIdentityCrypto,
     ControlPlaneRole,
     ControlPlaneSessionRecord,
     ControlPlaneSessionStoreRejected,
     DisplayMetadata,
+    IdentityRejected,
+    KeycloakBrowserEvidence,
+    KeycloakHumanPrincipal,
+    RoleAdmissionGranted,
+    admit_control_plane_roles,
     derive_human_actor_id,
 )
+from ci_coordinator.kernel import FixedClock
 from ci_coordinator.persistence import (
     PostgresBackChannelLogoutStore,
     PostgresControlPlaneSessionStore,
@@ -104,6 +115,60 @@ def test_session_round_trip_replaces_previous_handle_without_bearer_columns(
         for column in columns
         for forbidden in ("access_token", "github", "id_token", "refresh_token")
     )
+
+
+def test_read_only_login_never_gains_a_role_through_the_stored_session(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            sessions = PostgresControlPlaneSessionStore(engine)
+            now = await sessions.current_time()
+            provider = _BrowserProvider(
+                KeycloakBrowserEvidence(
+                    issuer=_ISSUER,
+                    subject="subject-reader",
+                    keycloak_session_id="sid-reader",
+                    roles=frozenset(("read",)),
+                    issued_at=now,
+                    expires_at=now + timedelta(minutes=10),
+                    display=DisplayMetadata("reader", "Reader"),
+                )
+            )
+            service = BrowserIdentityService(
+                provider=provider,
+                sessions=sessions,
+                back_channel_logouts=PostgresBackChannelLogoutStore(engine),
+                crypto=ControlPlaneIdentityCrypto(b"c" * 32),
+                clock=FixedClock(now),
+                policy=BrowserIdentityPolicy(_ISSUER, _PROFILE_DIGEST),
+            )
+            started = service.start_login()
+            assert isinstance(started, BrowserLoginStart)
+            completed = await service.complete_login(
+                code="authorization-code",
+                state=provider.state,
+                transaction_cookie=started.transaction_cookie,
+                previous_session_handle=None,
+            )
+            assert isinstance(completed, BrowserLoginCompleted)
+
+            principal = await service.authenticate(completed.principal.session_handle)
+
+            assert isinstance(principal, KeycloakHumanPrincipal)
+            assert principal.roles == frozenset(("read",))
+            assert admit_control_plane_roles(
+                principal, frozenset(("configure",)), at=now
+            ) == IdentityRejected("forbidden", ("configure",))
+            assert isinstance(
+                admit_control_plane_roles(principal, frozenset(("read",)), at=now),
+                RoleAdmissionGranted,
+            )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
 
 
 def test_replacement_enforces_eight_sessions_per_exact_issuer_subject(
@@ -530,6 +595,26 @@ def test_control_plane_identity_schema_and_runtime_acl_are_exact(
             await engine.dispose()
 
     asyncio.run(guard_is_required())
+
+
+class _BrowserProvider:
+    def __init__(self, evidence: KeycloakBrowserEvidence) -> None:
+        self.state = ""
+        self._evidence = evidence
+
+    def authorization_url(self, *, state: str, nonce: str, code_challenge: str) -> str:
+        del nonce, code_challenge
+        self.state = state
+        return f"{_ISSUER}/protocol/openid-connect/auth"
+
+    async def exchange_code(
+        self, *, code: str, code_verifier: str, expected_nonce: str
+    ) -> KeycloakBrowserEvidence:
+        del code, code_verifier, expected_nonce
+        return self._evidence
+
+    async def logout_url(self) -> str | None:
+        return None
 
 
 def _record(
