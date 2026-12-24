@@ -219,7 +219,7 @@ export function useControlPlaneSession(signIn?: () => boolean) {
   return {
     /** The current session is about to end. */
     expiring: warned === state,
-    /** An earlier session ended; input and unconfirmed commands of it are gone. */
+    /** Admitted access was withdrawn; input and unconfirmed commands from before are gone. */
     interrupted,
     setInterrupted,
     authorityRevision,

@@ -221,6 +221,7 @@ test.each([
         version: 1,
         attemptedAt: Date.now(),
         returnTo: "/workbench?installationId=1&repositoryId=1&limit=10&view=audit",
+        interrupted: true,
       }),
     );
     history.replaceState(null, "", href);
@@ -229,7 +230,7 @@ test.each([
         ? Promise.resolve(Response.json(controlPlaneSessionFixture()))
         : admittedResponse(request),
     );
-    expect(await screen.findByText(/A new session has started/)).toBeVisible();
+    expect(await screen.findByText(/Session access was interrupted/)).toBeVisible();
     expect(`${location.pathname}${location.search}`).toBe(adopted);
   },
 );

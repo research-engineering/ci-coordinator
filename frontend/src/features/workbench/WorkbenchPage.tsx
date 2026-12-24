@@ -87,10 +87,10 @@ export function WorkbenchPage() {
   const { setInterrupted } = identity;
   useEffect(() => {
     if (!session) return;
-    const destination = consumeSessionReturn();
-    if (destination) setInterrupted(true);
-    if (destination && location.pathname === "/workbench" && !location.search && !location.hash) {
-      history.replaceState(null, "", destination);
+    const hint = consumeSessionReturn();
+    if (hint?.interrupted) setInterrupted(true);
+    if (hint && location.pathname === "/workbench" && !location.search && !location.hash) {
+      history.replaceState(null, "", hint.returnTo);
       dispatchEvent(new PopStateEvent("popstate"));
     }
   }, [session, setInterrupted]);
@@ -242,8 +242,9 @@ export function WorkbenchPage() {
         {session && identity.interrupted ? (
           <div role="status" className="session-notice">
             <span>
-              A new session has started. Unsent input and unconfirmed commands of the earlier
-              session were not kept. Check the current state before you repeat an action.
+              Session access was interrupted and is available again. Unsent input and unconfirmed
+              commands from before the interruption were not kept. Check the current state before
+              you repeat an action.
             </span>
             <button
               type="button"

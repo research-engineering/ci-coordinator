@@ -17,6 +17,7 @@ const hintSchema = z.strictObject({
     .max(MAX_HINT_LENGTH)
     .refine((value) => canonicalDestination(value) !== undefined)
     .nullable(),
+  interrupted: z.boolean().optional(),
 });
 
 function canonicalDestination(value: string): string | undefined {
@@ -28,7 +29,12 @@ function canonicalDestination(value: string): string | undefined {
   return canonical === value ? canonical : undefined;
 }
 
-export function beginSessionLogin(returnTo: string, automatic: boolean): boolean {
+/** `interrupted` tells the page after the login that admitted session access was lost before it. */
+export function beginSessionLogin(
+  returnTo: string,
+  automatic: boolean,
+  interrupted = automatic,
+): boolean {
   const destination = canonicalDestination(returnTo);
   if (!destination) return false;
   try {
@@ -42,7 +48,7 @@ export function beginSessionLogin(returnTo: string, automatic: boolean): boolean
     }
     sessionStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ version: 1, attemptedAt: now, returnTo: destination }),
+      JSON.stringify({ version: 1, attemptedAt: now, returnTo: destination, interrupted }),
     );
   } catch {
     if (automatic) return false;
@@ -75,18 +81,20 @@ export async function recoverExclusively(
   }
 }
 
-export function consumeSessionReturn(): string | undefined {
+export function consumeSessionReturn():
+  | { readonly returnTo: string; readonly interrupted: boolean }
+  | undefined {
   try {
     const raw = sessionStorage.getItem(STORAGE_KEY);
     if (raw === null) return;
     if (raw.length > MAX_HINT_LENGTH) return;
     const parsed = hintSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) return;
-    const hint = parsed.data;
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...hint, returnTo: null }));
-    const age = Date.now() - hint.attemptedAt;
-    if (age < 0 || age > HINT_TTL_MS || hint.returnTo === null) return;
-    return hint.returnTo;
+    const { version, attemptedAt, returnTo, interrupted = false } = parsed.data;
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ version, attemptedAt, returnTo: null }));
+    const age = Date.now() - attemptedAt;
+    if (age < 0 || age > HINT_TTL_MS || returnTo === null) return;
+    return { returnTo, interrupted };
   } catch {
     return;
   }

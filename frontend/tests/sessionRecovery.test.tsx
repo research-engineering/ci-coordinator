@@ -467,8 +467,15 @@ async function openWindow() {
   return { ...view, signedIn: () => shell.queryByRole("button", { name: "Sign out" }) !== null };
 }
 
+async function challengeSession() {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ok: false }, { status: 401 }));
+  await act(async () => void (await boundedFetch(request())));
+  await elapse(0);
+}
+
 const ENDING = /This session ends at .+ UTC\. Unsent input will be cleared/;
-const RENEWED = /A new session has started\. Unsent input .+ were not kept/;
+const RENEWED = /Unsent input and unconfirmed commands .+ were not kept/;
+const RETURN_HINT = "ci-coordinator.session-return.v1";
 
 test("the page warns a minute before the session ends and reports the discarded input after renewal", async () => {
   vi.useFakeTimers({ now: Date.parse("2026-09-08T08:00:00Z") });
@@ -492,20 +499,52 @@ test("the page warns a minute before the session ends and reports the discarded 
   expect(screen.queryByText(RENEWED)).not.toBeInTheDocument();
 });
 
-test.each(["/workbench?installationId=1&repositoryId=1&limit=10&view=governance", null] as const)(
-  "a page loaded after sign-in reports discarded input only for an interrupted visit: %s",
-  async (returnTo) => {
+test.each([
+  { visit: "first", reports: 0 },
+  { visit: "signed-out", reports: 0 },
+  { visit: "interrupted", reports: 1 },
+])(
+  "the page after a manual sign-in reports discarded input only for an interrupted visit: $visit",
+  async ({ visit, reports }) => {
     vi.useFakeTimers();
-    sharedBrowser();
+    const browser = sharedBrowser();
+    const assign = vi.spyOn(location, "assign").mockReturnValue(undefined);
+    if (visit === "first") browser.expiresAt = Date.now();
+    // A recent attempt blocks the automatic login, so only the link remains.
     sessionStorage.setItem(
-      "ci-coordinator.session-return.v1",
-      JSON.stringify({ version: 1, attemptedAt: Date.now(), returnTo }),
+      RETURN_HINT,
+      JSON.stringify({ version: 1, attemptedAt: Date.now(), returnTo: null }),
     );
+    const before = render(<WorkbenchPage />);
+    await elapse(0);
+    if (visit === "signed-out") {
+      await challengeSession();
+      expect(screen.getByText(RENEWED)).toBeVisible();
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ok: false }, { status: 401 }));
+      await act(async () => screen.getByRole("button", { name: "Sign out" }).click());
+    }
+    await elapse(65_000);
+    expect(assign).not.toHaveBeenCalled();
+    await act(async () => screen.getByRole("link", { name: "Sign in" }).click());
+    expect(assign).toHaveBeenCalledOnce();
+    before.unmount();
+    browser.expiresAt = Date.now() + 600_000;
     await openWindow();
-    expect(screen.queryAllByText(RENEWED)).toHaveLength(returnTo === null ? 0 : 1);
-    history.replaceState(null, "", "/workbench");
+    expect(screen.queryAllByText(RENEWED)).toHaveLength(reports);
   },
 );
+
+test("a recheck that admits the same session reports the discarded input but no new session", async () => {
+  vi.useFakeTimers();
+  const browser = sharedBrowser();
+  await openWindow();
+  browser.checks = 0;
+  await challengeSession();
+  expect(browser.checks).toBe(1);
+  expect(browser.signIns).toBe(0);
+  expect(screen.getByText(RENEWED)).toBeVisible();
+  expect(screen.queryByText(/new session/i)).not.toBeInTheDocument();
+});
 
 test("two visible windows renew one shared session with one sign-in", async () => {
   vi.useFakeTimers();

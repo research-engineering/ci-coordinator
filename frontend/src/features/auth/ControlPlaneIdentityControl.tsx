@@ -79,7 +79,7 @@ export function ControlPlaneIdentityControl({
           )
             return;
           event.preventDefault();
-          beginSessionLogin(returnTo, false);
+          beginSessionLogin(returnTo, false, identity.interrupted);
         }}
       >
         <LogIn className="button-icon" aria-hidden="true" />

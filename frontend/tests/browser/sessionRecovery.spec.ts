@@ -122,7 +122,9 @@ for (const pendingCommand of [false, true]) {
     await expect.poll(() => loginCount).toBe(1);
     await expect(page).toHaveURL(new URL(returnDestination, base).href);
     await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-    await expect(page.getByText(/^A new session has started\./)).toBeVisible();
+    await expect(
+      page.getByText(/^Session access was interrupted and is available again\./),
+    ).toBeVisible();
     await expect(page.getByRole("tab", { name: "Registered runs", exact: true })).toBeVisible();
     if (pendingCommand) {
       await expect(page.getByRole("tab", { name: "Observation", exact: true })).toHaveAttribute(

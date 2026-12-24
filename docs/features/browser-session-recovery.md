@@ -66,10 +66,14 @@ must reread durable state before deciding to issue another command.
 
 The operator is told about both sides of that loss. One minute before local
 expiry the page names the end time and says that unsent input will be cleared.
-After a new session replaces an ended one, in the same document or through the
+After withdrawn access is admitted again, in the same document or through the
 return hint, the page says that input and unconfirmed commands were not kept and
 asks to check the current state before repeating an action. This notice stays
-until it is dismissed. Neither message extends a session or keeps a draft.
+until it is dismissed. A recheck can admit the same session, so the notice speaks
+of interrupted access and not of a new session. The hint records whether its login
+followed such an interruption; a first sign-in or a sign-in after logout did not,
+and the page then reports no loss. Neither message extends a session or keeps a
+draft.
 
 One identity request may be active. Expiry and visible-page resumption use the
 same transition. Concurrent challenges coalesce; one admitted session permits
@@ -116,8 +120,8 @@ background polling service or a promise of immediate cross-tab revocation.
 
 Use the existing fixed `/api/v1/auth/keycloak/start` endpoint. Keep callback
 validation and its fixed `/workbench` destination unchanged. A same-tab
-`sessionStorage` record holds only version, attempt time and canonical
-`/workbench` scope/view/evidence-tab coordinates. Reject external URLs,
+`sessionStorage` record holds only version, attempt time, the interruption mark
+and canonical `/workbench` scope/view/evidence-tab coordinates. Reject external URLs,
 credentials, fragments, unknown query fields, malformed records and old or
 future timestamps. The hint is at most 1 KiB, valid for ten minutes and consumed
 once after fresh authentication; neither display metadata nor command state is
