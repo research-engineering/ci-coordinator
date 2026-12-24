@@ -43,13 +43,17 @@ async def claim_history_recheck(
             rechecks.c.lease_expires_at <= func.statement_timestamp(),
         ),
     )
+    # An exhausted run can stay blocked by a full gap quota, so it orders its repository
+    # only when no other run of that repository is due.
+    due_at = func.coalesce(
+        func.min(rechecks.c.next_attempt_at).filter(
+            rechecks.c.acquisition_count < MAX_HISTORY_RECHECK_ACQUISITIONS
+        ),
+        func.min(rechecks.c.next_attempt_at),
+    )
     candidates = (
         await connection.execute(
-            select(
-                rechecks.c.installation_id,
-                rechecks.c.repository_id,
-                func.min(rechecks.c.next_attempt_at).label("due_at"),
-            )
+            select(rechecks.c.installation_id, rechecks.c.repository_id)
             .select_from(
                 rechecks.join(
                     datasets,
@@ -62,14 +66,14 @@ async def claim_history_recheck(
             )
             .where(datasets.c.state == "active", *due)
             .group_by(rechecks.c.installation_id, rechecks.c.repository_id)
-            .order_by("due_at", rechecks.c.installation_id, rechecks.c.repository_id)
+            .order_by(due_at, rechecks.c.installation_id, rechecks.c.repository_id)
             .limit(MAX_HISTORY_DATASETS + 1)
         )
     ).all()
     if len(candidates) > MAX_HISTORY_DATASETS:
         raise ValueError("history candidate scopes exceed their admitted bound")
     capacity = False
-    for installation_id, repository_id, _ in candidates:
+    for installation_id, repository_id in candidates:
         scope = RepositoryScope(installation_id, repository_id)
         if not await lock_history_scope(connection, scope, try_only=True):
             continue

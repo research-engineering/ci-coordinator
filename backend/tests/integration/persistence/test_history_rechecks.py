@@ -25,6 +25,8 @@ from ci_coordinator.ci_economics.history_rechecks import (
     HistoryRecheckSource,
     HistoryRecheckState,
 )
+from ci_coordinator.ci_economics.observation_scan import ObservationLease
+from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.persistence import ci_history_recheck_completion
 from ci_coordinator.persistence.ci_history_codec import encode_archive_statistics
 from ci_coordinator.persistence.ci_history_control_codec import encode_history_dataset
@@ -243,6 +245,64 @@ def test_exhausted_gap_quota_does_not_starve_a_healthy_run_in_the_same_scope(
         finally:
             await engine.dispose()
             await admin.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_gap_blocked_exhausted_run_does_not_rank_its_repository_before_others(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        store = history_store(engine)
+        original = history_command()
+        configuration = {
+            **original.configuration.model_dump(),
+            "quota": {**original.configuration.quota.model_dump(), "gaps": 1},
+        }
+        other = replace(_hint(), cursor=HistoryAttemptCursor(RepositoryScope(101, 203), 900, 1))
+        try:
+            for repository in (202, 203):
+                command = ConfigureHistory.model_validate(
+                    {
+                        **original.model_dump(),
+                        "repositoryId": repository,
+                        "configuration": configuration,
+                    }
+                )
+                assert isinstance(await store.configure_history(command), HistoryConfigured)
+            assert await store.enqueue_recheck(_hint()) == "admitted"
+            filler = await store.claim_recheck(worker_id="a" * 64, source="recent")
+            assert isinstance(filler, HistoryRecheckClaim)
+            assert await store.record_recheck_failure(filler, missing=True) == "applied"
+            due_at = await database_now(engine) - timedelta(minutes=10)
+            blocked = HistoryRecheckState(
+                replace(_hint(), cursor=replace(_hint().cursor, workflow_run_id=302)),
+                generation=1,
+                revision=4,
+                next_attempt=1,
+                next_attempt_at=due_at,
+                acquisition_count=3,
+                lease=ObservationLease("c" * 64, "d" * 64, due_at, due_at + timedelta(seconds=60)),
+            )
+            async with engine.begin() as connection:
+                await connection.execute(
+                    insert(ci_history_rechecks).values(**encode_history_recheck(blocked))
+                )
+            assert await store.enqueue_recheck(other) == "admitted"
+            assert await store.enqueue_recheck(_hint()) == "admitted"
+
+            served = []
+            for _ in range(2):
+                claim = await store.claim_recheck(worker_id="b" * 64, source="recent")
+                assert isinstance(claim, HistoryRecheckClaim)
+                served.append(claim.state.hint.cursor.workflow_run_id)
+            assert served == [900, 303]
+            assert (
+                await store.claim_recheck(worker_id="b" * 64, source="recent") == "capacity_reached"
+            )
+        finally:
+            await engine.dispose()
 
     asyncio.run(scenario())
 
