@@ -12,7 +12,13 @@ from pathlib import Path
 
 import pytest
 from ruamel.yaml import YAML
-from scripts import container_smoke_runner, prometheus_rules, proofkit_dependency, workflow_lint
+from scripts import (
+    container_smoke_runner,
+    devcontainer_witness,
+    prometheus_rules,
+    proofkit_dependency,
+    workflow_lint,
+)
 from scripts.bounded_git import capture_git_text
 from scripts.bounded_process import CommandResult, current_process_scope
 from scripts.command_sequence import Command, run_commands
@@ -87,8 +93,25 @@ def test_default_command_sequence_enforces_process_bounds(
             "scripts.container_smoke_runner.spawn",
         ),
         ("dependency.check", proofkit_dependency.main, "scripts.proofkit_dependency.spawn"),
+        (
+            "devcontainer.verify",
+            lambda: devcontainer_witness._run(("docker", "version"), timeout_seconds=1),
+            "scripts.devcontainer_witness.spawn",
+        ),
+        (
+            "devcontainer.verify",
+            lambda: devcontainer_witness._git(Path.cwd(), ("version",), time.monotonic() + 60),
+            "scripts.devcontainer_witness.spawn",
+        ),
     ],
-    ids=("workflow-lint", "prometheus-rules", "container-smoke", "proofkit-dependency"),
+    ids=(
+        "workflow-lint",
+        "prometheus-rules",
+        "container-smoke",
+        "proofkit-dependency",
+        "devcontainer-provider",
+        "devcontainer-source",
+    ),
 )
 def test_directly_started_tool_receives_only_its_declared_environment(
     monkeypatch: pytest.MonkeyPatch,

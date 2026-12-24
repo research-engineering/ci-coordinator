@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import sys
 import tempfile
@@ -664,6 +665,7 @@ def _run(
         argv[0],
         argv[1:],
         cwd=REPO_ROOT,
+        env={"PATH": os.environ.get("PATH", os.defpath)},
         max_buffer=_MAX_OUTPUT_BYTES,
         timeout_seconds=timeout_seconds,
         residual_process_group_policy=residual_policy,
@@ -687,6 +689,7 @@ def _git(cwd: Path, arguments: Sequence[str], deadline: float) -> CommandResult:
             "git",
             argv,
             cwd=cwd,
+            env={"PATH": os.environ.get("PATH", os.defpath)},
             max_buffer=_MAX_OUTPUT_BYTES,
             timeout_seconds=timeout_seconds,
         )
