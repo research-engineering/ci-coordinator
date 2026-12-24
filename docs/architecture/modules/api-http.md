@@ -295,6 +295,14 @@ generic error response. This ASGI admission bound does not prove socket delivery
 Uvicorn fallback I/O, scheduler latency or the completion of independently owned
 cleanup; those require their declared cooperative/cleanup and deployment bounds.
 
+Native JSON and model validation run synchronously on the event loop, where the
+request deadline cannot interrupt them, and allocate one error per unknown
+member. The configuration and production-cutover routes therefore count lexical
+JSON elements in one linear pass before the framework parses the body. More
+elements than the largest valid command can contain, or an unclosed string,
+return the typed `422 {"code":"invalid_request"}`. This bounds the number of
+parsed values and validation errors; it is not a CPU or allocator-peak claim.
+
 Configuration registration admits source validity by UTF-8 bytes, not Python
 character count. Its transport envelope allows the worst-case six-byte JSON
 escape expansion plus fixed framing, while the DTO and domain both enforce the
@@ -485,6 +493,7 @@ ci_coordinator/api/http/errors.py
 - route-to-use-case import-boundary tests.
 - invalid request DTO tests.
 - declared and chunked request-body bound tests.
+- lexical-element bound tests at the largest admitted body size.
 - path-lane and process-wide weighted retained-body saturation tests.
 - non-liveness deadline, overload, cancellation, and timeout-ownership tests.
 - redacted error response tests.

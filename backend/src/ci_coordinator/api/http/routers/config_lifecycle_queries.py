@@ -27,7 +27,10 @@ from ci_coordinator.api.http.config_lifecycle_contracts import (
 )
 from ci_coordinator.api.http.contracts import ErrorBody
 from ci_coordinator.api.http.dependencies import ConfigManagementRouteDependencies
-from ci_coordinator.api.http.routers.config_management import CONFIG_VALIDATIONS_PATH
+from ci_coordinator.api.http.routers.config_management import (
+    CONFIG_JSON_ROUTE,
+    CONFIG_VALIDATIONS_PATH,
+)
 from ci_coordinator.api.http.security import (
     CONTROL_PLANE_BEARER,
     CONTROL_PLANE_SESSION,
@@ -60,7 +63,7 @@ CONFIG_SOURCE_PATH = (
 def build_config_lifecycle_query_router(
     dependencies: ConfigManagementRouteDependencies,
 ) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=CONFIG_JSON_ROUTE)
 
     @router.post(
         CONFIG_VALIDATIONS_PATH,
