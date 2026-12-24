@@ -84,7 +84,9 @@ Production login and reviewer transaction cookies use the exact names
 `__Host-ci_coordinator_oidc_transaction` and
 `__Host-ci_coordinator_reviewer_transaction`. Both are Secure, HttpOnly,
 SameSite=Lax, Path=/ and have no Domain. Their settings-bound readers accept
-only the current name, with existing exact multiplicity. Native route issuance
+only the current name, with existing exact multiplicity. The shared reader
+removes only optional SP and HTAB around a Cookie member, so any other byte
+belongs to the name and makes it a different cookie. Native route issuance
 and outer response cleanup preserve the same name/host/path tuple. Explicit
 loopback HTTP development retains its distinct non-Secure names and callback
 paths. Transaction cryptography, issuer/nonce/PKCE/time checks and the existing

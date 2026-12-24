@@ -14,6 +14,7 @@ from ci_coordinator.api.http.control_plane_authentication import (
     ControlPlaneAdmissionDependencies,
     ControlPlaneRequestAuthenticator,
     control_plane_admission,
+    cookie_values,
 )
 from ci_coordinator.api.http.control_plane_security import mutation_request_is_admitted
 from ci_coordinator.api.http.dependencies import (
@@ -123,6 +124,63 @@ def test_authenticator_rejects_ambiguous_or_malformed_credentials(
     )
 
     assert isinstance(result, InvalidCredential)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        _COOKIE,
+        "__Host-ci_coordinator_oidc_transaction",
+        "__Host-ci_coordinator_reviewer_transaction",
+    ],
+)
+@pytest.mark.parametrize(
+    "prefix",
+    [b"\x85", b"\xa0", b" \xa0", b"\xa0 ", b"\x1c", b"\x1f", b"\x0b", b"\x0c"],
+    ids=lambda prefix: prefix.hex(),
+)
+def test_cookie_name_with_a_foreign_leading_byte_is_not_the_exact_name(
+    name: str,
+    prefix: bytes,
+) -> None:
+    exact = name.encode("ascii")
+
+    assert cookie_values(_request((b"cookie", prefix + exact + b"=foreign")), name) == ()
+    assert cookie_values(
+        _request((b"cookie", exact + b"=issued; " + prefix + exact + b"=foreign")),
+        name,
+    ) == ("issued",)
+
+
+@pytest.mark.parametrize("separator", [b"; ", b";", b";\t", b" ; "], ids=lambda value: value.hex())
+def test_cookie_members_keep_optional_space_and_tab_separation(separator: bytes) -> None:
+    exact = _COOKIE.encode("ascii")
+
+    assert cookie_values(
+        _request((b"cookie", b"a=b" + separator + exact + b"=one")),
+        _COOKIE,
+    ) == ("one",)
+    assert cookie_values(
+        _request((b"cookie", exact + b"=one" + separator + exact + b"=two")),
+        _COOKIE,
+    ) == ("one", "two")
+
+
+def test_authenticator_keeps_the_exact_session_beside_a_foreign_cookie_name() -> None:
+    session = f"{_COOKIE}={_SESSION}".encode()
+    foreign = b"\xa0" + _COOKIE.encode() + b"=" + b"B" * 43
+    authenticator = _authenticator(
+        human=_HumanAuthenticator(_human()),
+        machine=_MachineAuthenticator(_workload()),
+    )
+
+    issued = asyncio.run(
+        authenticator.authenticate(_request((b"cookie", session + b"; " + foreign)))
+    )
+    anonymous = asyncio.run(authenticator.authenticate(_request((b"cookie", foreign))))
+
+    assert isinstance(issued, KeycloakHumanPrincipal)
+    assert isinstance(anonymous, InvalidCredential)
 
 
 @pytest.mark.parametrize("plane", ["human", "machine"])
