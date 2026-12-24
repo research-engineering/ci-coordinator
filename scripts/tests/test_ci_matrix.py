@@ -105,12 +105,16 @@ def test_resource_dispositions_name_the_program_that_reads_the_input() -> None:
     ):
         assert rows[path].command_id == "text.policy"
         assert rows[path].owner_path == f"{text_policy[2].replace('.', '/')}.py"
-    for path, command in (
-        (".env.example", "python.test"),
-        ("backend/src/ci_coordinator/py.typed", "python.package-check"),
+    for path, command, owner in (
+        (".env.example", "python.test", "scripts/tests/test_operational_documentation.py"),
+        (
+            "backend/src/ci_coordinator/py.typed",
+            "python.package-check",
+            "scripts/package_resource_inspection.py",
+        ),
     ):
-        assert rows[path].command_id == command
-        assert Path(path).name in (ROOT / rows[path].owner_path).read_text(encoding="utf-8")
+        assert (rows[path].command_id, rows[path].owner_path) == (command, owner)
+        assert Path(path).name in (ROOT / owner).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
