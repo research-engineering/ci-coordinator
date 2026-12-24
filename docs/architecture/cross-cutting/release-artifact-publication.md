@@ -157,6 +157,13 @@ hash except with SHA-256 collision probability.
 manifest digest `D` remains the content authority because `I` must be embedded
 before `D` exists.
 
+`preflight` publishes the `releaseRunAttempt` that it hashed into `I`. GitHub's
+[partial rerun](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+increments `github.run_attempt` but keeps the outputs of jobs that passed. The
+first step of `build` and of `attest` therefore requires both attempts to be
+equal, before any registry access or signing. Otherwise two different images
+could carry the same `I`. After a failed release use **Re-run all jobs**.
+
 ## 5. Authority Separation
 
 The workflow uses three jobs:
@@ -265,6 +272,7 @@ and a `run-*` tag are not substitutes for the complete publication evidence.
 Every ambiguity fails the workflow:
 
 - wrong repository, ref, event, or checkout SHA;
+- a release identity from another run attempt after a partial rerun;
 - no observed exact successful Full Check run, an invalid observed candidate,
   duplicate run IDs, an inconsistent count, or an over-budget snapshot;
 - malformed, duplicate-key, unstable, empty, or oversized provider JSON;

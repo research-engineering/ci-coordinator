@@ -25,6 +25,7 @@ jobs:
       gate_run_attempt: ${{ steps.identity.outputs.gate_run_attempt }}
       gate_run_id: ${{ steps.identity.outputs.gate_run_id }}
       release_identity: ${{ steps.identity.outputs.release_identity }}
+      release_run_attempt: ${{ steps.identity.outputs.release_run_attempt }}
       source_commit: ${{ steps.identity.outputs.source_commit }}
     steps:
       - name: Check out the exact release source
@@ -123,6 +124,17 @@ jobs:
       DOCKER_BUILD_RECORD_UPLOAD: "false"
       IMAGE_NAME: ${{ needs.preflight.outputs.image }}
     steps:
+      - name: Refuse a release identity from another run attempt
+        env:
+          IDENTITY_RUN_ATTEMPT: ${{ needs.preflight.outputs.release_run_attempt }}
+          RELEASE_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "${RELEASE_RUN_ATTEMPT}" =~ ^[1-9][0-9]*$ ]]
+          if test "${IDENTITY_RUN_ATTEMPT}" != "${RELEASE_RUN_ATTEMPT}"; then
+            echo "::error title=Partial release rerun refused::The release identity belongs to another run attempt. Re-run all jobs."
+            exit 1
+          fi
       - name: Check out admitted source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -375,6 +387,17 @@ jobs:
       VULNERABILITY_EVIDENCE_SHA256: ${{ needs.build.outputs.vulnerability_evidence_sha256 }}
       REPAIR_EVIDENCE_SHA256: ${{ needs.build.outputs.repair_evidence_sha256 }}
     steps:
+      - name: Refuse a release identity from another run attempt
+        env:
+          IDENTITY_RUN_ATTEMPT: ${{ needs.preflight.outputs.release_run_attempt }}
+          RELEASE_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "${RELEASE_RUN_ATTEMPT}" =~ ^[1-9][0-9]*$ ]]
+          if test "${IDENTITY_RUN_ATTEMPT}" != "${RELEASE_RUN_ATTEMPT}"; then
+            echo "::error title=Partial release rerun refused::The release identity belongs to another run attempt. Re-run all jobs."
+            exit 1
+          fi
       - name: Set up pinned Buildx and BuildKit
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:

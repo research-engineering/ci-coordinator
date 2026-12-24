@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import cast
 
+import pytest
 from ruamel.yaml import YAML
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +19,7 @@ BUILD_PUSH = "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc"
 ATTEST = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 UPLOAD_ARTIFACT = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
 DOWNLOAD_ARTIFACT = "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"
+ATTEMPT_BINDING = "Refuse a release identity from another run attempt"
 
 
 def _workflow() -> dict[str, object]:
@@ -86,6 +88,7 @@ def test_preflight_binds_exact_repository_source_event_and_full_check() -> None:
         "gate_run_attempt": "${{ steps.identity.outputs.gate_run_attempt }}",
         "gate_run_id": "${{ steps.identity.outputs.gate_run_id }}",
         "release_identity": "${{ steps.identity.outputs.release_identity }}",
+        "release_run_attempt": "${{ steps.identity.outputs.release_run_attempt }}",
         "source_commit": "${{ steps.identity.outputs.source_commit }}",
     }
     assert steps[3]["env"] == {
@@ -138,7 +141,7 @@ def test_preflight_binds_exact_repository_source_event_and_full_check() -> None:
 
 def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> None:
     build = _job(_workflow(), "build")
-    steps = _steps(build)
+    steps = _steps(build)[1:]
 
     assert build["permissions"] == {"contents": "read", "packages": "write"}
     assert build["needs"] == "preflight"
@@ -289,6 +292,17 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
         assert required in predicate_validation
 
 
+@pytest.mark.parametrize("job_name", ["build", "attest"])
+def test_consuming_jobs_bind_the_identity_attempt_before_any_other_step(job_name: str) -> None:
+    binding = _steps(_job(_workflow(), job_name))[0]
+    assert binding["name"] == ATTEMPT_BINDING
+    assert set(binding) == {"name", "env", "run"}
+    assert binding["env"] == {
+        "IDENTITY_RUN_ATTEMPT": "${{ needs.preflight.outputs.release_run_attempt }}",
+        "RELEASE_RUN_ATTEMPT": "${{ github.run_attempt }}",
+    }
+
+
 def test_attestation_requires_successful_build_qualification_without_failure_masking() -> None:
     workflow = _workflow()
     build = _job(workflow, "build")
@@ -314,7 +328,7 @@ def test_attestation_requires_successful_build_qualification_without_failure_mas
 
 def test_attestation_job_has_no_checkout_and_never_executes_the_image() -> None:
     attest = _job(_workflow(), "attest")
-    steps = _steps(attest)
+    steps = _steps(attest)[1:]
     uses = [step.get("uses") for step in steps]
 
     assert attest["permissions"] == {

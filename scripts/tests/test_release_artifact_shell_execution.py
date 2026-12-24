@@ -33,9 +33,12 @@ GATE_WORKFLOW_ID = "2001"
 WORKFLOW_REF = (
     "research-engineering/ci-coordinator/.github/workflows/release-artifact.yml@refs/heads/master"
 )
+ATTEMPT_BINDING = "Refuse a release identity from another run attempt"
 EXECUTED_SHELL_STEPS = {
+    ("attest", ATTEMPT_BINDING),
     ("attest", "Pull by registry digest and inspect without execution"),
     ("attest", "Verify exact signer, source, provenance, and SBOM"),
+    ("build", ATTEMPT_BINDING),
     ("build", "Provision the independent locked predicate validator"),
     ("build", "Require a current runtime repair policy before publication"),
     ("build", "Validate registry predicates without signing authority"),
@@ -446,7 +449,14 @@ def test_gate_resolution_accepts_the_exact_provider_response(tmp_path: Path) -> 
     ]
     assert {
         line.partition("=")[0] for line in (tmp_path / "github-output").read_text().splitlines()
-    } == {"gate_run_attempt", "gate_run_id", "release_identity", "source_commit"}
+    } == {
+        "gate_run_attempt",
+        "gate_run_id",
+        "release_identity",
+        "release_run_attempt",
+        "source_commit",
+    }
+    assert "release_run_attempt=1" in (tmp_path / "github-output").read_text().splitlines()
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -483,6 +493,21 @@ def test_gate_resolution_rejects_a_wrong_nonselected_candidate(tmp_path: Path) -
 
     assert result.returncode != 0
     assert "release_identity=" not in (tmp_path / "github-output").read_text()
+
+
+@pytest.mark.parametrize("job_name", ["build", "attest"])
+@pytest.mark.parametrize(
+    ("identity_attempt", "release_attempt", "status"),
+    [("2", "2", 0), ("1", "2", 1), ("2", "1", 1), ("", "1", 1), ("01", "1", 1), ("", "", 1)],
+)
+def test_partial_rerun_cannot_reuse_a_release_identity(
+    tmp_path: Path, job_name: str, identity_attempt: str, release_attempt: str, status: int
+) -> None:
+    environment = _environment(tmp_path)
+    environment.update(IDENTITY_RUN_ATTEMPT=identity_attempt, RELEASE_RUN_ATTEMPT=release_attempt)
+    result = _execute(_shell(job_name, ATTEMPT_BINDING), environment)
+    assert result.returncode == status, result.stderr
+    assert ("Re-run all jobs." in result.stdout) is bool(status and release_attempt)
 
 
 def test_validator_provisioning_propagates_failure_and_uses_exact_lock(
