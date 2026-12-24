@@ -80,6 +80,11 @@ The browser clock is a conservative UX input, never server authority. Suspended
 timers are supplemented by a visibility/focus expiry check; this is not a new
 background polling service or a promise of immediate cross-tab revocation.
 
+A server that runs without sign-in settings does not serve the session endpoint
+and answers `404`. This stays an invalid session response and grants nothing, but
+the account panel says that sign-in is not configured and offers no retry, because
+only a server restart with those settings can change the answer.
+
 ## Navigation And Resource Bounds
 
 Use the existing fixed `/api/v1/auth/keycloak/start` endpoint. Keep callback

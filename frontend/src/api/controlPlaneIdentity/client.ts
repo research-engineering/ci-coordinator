@@ -14,7 +14,8 @@ export type ControlPlaneSessionResult =
   | { readonly kind: "anonymous" }
   | { readonly kind: "overloaded" }
   | { readonly kind: "unavailable" }
-  | { readonly kind: "invalid-response" }
+  /** `routeAbsent`: the server runs without sign-in, so it does not serve this endpoint. */
+  | { readonly kind: "invalid-response"; readonly routeAbsent?: true }
   | { readonly kind: "network-failure" };
 
 export type ControlPlaneLogoutResult =
@@ -41,6 +42,7 @@ export async function fetchControlPlaneSession(
     );
     if (response.status === 401) return { kind: "anonymous" };
     if (response.status === 503) return await identityServiceFailure(response);
+    if (response.status === 404) return { kind: "invalid-response", routeAbsent: true };
     if (response.status !== 200) return { kind: "invalid-response" };
     return {
       kind: "authenticated",

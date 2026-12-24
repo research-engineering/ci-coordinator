@@ -258,6 +258,20 @@ test.each([
   },
 );
 
+test.each([
+  [404, "Sign-in is not configured on this server", 0],
+  [500, "Session response rejected", 1],
+] as const)("a session check answered with HTTP %s says: %s", async (status, message, retries) => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ detail: "fixture" }, { status })),
+  );
+  render(<SessionShell />);
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(screen.queryAllByRole("button", { name: "Retry session" })).toHaveLength(retries);
+  expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+});
+
 test("expired cookie is rechecked and an already-expired 200 cannot create a retry loop", async () => {
   const now = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
