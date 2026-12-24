@@ -73,7 +73,10 @@ receipt later requires this same freshness predicate; a past green status is
 not a permanent clean bill of health.
 It also requires both prerequisite jobs to finish successfully, including
 artifact upload and action cleanup; retained files alone cannot override a
-failed prerequisite job.
+failed prerequisite job. Rerunning only the failed jobs keeps the receipts of the
+other jobs in their earlier attempt, so the reader downloads every attempt of the
+run separately and admits the newest receipt of each scope. An older success never
+replaces a newer receipt of the same scope.
 
 Python disables its advisory cache and queries OSV; npm queries its registry;
 Go queries `vuln.go.dev` in a fresh job. These online services do not expose one
