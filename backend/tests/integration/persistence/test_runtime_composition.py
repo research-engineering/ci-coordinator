@@ -422,7 +422,9 @@ def test_composed_ledger_corruption_has_its_own_private_signal(
         logger = logging.Logger("composed-readiness-test")
         logger.addHandler(logging.StreamHandler(output))
         monkeypatch.setattr(
-            runtime_composition, "runtime_event_logger", lambda: StructuredEventLogger(logger)
+            runtime_composition,
+            "runtime_event_logger",
+            lambda observe: StructuredEventLogger(logger, observe_failure=observe),
         )
         app, resources = await asyncio.to_thread(
             runtime_composition.compose_non_enforcing_dependencies, settings
