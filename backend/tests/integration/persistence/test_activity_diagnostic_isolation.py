@@ -91,7 +91,7 @@ def test_held_journal_mutex_spares_anonymous_but_not_ordered_writers(
     asyncio.run(scenario())
 
 
-def test_required_session_effects_outwait_the_journal_mutex_that_diagnostics_give_up_on(
+def test_required_session_effects_outwait_the_journal_mutex_that_optional_writers_give_up_on(
     runtime_postgres_database_url: str,
 ) -> None:
     async def scenario() -> None:
@@ -123,10 +123,13 @@ def test_required_session_effects_outwait_the_journal_mutex_that_diagnostics_giv
                 group.create_task(sessions.delete(ended.handle_digest))
                 group.create_task(sessions.replace(previous_handle_digest=None, record=opened))
                 await _observe_journal_waiters(holder, 3)
-                # This wait begins after the required ones and still ends before them.
+                # These waits begin after the required ones and still end before them.
                 with pytest.raises(ActivityUnavailable) as diagnostic:
                     await activity.principal_diagnostic(principal, "export")
                 _assert_lock_timeout(diagnostic.value)
+                with pytest.raises(ActivityUnavailable) as maintenance:
+                    await activity.cleanup()
+                _assert_lock_timeout(maintenance.value)
                 await _observe_journal_waiters(holder, 3)
             applied = revocation.result()
             assert isinstance(applied, BackChannelLogoutApplied)
