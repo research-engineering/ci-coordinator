@@ -180,21 +180,26 @@ No caller interprets it: planning takes its FullCI path, and export reports
 unavailability.
 
 ```text
-Replaceable(S) needs only the pointer (epochId, revision) in Active[S]
-Review(S, target), inadmissible active => diff = whole-document replacement
+Baseline(S) needs only the pointer (epochId, revision) in Active[S]
+Review(S, target), inadmissible retained epoch with target.epochId => epoch_conflict
+Review(S, target), inadmissible active with another epochId
+  => diff = whole-document replacement
 Activate(S, target) => the usual pointer comparison, review and target admission
 Rollback(S, target), inadmissible active => coverage_unproven
 Rollback(S, target), inadmissible target => target_unavailable
 ```
 
-A reviewed proposal can therefore replace the epoch. Rollback cannot, because
-the coverage relation has no readable left side. Both rollback answers are final
-for that input, unlike `unavailable`, which permits a retry.
+A reviewed proposal with another `epochId` can therefore replace the epoch.
+Rollback cannot, because the coverage relation has no readable left side. Both
+rollback answers are final for that input, unlike `unavailable`, which permits a
+retry.
 
 `epochId` does not bind the contract identities. After an identity change, equal
 source keeps its `epochId` and conflicts with the retained row, so it cannot
-replace itself. A release that changes a contract identity needs a versioned
-reader or a migration first.
+replace itself. A repository whose workflows did not change generates equal
+source: its policy stays inadmissible, its plans stay FullCI, and no operation of
+this module ends that state. A release that changes a contract identity therefore
+needs a versioned reader or a migration first.
 
 ## 5. Lock Order And Reconciliation
 
@@ -218,8 +223,9 @@ as `ExactDuplicate` or no effect; it never creates a second transition.
 - same epoch identity with changed bytes is an identity conflict;
 - a stored epoch with any changed field is rejected even after its exact draft
   was proved in the same process;
-- a reviewed proposal replaces an active epoch that current admission rejects,
-  while a changed active revision still stops it;
+- a reviewed proposal with another `epochId` replaces an active epoch that
+  current admission rejects, while equal content reports an epoch conflict and a
+  changed active revision still stops it;
 - a retained epoch that current admission rejects is rejected again on every
   load without repeating admission in the same process;
 - rollback from an inadmissible active epoch reports unproven coverage rather

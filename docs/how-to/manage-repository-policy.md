@@ -275,6 +275,15 @@ policy with
 [Review And Activate A Workflow Proposal](review-workflow-proposal.md); that path
 needs only the active epoch id and revision from the status response.
 
+The replacement works only when the new proposal differs from the active policy.
+If the upgrade changed a policy contract identity and the repository's workflows
+still generate the same policy, the review ends with `409` and `epoch_conflict`.
+Do not repeat the review: the answer stays the same, and no other operation in
+this guide replaces the policy. Plans stay FullCI until a service release reads or
+migrates the retained epoch, or until a workflow change alters the generated
+policy. The rule is defined in
+[Inadmissible Active Epoch](../architecture/modules/config-epoch-lifecycle.md#41-inadmissible-active-epoch).
+
 ## Inspect Current State
 
 Read the active pointer and one authenticated, repository-scoped epoch page:

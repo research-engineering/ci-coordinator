@@ -100,9 +100,14 @@ failed check is not reported from them. That evaluation is open work under
 | Stale proposal             | Default head or proposal identity changed.                       | Refresh discovery and inspect the new proposal.                            |
 | Baseline conflict          | Active configuration changed during review or before activation. | Refresh the workbench and decide against the new baseline.                 |
 | Attestation invalid        | Receipt is absent, expired, mismatched, or permission changed.   | Repeat repository verification.                                            |
+| Epoch conflict             | The same policy is retained under other contract identities.     | Do not repeat the review; follow the note below this table.                |
 | Operation conflict         | An operation id was reused for different facts.                  | Refresh and start a new logical command.                                   |
 | Rate limited or overloaded | A bounded admission or provider limit rejected work.             | Retry only after the reported dependency recovers.                         |
 | Unavailable                | Required GitHub or PostgreSQL evidence is unknown.               | Preserve FullCI and investigate the dependency.                            |
+
+An epoch conflict can follow a service upgrade that no longer accepts the active
+policy. An unchanged proposal then cannot replace it, and plans stay FullCI. See
+[Roll Back](manage-repository-policy.md#roll-back) for the exact limit.
 
 ## Non-Claims
 
