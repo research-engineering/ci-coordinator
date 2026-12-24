@@ -671,7 +671,7 @@
         {
           "requirementId": "REQ-CI-UI-024",
           "witnessPath": "frontend/tests/browser/configuration.spec.ts",
-          "assertion": "configuration source, retained epochs and confirmed rollback at ${width}px",
+          "assertion": "configuration source, retained epochs and confirmed rollback",
           "commandIds": [
             "frontend.browser"
           ],
@@ -2811,7 +2811,7 @@
         {
           "requirementId": "REQ-CI-UI-024",
           "witnessPath": "frontend/tests/browser/configuration.spec.ts",
-          "assertion": "configuration source, retained epochs and confirmed rollback at ${width}px",
+          "assertion": "configuration source, retained epochs and confirmed rollback",
           "commandIds": [
             "frontend.browser"
           ],
