@@ -237,29 +237,48 @@ def test_timeout_after_response_start_is_not_rewritten() -> None:
 
 
 def test_liveness_bypasses_deadline_and_bulkhead() -> None:
-    downstream_calls = 0
+    async def scenario() -> list[Message]:
+        entered: asyncio.Queue[None] = asyncio.Queue()
+        release = asyncio.Event()
+        sent: list[Message] = []
 
-    async def downstream(_: Scope, __: Receive, send: Send) -> None:
-        nonlocal downstream_calls
-        downstream_calls += 1
-        await send({"type": "http.response.start", "status": 204, "headers": []})
-        await send({"type": "http.response.body", "body": b""})
+        async def downstream(_: Scope, __: Receive, send: Send) -> None:
+            entered.put_nowait(None)
+            await release.wait()
+            await send({"type": "http.response.start", "status": 204, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
 
-    async def receive() -> Message:
-        raise AssertionError("request body is not read")
+        async def receive() -> Message:
+            raise AssertionError("request body is not read")
 
-    async def send(_: Message) -> None:
-        return None
+        async def send(message: Message) -> None:
+            sent.append(message)
 
-    asyncio.run(
-        _middleware(downstream, timeout_seconds=1)(
-            {"type": "http", "method": "GET", "path": "/healthz", "headers": []},
-            receive,
-            send,
+        # A policy for the liveness path itself: only the exemption can lift its limits.
+        middleware = RequestAdmissionMiddleware(
+            downstream,
+            timeout_seconds=1,
+            policies=(replace(_POLICY, path="/healthz", methods=frozenset({"GET"})),),
+            liveness_paths=frozenset({"/healthz"}),
+            default_timeout_response={"code": "default_unavailable"},
         )
-    )
+        scope: Scope = {"type": "http", "method": "GET", "path": "/healthz", "headers": []}
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            for _ in range(2):
+                group.create_task(middleware(scope, receive, send))
+            for _ in range(2):
+                await entered.get()
+            await asyncio.sleep(1.1)
+            release.set()
+        return sent
 
-    assert downstream_calls == 1
+    statuses = [
+        message["status"]
+        for message in asyncio.run(scenario())
+        if message["type"] == "http.response.start"
+    ]
+
+    assert statuses == [204, 204]
 
 
 def test_required_response_headers_replace_conflicting_downstream_values() -> None:
