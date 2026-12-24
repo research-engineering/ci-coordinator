@@ -28,11 +28,8 @@ from scripts.proofkit_retirements import (
     requirement_replacement_pairs,
     retired_proof_owner_paths,
 )
-from scripts.proofkit_route_contract import (
-    assert_legacy_relation_preserved,
-    binds_executable_test,
-)
-from scripts.proofkit_route_sources import RouteAuthority, load_route_authority
+from scripts.proofkit_route_contract import binds_executable_test
+from scripts.proofkit_route_sources import load_route_authority
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _PROOFKIT_REPORT_KEYS = frozenset(
@@ -59,13 +56,6 @@ class ForwardedProofkitFailure(Exception):
     status: int
     stdout: str
     stderr: str
-
-
-@dataclass(frozen=True, slots=True)
-class RouteStorageTransition:
-    added_route_count: int
-    added_required_tuple_count: int
-    canonicalized_requirement_non_claim_count: int
 
 
 def requirements_report(
@@ -115,11 +105,6 @@ def requirements_report(
         transition_base_ref,
         repo_root=repo_root,
     )
-    route_storage_transition = validate_route_storage_transition(
-        route_authority,
-        transition_base_ref,
-        repo_root=repo_root,
-    )
     reports = [
         *[
             run_proofkit(
@@ -159,20 +144,12 @@ def requirements_report(
             "architectureTracePremiseRouteCount": architecture_summary["premiseRouteCount"],
             "architectureTraceRequirementCount": architecture_summary["requirementCount"],
             "bindingAdmission": "passed",
-            "bindingMigrationAddedRouteCount": route_storage_transition.added_route_count,
-            "bindingMigrationCanonicalizedRequirementNonClaimCount": (
-                route_storage_transition.canonicalized_requirement_non_claim_count
-            ),
             "bindingSourceCount": route_authority.source_count,
-            "bindingStorage": "compact" if route_authority.compact else "legacy",
             "feedbackRecordCount": feedback_summary.record_count,
             "requirementSourceCount": len(requirement_files),
             "sourceReplacementCount": source_replacement_count,
             "requirementTransitionCount": len(transition_reports),
             "requiredBindingTupleCount": required_binding_tuple_count,
-            "requiredBindingTupleMigrationAddedCount": (
-                route_storage_transition.added_required_tuple_count
-            ),
             "witnessCommandCatalogCount": witness_command_catalog_count,
         },
         "reports": [
@@ -385,34 +362,6 @@ def required_binding_tuple_relation(
     return tuple(required)
 
 
-def assert_required_tuple_relation_preserved(
-    previous_owners: Sequence[Mapping[str, object]],
-    current_owners: Sequence[Mapping[str, object]],
-    *,
-    allowed_added_paths: Sequence[str],
-) -> int:
-    previous = set(required_binding_tuple_relation(previous_owners))
-    current = set(required_binding_tuple_relation(current_owners))
-    removed = sorted(previous - current)
-    if removed:
-        raise ValueError(
-            "compact required tuple storage removed legacy tuples:\n"
-            + "\n".join(" | ".join(binding_tuple) for binding_tuple in removed)
-        )
-    allowed_paths = set(allowed_added_paths)
-    undeclared = sorted(
-        binding_tuple
-        for binding_tuple in current - previous
-        if binding_tuple[1] not in allowed_paths
-    )
-    if undeclared:
-        raise ValueError(
-            "compact required tuple storage introduced tuples for undeclared paths:\n"
-            + "\n".join(" | ".join(binding_tuple) for binding_tuple in undeclared)
-        )
-    return len(current - previous)
-
-
 def assert_binding_witness_paths_exist(
     bindings: Sequence[Mapping[str, object]], *, repo_root: Path = REPO_ROOT
 ) -> None:
@@ -522,49 +471,6 @@ def requirement_transition_base_ref(
         repo_root, ("rev-parse", "HEAD^")
     )
     return None if candidate is None else _resolve_commit(repo_root, candidate)
-
-
-def validate_route_storage_transition(
-    current: RouteAuthority,
-    previous_ref: str | None,
-    *,
-    repo_root: Path = REPO_ROOT,
-) -> RouteStorageTransition:
-    if not current.compact or previous_ref is None:
-        return RouteStorageTransition(0, 0, 0)
-    previous = load_route_authority(repo_root=repo_root, ref=previous_ref)
-    if previous.compact:
-        return RouteStorageTransition(0, 0, 0)
-    added_paths = {
-        *_git_lines(
-            repo_root,
-            ("diff", "--diff-filter=A", "--name-only", previous_ref, "--"),
-        ),
-        *_git_lines(
-            repo_root,
-            ("ls-files", "--others", "--exclude-standard"),
-        ),
-    }
-    parity = assert_legacy_relation_preserved(
-        previous.binding_projection,
-        current.binding_projection,
-        allowed_added_paths=sorted(added_paths),
-    )
-    tuple_path = "proofkit/required-binding-tuples.v1.json"
-    previous_tuple_manifest = _parse_json_object(
-        _git(repo_root, ("show", f"{previous_ref}:{tuple_path}")), tuple_path
-    )
-    current_tuple_manifest = read_json_object(repo_root / tuple_path)
-    added_required_tuple_count = assert_required_tuple_relation_preserved(
-        _rows(previous_tuple_manifest, "owners"),
-        _rows(current_tuple_manifest, "owners"),
-        allowed_added_paths=sorted(added_paths),
-    )
-    return RouteStorageTransition(
-        parity.extra_binding_count,
-        added_required_tuple_count,
-        parity.canonicalized_requirement_non_claim_count,
-    )
 
 
 def requirement_files_at_ref(ref: str, *, repo_root: Path = REPO_ROOT) -> list[str]:

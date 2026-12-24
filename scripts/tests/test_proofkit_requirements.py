@@ -15,7 +15,6 @@ from scripts.proofkit_requirements import (
     _parse_json_report,
     assert_binding_witness_paths_exist,
     assert_blocking_requirements_have_executable_tests,
-    assert_required_tuple_relation_preserved,
     requirement_transition_base_ref,
     requirement_transition_report,
     validate_required_binding_tuples,
@@ -84,28 +83,6 @@ def test_required_binding_tuple_validator_rejects_noncanonical_contract(
 
     with pytest.raises(ValueError, match=message):
         validate_required_binding_tuples(_bindings(), owners)
-
-
-def test_required_tuple_migration_preserves_relation_and_bounds_additions() -> None:
-    current = deepcopy(_owners())
-    current.append(
-        {
-            "requirementId": "REQ-2",
-            "witnessPath": "added.py",
-            "requiredCommandIds": ["test"],
-        }
-    )
-
-    assert (
-        assert_required_tuple_relation_preserved(
-            _owners(), current, allowed_added_paths=["added.py"]
-        )
-        == 1
-    )
-    with pytest.raises(ValueError, match="introduced tuples for undeclared paths"):
-        assert_required_tuple_relation_preserved(_owners(), current, allowed_added_paths=[])
-    with pytest.raises(ValueError, match="removed legacy tuples"):
-        assert_required_tuple_relation_preserved(current, _owners(), allowed_added_paths=[])
 
 
 def test_optional_git_fallback_does_not_hide_execution_bound_failure(
@@ -245,7 +222,6 @@ def test_requirements_report_rejects_a_document_only_blocking_requirement(
 ) -> None:
     authority = RouteAuthority(
         binding_projection=_requirement_bindings(("contract", "docs/architecture/owner.md")),
-        compact=True,
         source_count=1,
     )
     monkeypatch.setattr(

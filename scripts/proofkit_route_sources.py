@@ -23,7 +23,6 @@ from scripts.repository_source_admission import read_bounded_repository_text
 BINDING_PATH = "proofkit/requirement-bindings.json"
 WITNESS_PLAN_PATH = "proofkit/witness-plan-input.json"
 MAX_INDEX_BYTES = 256 * 1024
-MAX_LEGACY_BINDING_BYTES = 2 * 1024 * 1024
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_SOURCE_BYTES = 8 * 1024 * 1024
 MAX_SOURCE_COUNT = 32
@@ -45,23 +44,12 @@ _SOURCE_ID = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*")
 @dataclass(frozen=True, slots=True)
 class RouteAuthority:
     binding_projection: JsonObject
-    compact: bool
     source_count: int
 
 
 def load_route_authority(*, repo_root: Path, ref: str | None = None) -> RouteAuthority:
     commit = None if ref is None else _commit(repo_root, ref)
-    root_text = _read_text(
-        repo_root,
-        BINDING_PATH,
-        commit=commit,
-        maximum_bytes=MAX_LEGACY_BINDING_BYTES,
-    )
-    root = parse_json_object(root_text, BINDING_PATH)
-    if type(root.get("schemaVersion")) is int and root.get("schemaVersion") == 1:
-        return RouteAuthority(binding_projection=root, compact=False, source_count=0)
-    if len(root_text.encode()) > MAX_INDEX_BYTES:
-        raise ValueError("proof route source index exceeds its byte bound")
+    root = _read_json(repo_root, BINDING_PATH, commit=commit, maximum_bytes=MAX_INDEX_BYTES)
     route_sources = _route_sources(repo_root, root, commit=commit)
     requirements = _requirement_sources(repo_root, commit=commit)
     witness_plan = _read_json(
@@ -76,7 +64,6 @@ def load_route_authority(*, repo_root: Path, ref: str | None = None) -> RouteAut
             requirements,
             witness_plan,
         ),
-        compact=True,
         source_count=len(route_sources),
     )
 

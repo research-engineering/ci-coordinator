@@ -436,7 +436,7 @@ def test_plan_check_rejects_an_unchanged_governed_file_that_lost_its_binding(
         projection["bindings"] = [
             row for row in projection["bindings"] if row["witnessPath"] != unbound
         ]
-        return RouteAuthority(projection, authority.compact, authority.source_count)
+        return RouteAuthority(projection, authority.source_count)
 
     monkeypatch.setattr(proofkit_plan_check, "load_route_authority", without_binding)
 

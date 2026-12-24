@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
+import os
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -10,10 +11,7 @@ from typing import cast
 import pytest
 import scripts.proofkit_route_sources as route_sources
 from scripts.proofkit_common import JsonObject
-from scripts.proofkit_route_contract import (
-    assert_legacy_relation_preserved,
-    legacy_binding_projection,
-)
+from scripts.proofkit_route_contract import legacy_binding_projection
 
 
 def _requirement_source() -> JsonObject:
@@ -187,51 +185,6 @@ def test_compact_route_rejects_global_identity_collisions() -> None:
         )
 
 
-def test_migration_relation_allows_only_routes_for_declared_added_paths() -> None:
-    baseline = _projection()
-    candidate = copy.deepcopy(baseline)
-    added = copy.deepcopy(cast(list[JsonObject], candidate["bindings"])[0])
-    added.update(
-        {
-            "scenarioId": "ci-coordinator.binding.scenario.added",
-            "witnessId": "ci-coordinator.binding.witness.added",
-            "witnessPath": "docs/added.md",
-        }
-    )
-    cast(list[JsonObject], candidate["bindings"]).append(added)
-
-    parity = assert_legacy_relation_preserved(
-        baseline,
-        candidate,
-        allowed_added_paths=["docs/added.md"],
-    )
-    assert parity.extra_binding_count == 1
-    with pytest.raises(ValueError, match="introduced undeclared routes"):
-        assert_legacy_relation_preserved(baseline, candidate, allowed_added_paths=[])
-    with pytest.raises(ValueError, match="removed legacy routes"):
-        assert_legacy_relation_preserved(
-            candidate,
-            baseline,
-            allowed_added_paths=[],
-        )
-
-
-def test_migration_reports_canonicalized_requirement_non_claims() -> None:
-    baseline = _projection()
-    candidate = copy.deepcopy(baseline)
-    cast(list[JsonObject], baseline["requirements"])[0]["nonClaims"] = [
-        "Legacy binding-local proof prose."
-    ]
-
-    parity = assert_legacy_relation_preserved(
-        baseline,
-        candidate,
-        allowed_added_paths=[],
-    )
-
-    assert parity.canonicalized_requirement_non_claim_count == 1
-
-
 def _write_route_fixture(root: Path, *, digest_override: str | None = None) -> None:
     route_path = root / "proofkit/routes/core.v2.json"
     route_path.parent.mkdir(parents=True)
@@ -280,9 +233,32 @@ def test_route_source_hash_is_authoritative(
             route_sources.load_route_authority(repo_root=tmp_path)
         return
     authority = route_sources.load_route_authority(repo_root=tmp_path)
-    assert authority.compact is True
     assert authority.source_count == 1
     assert len(cast(list[object], authority.binding_projection["bindings"])) == 1
+
+
+@pytest.mark.parametrize("ref", [None, "HEAD"])
+def test_expanded_binding_graph_is_not_a_route_authority(tmp_path: Path, ref: str | None) -> None:
+    """An expanded graph has no source digests and no closure over the requirements."""
+    path = tmp_path / route_sources.BINDING_PATH
+    path.parent.mkdir()
+    path.write_text(json.dumps(_projection()), encoding="utf-8")
+    for arguments in (
+        ("init", "--quiet"),
+        ("add", "--all"),
+        (
+            *("-c", "user.name=Route Probe", "-c", "user.email=routes@example.invalid"),
+            *("commit", "--quiet", "--message", "expanded graph"),
+        ),
+    ):
+        subprocess.run(
+            ("git", "-C", str(tmp_path), *arguments),
+            check=True,
+            env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
+        )
+
+    with pytest.raises(ValueError, match="proof route source index"):
+        route_sources.load_route_authority(repo_root=tmp_path, ref=ref)
 
 
 @pytest.mark.parametrize(
