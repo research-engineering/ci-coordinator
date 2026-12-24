@@ -404,7 +404,7 @@ function AnalyticsEvidence({
           </p>
           {slowdown.status === "unavailable" ? (
             <p>
-              {report.query.jobName === null
+              {report.query.workflowId === null || report.query.jobName === null
                 ? "Select an exact workflow and job to inspect duration changes."
                 : slowdown.reason.replaceAll("_", " ")}
             </p>

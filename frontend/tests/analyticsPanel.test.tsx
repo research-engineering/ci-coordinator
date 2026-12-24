@@ -339,6 +339,24 @@ test.each([
   },
 );
 
+test.each([
+  [null, "Ruff", "Select an exact workflow and job to inspect duration changes."],
+  ["17", null, "Select an exact workflow and job to inspect duration changes."],
+  ["17", "Ruff", "incompatible cohort"],
+] as const)(
+  "duration changes for workflow %s and job %s say what is missing",
+  async (workflow, job, explanation) => {
+    serveReport();
+    render(<AnalyticsPanel scope={scope} onHistory={vi.fn()} />);
+    const workflowInput = await screen.findByRole("spinbutton", { name: "Workflow ID" });
+    if (workflow) await userEvent.type(workflowInput, workflow);
+    if (job) await userEvent.type(screen.getByRole("textbox", { name: "Exact job name" }), job);
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    const signal = await screen.findByRole("region", { name: "Job duration signal" });
+    expect(within(signal).getByText(explanation)).toBeVisible();
+  },
+);
+
 test("incomplete, unavailable and conflicting attempts are disclosed beside the totals", async () => {
   serveReport((report) => {
     const bucket = report.buckets[0];
