@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from scripts.bounded_process import spawn
 _PROJECT_PREFIX: Final = "ci-coordinator-"
 _PROJECT_PATTERN: Final = re.compile(r"ci-coordinator-[0-9a-f]{12}")
 _MAX_GIT_OUTPUT_BYTES: Final = 1_048_576
+# Controls, undecodable bytes, and line or paragraph separators.
+_UNSUPPORTED_CATEGORIES: Final = frozenset({"Cc", "Cs", "Zl", "Zp"})
 
 
 class StateHomeError(ValueError):
@@ -104,6 +107,11 @@ def _state_home(
     if not expanded.is_absolute():
         raise StateHomeError("development state home must be absolute")
     canonical = expanded.resolve(strict=False)
+    if any(
+        character == "$" or unicodedata.category(character) in _UNSUPPORTED_CATEGORIES
+        for character in str(canonical)
+    ):
+        raise StateHomeError("development state home has a character that Compose cannot read")
     roots = _worktree_roots(repo_root)
     # A directory can have several spellings, for example another letter case on
     # macOS, and a hidden root has only its registered path. Compare both.

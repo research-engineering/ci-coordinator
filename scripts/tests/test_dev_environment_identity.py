@@ -37,6 +37,21 @@ def test_instance_identity_rejects_relative_state_home(tmp_path: Path) -> None:
         derive_instance_identity(tmp_path, state_home=Path("relative"))
 
 
+@pytest.mark.parametrize(
+    "name", ["team$HOME", "line\nbreak", "next\x85line", "line\u2028separator"]
+)
+def test_instance_identity_rejects_a_state_home_that_compose_cannot_read(
+    tmp_path: Path, name: str
+) -> None:
+    root = tmp_path / "worktree"
+    root.mkdir()
+
+    with pytest.raises(ValueError, match="Compose cannot read"):
+        derive_instance_identity(root, state_home=tmp_path / name)
+
+    assert derive_instance_identity(root, state_home=tmp_path / "\u00e9tat (1) 'x'")
+
+
 def test_instance_identity_rejects_state_home_inside_worktree(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="outside every registered worktree"):
         derive_instance_identity(tmp_path, state_home=tmp_path / ".private-state")

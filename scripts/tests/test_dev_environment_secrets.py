@@ -340,6 +340,25 @@ def test_state_without_an_inventory_mode_stays_restricted(tmp_path: Path) -> Non
     assert received["CI_COORDINATOR_CONTROL_PLANE_INVENTORY_MODE"] == "restricted"
 
 
+def test_compose_reads_the_real_paths_of_a_state_home_outside_ascii(tmp_path: Path) -> None:
+    root = tmp_path / "worktree"
+    root.mkdir()
+    identity = derive_instance_identity(root, state_home=tmp_path / "\u00e9tat \u0438 state")
+    environment = ensure_instance_state(identity)
+    declared = f'CI_COORDINATOR_DEV_SECRET_DIR="{identity.secrets_directory}"\n'
+    assert declared in identity.environment_path.read_text(encoding="utf-8")
+
+    # State written with escapes keeps its values and becomes readable for Compose.
+    _write_rendered_environment(identity.environment_path, dict(environment))
+    assert declared not in identity.environment_path.read_text(encoding="utf-8")
+    secret_bytes = _snapshot_secret_bytes(identity)
+
+    assert ensure_instance_state(identity) == environment
+    assert declared in identity.environment_path.read_text(encoding="utf-8")
+    assert _snapshot_secret_bytes(identity) == secret_bytes
+    assert identity.environment_path.stat().st_mode & 0o777 == 0o600
+
+
 def test_instance_state_persists_one_canonical_optional_proxy(tmp_path: Path) -> None:
     identity = _identity(tmp_path)
 

@@ -50,7 +50,8 @@ _CAUSE_REMEDIES: dict[Remedy, str] = {
         "Another command is changing this instance. Wait for it to finish, then retry."
     ),
     Remedy.CHOOSE_STATE_HOME: (
-        "Set CI_COORDINATOR_DEV_STATE_HOME to an absolute path outside every worktree."
+        "Set CI_COORDINATOR_DEV_STATE_HOME to an absolute path outside every worktree, "
+        "without '$' or control characters."
     ),
 }
 _REMEDIES: dict[Reason, tuple[str, str, bool]] = {
