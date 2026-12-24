@@ -8,8 +8,6 @@ storeDir: .pnpm-store
 overrides:
   # Remove when typed-rest-client's native edge admits the patched qs release.
   "typed-rest-client@2.3.1>qs": 6.16.0
-  # Remove when Redocly admits the GHSA-2883-xcg3-v3hh fix on its native edge.
-  "@redocly/openapi-core@1.34.19>js-yaml": 4.3.2
   # Remove with the minimatch compatibility patch when Redocly admits a patched native edge.
   "minimatch@5.1.9>brace-expansion": 5.0.12
   # Remove when Chevrotain admits the Lodash fixes for
