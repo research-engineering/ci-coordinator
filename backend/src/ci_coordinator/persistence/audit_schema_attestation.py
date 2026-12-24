@@ -6,6 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from ci_coordinator.persistence.catalog_definitions import definition_rows
 from ci_coordinator.persistence.schema import APPLICATION_SCHEMA
 
 type ColumnFact = tuple[str, str, str, bool, str | None]
@@ -344,7 +345,8 @@ def schema_matches_contract_sync(connection: Connection) -> bool:
         {"schema": APPLICATION_SCHEMA},
     )
     constraint_facts: tuple[ConstraintFact, ...] = tuple(
-        (row[0], row[1], row[2], row[3], row[4], row[5], row[6]) for row in constraints
+        (row[0], row[1], row[2], row[3], row[4], row[5], row[6])
+        for row in definition_rows(constraints)
     )
     indexes = connection.execute(
         text(
@@ -366,7 +368,8 @@ def schema_matches_contract_sync(connection: Connection) -> bool:
         {"schema": APPLICATION_SCHEMA},
     )
     index_facts: tuple[IndexFact, ...] = tuple(
-        (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7]) for row in indexes
+        (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7])
+        for row in definition_rows(indexes)
     )
     tables = connection.execute(
         text(

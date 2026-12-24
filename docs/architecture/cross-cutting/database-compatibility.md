@@ -281,6 +281,13 @@ absence of PUBLIC privileges on schemas, relations, sequences, routines,
 types, and domains
 ```
 
+PostgreSQL prints `varchar_column IN (...)` in one form after the original DDL
+and in another after a logical restore parses the dumped text: the cast to
+`text` moves from the array to each element. Both forms have the same value.
+`catalog_definitions.py` maps the restored form to the original one before any
+comparison, so a restored database keeps its capabilities, while a changed
+value, order, column, or operator still fails.
+
 These facts belong to two non-interchangeable proof planes. Let
 `A_static(C, r)` mean that revision `r` proves capability `C` against schema,
 data, codec, routine, ownership, object-ACL, migration-authority, default-ACL,

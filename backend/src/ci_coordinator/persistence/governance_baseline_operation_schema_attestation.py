@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from ci_coordinator.governance_baseline import MAX_BASELINE_COMMAND_BYTES
+from ci_coordinator.persistence.catalog_definitions import definition_rows
 from ci_coordinator.persistence.catalog_statements import (
     OWNED_RELATION_SQL,
     RELATION_COLUMNS_SQL,
@@ -78,7 +79,7 @@ def governance_baseline_operation_schema_matches_contract_sync(
             {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
         )
     )
-    constraints = tuple(
+    constraints = definition_rows(
         connection.execute(
             text(RELATION_CONSTRAINTS_SQL),
             {"schema": APPLICATION_SCHEMA, "relation": _RELATION},

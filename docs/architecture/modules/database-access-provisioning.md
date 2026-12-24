@@ -16,8 +16,8 @@ ci-coordinator-database-access check --runtime-role <role>
 Both operations read the migration connection only from
 `CI_COORDINATOR_MIGRATION_DATABASE_DSN`. `apply` transactionally replaces the
 target role's direct application-object privileges with the current runtime
-allowlist. `check` performs the same bounded catalog attestation without
-mutation.
+allowlist and revokes PUBLIC access to every application type. `check` performs
+the same bounded catalog attestation without mutation.
 
 The command never creates a role, changes a password, changes role attributes,
 grants role membership, or stores credentials. Those operations remain owned
@@ -39,6 +39,7 @@ ApplySucceeds(M, R) iff
   and Exclusive(F)
   and OtherLiveSessions(R) = empty
   and ReplaceDirectPrivileges(R, E)
+  and RevokePublicTypeAccess(S)
   and EffectivePrivileges(R) = E
   and CommitSucceeds
 
@@ -104,7 +105,10 @@ flowchart LR
 
 The persistence package owns the privilege manifest and PostgreSQL operation.
 The CLI package owns argument, environment, exit-code, and redacted-output
-adaptation. Alembic continues to own schema and PUBLIC revocation.
+adaptation. Alembic continues to own schema and PUBLIC revocation. `apply`
+repeats only the type revocation: `pg_dump` does not record privileges on the
+row type of a table, so a restored database gives PUBLIC `USAGE` on them again
+and no migration would run to remove it.
 
 ## 5. Failure Semantics
 
@@ -128,7 +132,8 @@ No error response contains a DSN, password, SQL text, or provider exception.
    or default ACL grants reject both operations.
 3. Extra `MAINTAIN`, table, column, sequence, routine, type, schema, or Alembic
    privileges make `check` fail.
-4. `apply` removes stale direct grants and is idempotent.
+4. `apply` removes stale direct grants and restored PUBLIC type access and is
+   idempotent.
 5. A runtime connection provisioned by `apply` passes all independent base,
    shadow-reconciliation, and operator-override principal attestations.
 6. A failure before commit leaves no partial ACL replacement.

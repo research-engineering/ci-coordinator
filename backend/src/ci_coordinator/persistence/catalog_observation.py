@@ -1,15 +1,15 @@
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from ci_coordinator.persistence.catalog_definitions import definition_rows
 from ci_coordinator.persistence.schema import APPLICATION_SCHEMA
 
 type CatalogRows = tuple[tuple[object, ...], ...]
 
 
 def catalog_rows(connection: Connection, statement: str, relations: tuple[str, ...]) -> CatalogRows:
-    return tuple(
-        tuple(row)
-        for row in connection.execute(
+    return definition_rows(
+        connection.execute(
             text(statement), {"schema": APPLICATION_SCHEMA, "relations": list(relations)}
         )
     )

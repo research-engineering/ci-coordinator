@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from ci_coordinator.persistence.catalog_definitions import definition_rows
 from ci_coordinator.persistence.catalog_observation import (
     column_rows,
 )
@@ -304,7 +305,7 @@ def config_epoch_lifecycle_schema_matches_contract_sync(connection: Connection) 
         connection, ("active_config_epochs", "config_epoch_activations", "config_epochs")
     )
     column_facts = tuple((row[0], row[1], row[2], row[3] is True, row[4]) for row in columns)
-    constraints = tuple(
+    constraints = definition_rows(
         connection.execute(
             text(
                 "SELECT relation.relname, conname, contype, "

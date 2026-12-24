@@ -54,8 +54,9 @@ An unspecified limit is an unresolved obligation, not an infinite budget.
 
 ## Exercise The Envelope
 
-1. Restore a production-shaped database snapshot containing the approved
-   retention horizon and synthetic non-secret payloads.
+1. [Restore](deploy-container.md#10-back-up-and-restore-the-database) a
+   production-shaped database snapshot containing the approved retention horizon
+   and synthetic non-secret payloads.
 2. Start the exact immutable artifact with the frozen deployment topology.
 3. Replay a workload that covers ordinary, burst, maximum-body, provider-slow,
    database-contention, reconciliation-backlog, and shutdown-under-load cases.

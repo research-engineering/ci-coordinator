@@ -508,6 +508,42 @@ Neither action requires deleting retained authority evidence. Re-enabling a
 latch requires an audited exact-target `enable_omission` command plus
 still-valid production admission.
 
+## 10. Back Up And Restore The Database
+
+Both a physical backup and a logical dump can be restored. For a logical
+restore, use PostgreSQL 18 client tools and create the migration principal and
+the restricted runtime role from Step 3 in the target cluster first, because
+the dump names both. Then restore into an empty database as the migration
+principal:
+
+```sh
+pg_dump --format=custom --file=coordinator.dump --dbname="${SOURCE_DATABASE}"
+PGTZ=UTC pg_restore --exit-on-error --dbname="${TARGET_DATABASE}" coordinator.dump
+```
+
+`PGTZ=UTC` matters because retention constraints add calendar days while rows
+are loaded. Both variables are libpq connection strings; take them from the
+deployment secret provider.
+
+Finish the restore with the same image digest that served the source database:
+
+1. run `ci-coordinator-database-access apply` from Step 3. A dump does not
+   record privileges on table row types, so the service and `check` reject the
+   restored database until `apply` revokes the default PUBLIC access;
+2. run `check` from Step 3;
+3. verify the retained ledger with a
+   [complete audit replay](replay-audit-evidence.md);
+4. start the service and wait for readiness as in Step 5.
+
+Move to a newer image only after these steps, starting with its migration in
+Step 2. A database that an earlier image served with a daylight-saving default
+time zone can hold observations whose retention end is one hour off; a logical
+restore in UTC rejects them. They expire within 90 days, so keep a physical
+backup until then.
+
+This procedure does not prove a recovery time, a backup schedule, or the
+integrity of the storage that holds the backup.
+
 ## Evidence To Retain
 
 - image digest and build provenance;

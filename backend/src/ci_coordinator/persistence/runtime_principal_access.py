@@ -569,7 +569,8 @@ def _revoke_direct_access(
         if type(type_name) is not str:
             raise RuntimePrincipalAccessError("runtime_access_mismatch")
         cursor.execute(
-            sql.SQL("REVOKE ALL PRIVILEGES ON TYPE {}.{} FROM {}").format(
+            # Migrations revoke PUBLIC here too, but pg_dump does not carry row-type privileges.
+            sql.SQL("REVOKE ALL PRIVILEGES ON TYPE {}.{} FROM {}, PUBLIC").format(
                 schema,
                 sql.Identifier(type_name),
                 role,
