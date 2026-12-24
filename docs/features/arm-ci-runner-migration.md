@@ -107,7 +107,8 @@ elapsed time and the limit. The enclosing `container.smoke` command allows
 1800 s, its job 45 minutes, and the qualification job 75 minutes, because two
 runs were cancelled at the former 30 minutes before their scan finished. The
 smoke ends its work after 1680 s, so that it can still remove its container
-and image; it also removes them when it receives SIGINT or SIGTERM.
+and image; it also removes them when it receives SIGINT or SIGTERM, and when
+Docker created the container but could not start it.
 
 ## Acceptance And Revision Conditions
 

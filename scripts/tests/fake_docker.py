@@ -44,7 +44,7 @@ def main() -> int:
         return 0
 
     if command == "run":
-        if scenario == "startup_failure":
+        if scenario in {"startup_failure", "startup_cleanup_failure"}:
             sys.stderr.write("  startup failed  \n")
             return 18
         return 0
@@ -64,7 +64,7 @@ def main() -> int:
         return 0
 
     if args[:2] == ["rm", "--force"]:
-        if scenario == "unhealthy_cleanup_failure":
+        if scenario in {"startup_cleanup_failure", "unhealthy_cleanup_failure"}:
             sys.stderr.write("  container cleanup exploded  \n")
             return 21
         return 0

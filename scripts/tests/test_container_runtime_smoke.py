@@ -72,6 +72,10 @@ EXPECTED_STDERR = {
     ),
     "build_failure": "Python runtime container image build failed: build failed on stdout\n",
     "startup_failure": "Python runtime container startup failed: startup failed\n",
+    "startup_cleanup_failure": (
+        "Python runtime container startup failed: startup failed; "
+        "container cleanup failed: container cleanup exploded\n"
+    ),
     "unhealthy_cleanup_failure": (
         "container log stdout\n"
         "container log stderr\n"
@@ -207,6 +211,7 @@ def _normalize(invocations: tuple[Invocation, ...]) -> tuple[Invocation, ...]:
         "runtime_build_tool_present",
         "build_failure",
         "startup_failure",
+        "startup_cleanup_failure",
         "unhealthy_cleanup_failure",
         "wrong_version",
         "health_failure",
@@ -346,6 +351,30 @@ def test_python_entrypoint_preserves_docker_and_http_argv(tmp_path: Path) -> Non
     assert _without_measured_time(result.process.stdout) == EXPECTED_SUCCESS_STDOUT
     assert result.process.stderr == ""
     assert result.process.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("scenario", "cleanup"),
+    [
+        ("build_failure", []),
+        (
+            "startup_failure",
+            [
+                ("rm", "--force", "ci-coordinator-python-runtime-smoke-<suffix>"),
+                ("image", "rm", "--force", "ci-coordinator:python-runtime-smoke-<suffix>"),
+            ],
+        ),
+    ],
+)
+def test_failed_start_removes_the_container_that_docker_may_have_created(
+    tmp_path: Path, scenario: str, cleanup: list[tuple[str, ...]]
+) -> None:
+    run = _run_smoke(
+        [sys.executable, *PYTHON_ENTRYPOINT], scenario=scenario, state_dir=tmp_path / "python"
+    )
+
+    calls = [call.args for call in _normalize(run.invocations)]
+    assert [args for args in calls if args[0] not in {"build", "run"}] == cleanup
 
 
 @pytest.mark.parametrize("interrupted", ["build", "run", "inspect", "rm"])

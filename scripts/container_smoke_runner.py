@@ -145,7 +145,8 @@ def run_container_smoke(profile: ContainerSmokeProfile) -> bool:
     container = f"{profile.container_prefix}-{suffix}"
     commands = _DockerCommands(docker)
     image_created = False
-    container_created = False
+    container_requested = False
+    container_started = False
     failure: str | None = None
     success: Mapping[str, JsonValue] | None = None
     build_elapsed_ms = 0
@@ -162,11 +163,13 @@ def run_container_smoke(profile: ContainerSmokeProfile) -> bool:
                     )
                     build_elapsed_ms = _monotonic_ms() - build_started_at
                     image_created = True
+                    # Docker can create the named container and still fail to start it.
+                    container_requested = True
                     commands.run(
                         profile.run_args(ContainerRunContext(container=container, image=image)),
                         f"{profile.label} startup",
                     )
-                    container_created = True
+                    container_started = True
                     _await_healthy(commands.output, container)
                     success = profile.inspect(
                         InspectionContext(
@@ -177,14 +180,14 @@ def run_container_smoke(profile: ContainerSmokeProfile) -> bool:
                     )
             except KeyboardInterrupt:
                 # The stopped client may have created either object without telling us.
-                image_created = container_created = True
+                image_created = container_requested = True
             except Exception as error:
                 failure = str(error)
-                if container_created:
+                if container_started:
                     commands.print_logs(container)
             finally:
                 cleanup_failures: list[str] = []
-                if container_created:
+                if container_requested:
                     commands.cleanup(
                         ["rm", "--force", container],
                         "container cleanup",
