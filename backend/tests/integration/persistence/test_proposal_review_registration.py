@@ -7,7 +7,7 @@ from hashlib import sha256
 
 import pytest
 from alembic import command as alembic_command
-from sqlalchemy import func, select, text
+from sqlalchemy import func, insert, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -50,10 +50,12 @@ from ci_coordinator.persistence.proposal_review_schema_attestation import (
 from ci_coordinator.persistence.proposal_review_unit_of_work import (
     PostgresProposalReviewUnitOfWork,
 )
+from ci_coordinator.persistence.repository_scope_lock import lock_repository_scope
 from ci_coordinator.persistence.schema import (
     audit_events,
     config_epochs,
     control_plane_sessions,
+    repository_attestation_transactions,
     workflow_proposal_reviews,
 )
 from ci_coordinator.proposal_review import (
@@ -79,6 +81,8 @@ from ci_coordinator.proposal_review import (
     prepare_proposal_review as _prepare_proposal_review,
 )
 
+from ._reconciliation_support import database_time
+from ._temporal_lock_support import wait_for_blocked_operation, wait_for_database_deadline
 from .conftest import RUNTIME_ROLE, alembic_config
 
 pytestmark = pytest.mark.persistence
@@ -374,6 +378,199 @@ def test_concurrent_callbacks_consume_one_attestation_at_most_once(
             await admin_engine.dispose()
             await second_engine.dispose()
             await first_engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("expired", [False, True], ids=("live", "expired"))
+def test_expired_reviewer_transaction_is_neither_pending_nor_consumable(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    expired: bool,
+) -> None:
+    async def scenario() -> None:
+        review = _review(target=_draft("transaction-expiry"))
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        try:
+            now = await database_time(admin)
+            attestation = _attestation(
+                review, issued_at=now - timedelta(minutes=5 if expired else 4)
+            )
+            await _insert_pending(runtime, attestation)
+            async with PostgresProposalReviewUnitOfWork(runtime) as transaction:
+                pending = await transaction.proposal_reviews.attestation_is_pending(
+                    attestation.transaction
+                )
+            result = await _accept(runtime, review, attestation)
+            assert pending is not expired
+            assert isinstance(
+                result, ProposalReviewAttestationConflict if expired else ProposalReviewCreated
+            )
+            assert await _counts(admin) == ((0, 0, 0) if expired else (1, 1, 1))
+        finally:
+            await admin.dispose()
+            await runtime.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("recheck_age", "admitted"),
+    [(5, True), (30, False), (-30, False)],
+    ids=("recent", "thirty-seconds-old", "not-yet-observed"),
+)
+def test_activation_admits_only_a_permission_recheck_younger_than_thirty_seconds(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    recheck_age: int,
+    admitted: bool,
+) -> None:
+    async def scenario() -> None:
+        review = _review(target=_draft("recheck-age"))
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        try:
+            record = await _retain_review(runtime, review, age=timedelta(minutes=2))
+            now = await database_time(admin)
+            result = await _activate(runtime, record, now - timedelta(seconds=recheck_age))
+            assert isinstance(
+                result,
+                ConfigEpochActivationApplied if admitted else RepositoryActivationAuthorityConflict,
+            )
+            async with PostgresProposalReviewUnitOfWork(runtime) as transaction:
+                active = await transaction.proposal_reviews.load_active(SCOPE)
+            assert (active is not None) is admitted
+        finally:
+            await admin.dispose()
+            await runtime.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_expired_receipt_is_retained_but_not_an_activation_candidate(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def consumed_in_time(*_args: object) -> bool:
+        return True
+
+    async def scenario() -> None:
+        review = _review(target=_draft("receipt-expiry"))
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    proposal_review_repository._PostgresProposalReviewRepository,
+                    "_consume_attestation",
+                    consumed_in_time,
+                )
+                record = await _retain_review(runtime, review, age=timedelta(minutes=5))
+            async with PostgresProposalReviewUnitOfWork(runtime) as transaction:
+                replay = await transaction.proposal_reviews.resolve_operation(review.command)
+                candidate = await transaction.proposal_reviews.load_activation_candidate(
+                    scope=SCOPE,
+                    target_epoch_id=record.target_epoch_id,
+                    proposal_manifest_id=record.command.expected_manifest_id,
+                    review_operation_id=record.command.operation_id,
+                )
+            assert isinstance(replay, ProposalReviewDuplicate)
+            assert replay.record == record
+            assert candidate is None
+        finally:
+            await admin.dispose()
+            await runtime.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("remaining", "admitted"),
+    [(timedelta(microseconds=1), True), (timedelta(), False)],
+    ids=("last-instant", "expired"),
+)
+def test_activation_rejects_a_receipt_that_expires_after_it_was_loaded(
+    runtime_postgres_database_url: str,
+    remaining: timedelta,
+    admitted: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        review = _review(target=_draft("receipt-expiry-race"))
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            record = await _retain_review(runtime, review, age=timedelta(minutes=4, seconds=40))
+            decided_at = record.attestation.reviewer.expires_at - remaining
+
+            async def decision_time(_repository: object) -> datetime:
+                return decided_at
+
+            monkeypatch.setattr(
+                proposal_review_repository._PostgresProposalReviewRepository,
+                "current_time",
+                decision_time,
+            )
+            result = await _activate(runtime, record, decided_at - timedelta(seconds=5))
+            assert isinstance(
+                result,
+                ConfigEpochActivationApplied if admitted else RepositoryActivationAuthorityConflict,
+            )
+        finally:
+            await runtime.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("operation", ["accept", "activate"])
+def test_scope_lock_wait_does_not_extend_reviewer_authority(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    operation: str,
+) -> None:
+    async def scenario() -> None:
+        review = _review(target=_draft("lock-wait-expiry"))
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        waiting: asyncio.Task[object] | None = None
+        try:
+            async with admin.connect() as blocker:
+                if operation == "accept":
+                    issued_at = await database_time(admin) - timedelta(minutes=4, seconds=56)
+                    attestation = _attestation(review, issued_at=issued_at)
+                    await _insert_pending(runtime, attestation)
+                    deadline = attestation.transaction.binding.expires_at
+                    pending = _accept(runtime, review, attestation)
+                else:
+                    record = await _retain_review(runtime, review, age=timedelta(minutes=2))
+                    rechecked_at = await database_time(admin) - timedelta(seconds=26)
+                    deadline = rechecked_at + timedelta(seconds=30)
+                    pending = _activate(runtime, record, rechecked_at)
+                await lock_repository_scope(blocker, SCOPE)
+                holder = await blocker.scalar(select(func.pg_backend_pid()))
+                assert type(holder) is int
+                waiting = asyncio.create_task(pending)
+                try:
+                    await wait_for_blocked_operation(admin, holder, waiting)
+                    await wait_for_database_deadline(admin, deadline)
+                finally:
+                    await blocker.rollback()
+                async with asyncio.timeout(5):
+                    result = await waiting
+            assert isinstance(
+                result,
+                ProposalReviewAttestationConflict
+                if operation == "accept"
+                else RepositoryActivationAuthorityConflict,
+            )
+            assert await _counts(admin) == ((0, 0, 0) if operation == "accept" else (1, 1, 1))
+        finally:
+            if waiting is not None and not waiting.done():
+                waiting.cancel()
+                await asyncio.gather(waiting, return_exceptions=True)
+            await admin.dispose()
+            await runtime.dispose()
 
     asyncio.run(scenario())
 
@@ -1059,6 +1256,70 @@ async def _register_attestation(
         assert isinstance(registration, RepositoryAttestationRegistered)
         await transaction.commit()
     return attestation
+
+
+async def _insert_pending(engine: AsyncEngine, attestation: RepositoryAttestationEvidence) -> None:
+    """Store a transaction of any age; registration itself admits only a current one."""
+
+    await _ensure_control_plane_session(engine)
+    async with engine.begin() as connection:
+        await connection.execute(
+            insert(repository_attestation_transactions).values(
+                proposal_review_repository._attestation_transaction_to_row(attestation.transaction)
+            )
+        )
+
+
+async def _accept(
+    engine: AsyncEngine,
+    draft: ProposalReviewDraft,
+    attestation: RepositoryAttestationEvidence,
+) -> object:
+    async with PostgresProposalReviewUnitOfWork(engine) as transaction:
+        result = await transaction.proposal_reviews.accept(
+            _prepare(draft, attestation=attestation, occurred_at="2026-07-19T10:05:00.000Z")
+        )
+        await transaction.commit()
+    return result
+
+
+async def _retain_review(
+    engine: AsyncEngine,
+    draft: ProposalReviewDraft,
+    *,
+    age: timedelta,
+) -> ProposalReviewRecord:
+    attestation = _attestation(draft, issued_at=await database_time(engine) - age)
+    await _insert_pending(engine, attestation)
+    result = await _accept(engine, draft, attestation)
+    assert isinstance(result, ProposalReviewCreated)
+    return result.record
+
+
+async def _activate(
+    engine: AsyncEngine,
+    record: ProposalReviewRecord,
+    rechecked_at: datetime,
+) -> object:
+    authority = RepositoryActivationAuthority(
+        record, record.attestation.reviewer.evidence, rechecked_at
+    )
+    command = replace(
+        _activation(record.target_epoch_id, None, "activate-reviewed"),
+        activation_version=2,
+        review_operation_id=record.command.operation_id,
+        proposal_manifest_id=record.command.expected_manifest_id,
+        authority_evidence_hash=authority.evidence_hash,
+        authority_observed_at=authority.rechecked_at.isoformat(timespec="milliseconds").replace(
+            "+00:00", "Z"
+        ),
+    )
+    async with PostgresProposalReviewUnitOfWork(engine) as transaction:
+        result = await transaction.proposal_reviews.activate_config(
+            prepare_config_epoch_activation(command), authority
+        )
+        await transaction.commit()
+    return result
 
 
 async def _ensure_control_plane_session(engine: AsyncEngine, *, actor: str = _ACTOR) -> None:

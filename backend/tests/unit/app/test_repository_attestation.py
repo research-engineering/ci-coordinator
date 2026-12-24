@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import cast
@@ -72,6 +73,7 @@ class _Authorizer:
 @dataclass
 class _Provider:
     exchange_result: GitHubReviewerEvidence | Exception = REVIEWER
+    on_exchange: Callable[[], None] | None = None
     state: str | None = None
     authorization_calls: list[tuple[str, str]] = field(default_factory=list)
     exchange_calls: list[tuple[str, str, RepositoryScope]] = field(default_factory=list)
@@ -89,6 +91,8 @@ class _Provider:
         scope: RepositoryScope,
     ) -> GitHubReviewerEvidence:
         self.exchange_calls.append((code, code_verifier, scope))
+        if self.on_exchange is not None:
+            self.on_exchange()
         if isinstance(self.exchange_result, Exception):
             raise self.exchange_result
         return self.exchange_result
@@ -374,6 +378,50 @@ def test_callback_consumes_one_exact_transaction_and_replay_stops_before_provide
     assert provider.exchange_calls[0][2] == SCOPE
     assert second.state == "replayed"
     assert len(provider.exchange_calls) == 1
+    assert store.pending is None
+
+
+@pytest.mark.parametrize("during_exchange", [False, True], ids=("before", "during"))
+@pytest.mark.parametrize(
+    ("completed_at", "current"),
+    [
+        (NOW - timedelta(microseconds=1), False),
+        (NOW + timedelta(minutes=5) - timedelta(microseconds=1), True),
+        (NOW + timedelta(minutes=5), False),
+    ],
+    ids=("not-yet-issued", "last-instant", "expired"),
+)
+def test_callback_outside_the_transaction_interval_creates_no_review(
+    completed_at: datetime, current: bool, during_exchange: bool
+) -> None:
+    # The pending row outlives its interval here, so only the service clock checks can refuse it.
+    completed = completed_discovery()
+    store = _Store()
+    provider = _Provider()
+    service = _service(store, provider, _Discovery(completed))
+    started = asyncio.run(service.start(principal=_PRINCIPAL, command=_command(completed)))
+    assert started.transaction_cookie is not None and provider.state is not None
+
+    def move_clock() -> None:
+        store.now = completed_at
+
+    if during_exchange:
+        provider.on_exchange = move_clock
+    else:
+        move_clock()
+    outcome = asyncio.run(
+        service.complete(
+            principal=_PRINCIPAL,
+            transaction_cookie=started.transaction_cookie,
+            state=provider.state,
+            code="provider-code",
+        )
+    )
+
+    assert outcome.state == ("completed" if current else "replayed")
+    assert len(provider.exchange_calls) == int(current or during_exchange)
+    accepted = [call for call in store.calls if isinstance(call, tuple) and call[0] == "accept"]
+    assert len(accepted) == int(current)
     assert store.pending is None
 
 
