@@ -21,7 +21,7 @@ from ci_coordinator.audit_replay.replay import (
     AuditEventIdReplayFilter,
     SubjectAuditReplayFilter,
 )
-from ci_coordinator.persistence.errors import PersistenceInvariantViolation
+from ci_coordinator.persistence.errors import PersistenceInvariantViolation, StoreUnavailable
 from ci_coordinator.replay_cli import (
     ReplayCliConfigurationError,
     ReplayCommand,
@@ -265,14 +265,26 @@ def test_non_empty_replay_uses_two_bounded_passes_over_one_frozen_epoch() -> Non
     ]
 
 
-@pytest.mark.parametrize("change", ["damaged event", "replaced event"])
-def test_second_pass_failure_publishes_no_partial_replay_document(change: str) -> None:
+@pytest.mark.parametrize(
+    ("change", "expected_exit_code", "expected_code"),
+    [
+        ("damaged event", 4, "persisted_audit_invalid"),
+        ("replaced event", 4, "persisted_audit_invalid"),
+        ("missing event", 4, "persisted_audit_invalid"),
+        ("unavailable store", 2, "configuration_or_storage_failure"),
+    ],
+)
+def test_second_pass_failure_publishes_no_partial_replay_document(
+    change: str, expected_exit_code: int, expected_code: str
+) -> None:
     engine = _FakeEngine()
-    second_pass_event = {
-        "damaged event": replace(_valid_event(), payload_hash="0" * 64),
-        "replaced event": _valid_events(1, accepted=False)[0],
-    }[change]
-    repository = _ChangingSecondPassRepository((_valid_event(),), second_pass_event)
+    second_passes: dict[str, tuple[AuditEventRecord, ...] | Exception] = {
+        "damaged event": (replace(_valid_event(), payload_hash="0" * 64),),
+        "replaced event": _valid_events(1, accepted=False),
+        "missing event": (),
+        "unavailable store": StoreUnavailable("private storage evidence"),
+    }
+    repository = _ChangingSecondPassRepository((_valid_event(),), second_passes[change])
     unit_of_work_factory = _FakeUnitOfWorkFactory(repository)
     stdout = StringIO()
     stderr = StringIO()
@@ -287,9 +299,9 @@ def test_second_pass_failure_publishes_no_partial_replay_document(change: str) -
         )
     )
 
-    assert exit_code == 2
+    assert exit_code == expected_exit_code
     assert stdout.getvalue() == ""
-    assert stderr.getvalue() == '{"code":"configuration_or_storage_failure"}\n'
+    assert stderr.getvalue() == f'{{"code":"{expected_code}"}}\n'
     assert len(unit_of_work_factory.units) == 2
     assert all(unit.exited for unit in unit_of_work_factory.units)
     assert engine.disposed
@@ -401,10 +413,12 @@ class _FakeAuditEventRepository:
 
 class _ChangingSecondPassRepository(_FakeAuditEventRepository):
     def __init__(
-        self, records: tuple[AuditEventRecord, ...], second_pass_event: AuditEventRecord
+        self,
+        records: tuple[AuditEventRecord, ...],
+        second_pass: tuple[AuditEventRecord, ...] | Exception,
     ) -> None:
         super().__init__(records)
-        self._second_pass_event = second_pass_event
+        self._second_pass = second_pass
 
     async def load_page(
         self,
@@ -418,9 +432,11 @@ class _ChangingSecondPassRepository(_FakeAuditEventRepository):
             through_sequence=through_sequence,
             limit=limit,
         )
-        if len(self.page_requests) == 2:
-            return (self._second_pass_event,)
-        return page
+        if len(self.page_requests) != 2:
+            return page
+        if isinstance(self._second_pass, Exception):
+            raise self._second_pass
+        return self._second_pass
 
 
 class _FakeUnitOfWork:

@@ -76,13 +76,14 @@ unrestricted logs.
 Filtering cannot hide an earlier corrupt record because full-chain validation
 precedes projection. Persisted-record invariant failures, including malformed
 rows in either read pass, return exit `4` with the redacted stderr code
-`persisted_audit_invalid`; configuration and unavailable-storage failures retain
-exit `2`. For a non-empty valid result, the CLI writes the second
-verified pass to an owner-private temporary file and publishes it in fixed-size
-chunks only after the complete JSON document closes. This keeps memory bounded
-by one replay page plus one output chunk. Temporary storage is proportional to
-the selected output, so capacity qualification must include its largest
-authorized replay.
+`persisted_audit_invalid`. The same result is returned when the second pass does
+not find the records that the first pass verified. Configuration and
+unavailable-storage failures retain exit `2`. For a non-empty valid result, the
+CLI writes the second verified pass to an owner-private temporary file and
+publishes it in fixed-size chunks only after the complete JSON document closes.
+This keeps memory bounded by one replay page plus one output chunk. Temporary
+storage is proportional to the selected output, so capacity qualification must
+include its largest authorized replay.
 
 Treat output as a receipt only when the process exits `0`, the complete stdout
 parses as one JSON value, and its terminal fields are `ok=true` and
