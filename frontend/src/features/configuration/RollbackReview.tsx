@@ -76,7 +76,16 @@ export function RollbackReview({
             coverage and accept this revision.
           </p>
           <div className="configuration-actions">
-            <button ref={confirm} type="button" className="button" onClick={() => onSubmit(review)}>
+            <button
+              ref={confirm}
+              type="button"
+              className="button"
+              onKeyDown={(event) => {
+                // Focus arrives while Enter may still be held from the review button.
+                if (event.repeat && event.key === "Enter") event.preventDefault();
+              }}
+              onClick={() => onSubmit(review)}
+            >
               <RotateCcw className="button-icon" aria-hidden="true" />
               Confirm rollback
             </button>

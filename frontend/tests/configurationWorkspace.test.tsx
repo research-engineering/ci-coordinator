@@ -45,7 +45,7 @@ async function reviewRegistration() {
   await userEvent.click(screen.getByRole("button", { name: "Review registration" }));
 }
 
-async function selectRollback() {
+async function enterRollback() {
   await userEvent.click(screen.getByRole("tab", { name: "Retained epochs" }));
   await userEvent.click(
     await screen.findByRole("button", {
@@ -53,6 +53,10 @@ async function selectRollback() {
     }),
   );
   fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Restore prior source" } });
+}
+
+async function selectRollback() {
+  await enterRollback();
   await userEvent.click(screen.getByRole("button", { name: "Review rollback" }));
 }
 
@@ -91,6 +95,28 @@ test("source edits invalidate validation and preview; no registration or activat
     "href",
     "/workbench?installationId=1&repositoryId=1&limit=10&view=workflows",
   );
+});
+
+test.each([
+  { kind: "registration", enter: enterSource, cancel: "Cancel" },
+  { kind: "rollback", enter: enterRollback, cancel: "Cancel rollback" },
+])("holding Enter reviews a $kind but never confirms it", async ({ kind, enter, cancel }) => {
+  const mutation = vi.fn(async () => configJson({}));
+  routeConfiguration(mutation);
+  render(<ConfigurationPage {...props()} />);
+  await enter();
+  act(() => screen.getByRole("button", { name: `Review ${kind}` }).focus());
+  await userEvent.keyboard("{Enter>4/}");
+  const confirm = screen.getByRole("button", { name: `Confirm ${kind}` });
+  expect(confirm).toHaveFocus();
+  expect(mutation).not.toHaveBeenCalled();
+  await userEvent.tab({ shift: true });
+  expect(confirm).not.toHaveFocus();
+  await userEvent.keyboard("{Tab>2/}");
+  expect(screen.getByRole("button", { name: cancel })).toHaveFocus();
+  act(() => confirm.focus());
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
 });
 
 test("registration uncertain command survives tabs and repository sidebar navigation without replay", async () => {

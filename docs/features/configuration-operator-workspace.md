@@ -48,6 +48,9 @@ Replay = explicitGesture & current(A) & same(S,A,C) & exactRetainedCommand
 ```
 
 Each conjunct is independent; remove or negate it in an isolated witness.
+`explicitlyConfirmed` needs a gesture that starts after the review is shown.
+Focus moves to the confirmation button, so repetition of a still held Enter from
+the review button is not a confirmation.
 Registration/rollback proceed idle -> review -> pending -> complete/rejected/
 uncertain. Uncertain retains C and blocks replacement, including after a later
 failed replay. It has no timer retry. Navigation preserves C within S/A;

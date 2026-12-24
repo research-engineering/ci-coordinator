@@ -223,6 +223,10 @@ export function SourceEditor({
               type="button"
               className="button"
               disabled={locked || !active}
+              onKeyDown={(event) => {
+                // Focus arrives while Enter may still be held from the review button.
+                if (event.repeat && event.key === "Enter") event.preventDefault();
+              }}
               onClick={() => {
                 onRegister(review);
                 setReview(undefined);
