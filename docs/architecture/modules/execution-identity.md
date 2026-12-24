@@ -156,6 +156,14 @@ Depth for a witness is the maximum requested depth among selected obligations
 that require it. Admission rejects a policy when a required witness does not
 support both configured obligation depths.
 
+Depth is planner evidence, not an execution input. The signed payload of
+[`plan_issuance`](plan-issuance.md) carries obligation, witness, profile, shard
+and test identities without a depth, so a selected witness always runs in full
+and `defaultDepth`, `fullDepth` and `supportedDepths` change no job. Plans that
+differ only in depth start the same work. A repository that needs a cheaper
+variant declares a separate witness and execution profile for it. Execution by
+depth would need a new version of the signed payload and target validator.
+
 ### 3.1 Repository-policy admission
 
 `config_control` admits the first public `ci-repository-policy/v1` directly in

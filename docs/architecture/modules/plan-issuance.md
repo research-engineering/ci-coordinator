@@ -35,6 +35,10 @@ Signed payloads must bind:
 - verifier version.
 - fallback state and reason.
 
+The payload does not carry the validation depth of an obligation or witness.
+Depth is planner evidence and
+[does not change execution](execution-identity.md#3-laws).
+
 For a pull-request request, `ref` and `pull_request_number` are one identity,
 not independent caller fields:
 
