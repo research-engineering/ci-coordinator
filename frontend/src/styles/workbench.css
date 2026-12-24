@@ -167,6 +167,20 @@ main {
 .page-scope strong {
   color: var(--text);
 }
+.session-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 10px 16px;
+  color: var(--warning);
+  background: var(--warning-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 0.82rem;
+}
 .page-header-actions {
   min-width: 0;
   display: flex;

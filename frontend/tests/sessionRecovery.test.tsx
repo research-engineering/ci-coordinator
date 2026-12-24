@@ -467,6 +467,46 @@ async function openWindow() {
   return { ...view, signedIn: () => shell.queryByRole("button", { name: "Sign out" }) !== null };
 }
 
+const ENDING = /This session ends at .+ UTC\. Unsent input will be cleared/;
+const RENEWED = /A new session has started\. Unsent input .+ were not kept/;
+
+test("the page warns a minute before the session ends and reports the discarded input after renewal", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-09-08T08:00:00Z") });
+  const browser = sharedBrowser();
+  browser.expiresAt = Date.now() + 90_000;
+  await openWindow();
+  await elapse(29_999);
+  expect(screen.queryByText(ENDING)).not.toBeInTheDocument();
+  await elapse(1);
+  expect(screen.getByText(ENDING)).toHaveTextContent("ends at 08 Sep 2026, 08:01:30 UTC");
+  expect(screen.queryByText(RENEWED)).not.toBeInTheDocument();
+  await elapse(60_000);
+  expect(screen.queryByText(ENDING)).not.toBeInTheDocument();
+  expect(screen.queryByText(RENEWED)).not.toBeInTheDocument();
+  browser.expiresAt = Date.now() + 600_000;
+  await elapse(2_000);
+  expect(browser.signIns).toBe(0);
+  expect(screen.getByText(RENEWED)).toBeVisible();
+  expect(screen.queryByText(ENDING)).not.toBeInTheDocument();
+  await act(async () => screen.getByRole("button", { name: "Dismiss" }).click());
+  expect(screen.queryByText(RENEWED)).not.toBeInTheDocument();
+});
+
+test.each(["/workbench?installationId=1&repositoryId=1&limit=10&view=governance", null] as const)(
+  "a page loaded after sign-in reports discarded input only for an interrupted visit: %s",
+  async (returnTo) => {
+    vi.useFakeTimers();
+    sharedBrowser();
+    sessionStorage.setItem(
+      "ci-coordinator.session-return.v1",
+      JSON.stringify({ version: 1, attemptedAt: Date.now(), returnTo }),
+    );
+    await openWindow();
+    expect(screen.queryAllByText(RENEWED)).toHaveLength(returnTo === null ? 0 : 1);
+    history.replaceState(null, "", "/workbench");
+  },
+);
+
 test("two visible windows renew one shared session with one sign-in", async () => {
   vi.useFakeTimers();
   const browser = sharedBrowser();

@@ -16,6 +16,7 @@ import { lazy, type MouseEvent, Suspense, useEffect, useRef, useState } from "re
 import type { WorkbenchScope } from "../../api/workbench/client";
 import { ApplicationErrorBoundary } from "../../components/ApplicationErrorBoundary";
 import { LoadingState } from "../../components/LoadingState";
+import { formatDateTime } from "../../domain/format";
 import { ControlPlaneIdentityControl } from "../auth/ControlPlaneIdentityControl";
 import { beginSessionLogin, consumeSessionReturn } from "../auth/sessionNavigation";
 import { useControlPlaneSession } from "../auth/useControlPlaneSession";
@@ -83,14 +84,16 @@ export function WorkbenchPage() {
       ? identity.state.result.session
       : undefined;
 
+  const { setInterrupted } = identity;
   useEffect(() => {
     if (!session) return;
     const destination = consumeSessionReturn();
+    if (destination) setInterrupted(true);
     if (destination && location.pathname === "/workbench" && !location.search && !location.hash) {
       history.replaceState(null, "", destination);
       dispatchEvent(new PopStateEvent("popstate"));
     }
-  }, [session]);
+  }, [session, setInterrupted]);
 
   useEffect(() => {
     document.title = documentTitle;
@@ -230,6 +233,27 @@ export function WorkbenchPage() {
             ) : null}
           </div>
         </header>
+        {session && identity.expiring ? (
+          <p role="status" className="session-notice">
+            This session ends at {formatDateTime(session.expiresAt)}. Unsent input will be cleared;
+            send or copy it before then.
+          </p>
+        ) : null}
+        {session && identity.interrupted ? (
+          <div role="status" className="session-notice">
+            <span>
+              A new session has started. Unsent input and unconfirmed commands of the earlier
+              session were not kept. Check the current state before you repeat an action.
+            </span>
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={() => setInterrupted(false)}
+            >
+              Dismiss
+            </button>
+          </div>
+        ) : null}
         {identity.state.kind === "settled" && !identity.loggingOut ? (
           <>
             <div hidden={view !== "repositories"}>

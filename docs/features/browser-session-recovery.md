@@ -64,6 +64,13 @@ discarded under the existing policy. Aborting a write does not prove it failed
 on the server. Recovery stores no command and never resubmits it; an operator
 must reread durable state before deciding to issue another command.
 
+The operator is told about both sides of that loss. One minute before local
+expiry the page names the end time and says that unsent input will be cleared.
+After a new session replaces an ended one, in the same document or through the
+return hint, the page says that input and unconfirmed commands were not kept and
+asks to check the current state before repeating an action. This notice stays
+until it is dismissed. Neither message extends a session or keeps a draft.
+
 One identity request may be active. Expiry and visible-page resumption use the
 same transition. Concurrent challenges coalesce; one admitted session permits
 at most one challenge-triggered recheck until explicit retry or a new session,
