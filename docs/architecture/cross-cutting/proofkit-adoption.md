@@ -187,7 +187,14 @@ AuditableRetirement(p, B, H) iff
   and every affected active requirement, or its explicit one-to-one replacement,
       has a live witness at H
   and no base non-contract witness class degrades to contract-only at H
+  and every such requirement with an executable test at B
+      has a live executable test at H
 ```
+
+An executable test is the binding defined in the
+[Proofkit boundary](testing-and-proofkit.md#4-proofkit-boundary). An
+implementation file routed as `technical` or `falsification` proves only that
+the implementation exists, so it cannot replace the retired test.
 
 An unrelated witness for the same requirement is insufficient without the
 explicit disposition: continued requirement coverage and retirement intent are

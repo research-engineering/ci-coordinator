@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from scripts.proofkit_common import JsonObject, as_object, js_json_dumps, safe_repo_path
+from scripts.proofkit_route_contract import binds_executable_test
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,13 +298,18 @@ def _requirement_has_live_head_witness(
         requirement.get("requirementId") == head_requirement_id
         for requirement in _document_rows(head_bindings, "requirements")
     )
-    base_requires_non_contract = any(
-        binding.get("requirementId") == base_requirement_id
-        and binding.get("witnessKind") != "contract"
+    base_rows = [
+        binding
         for binding in _document_rows(base_bindings, "bindings")
+        if binding.get("requirementId") == base_requirement_id
+    ]
+    base_requires_test = any(binds_executable_test(binding) for binding in base_rows)
+    base_requires_non_contract = any(
+        binding.get("witnessKind") != "contract" for binding in base_rows
     )
     return requirement_exists and any(
         binding.get("requirementId") == head_requirement_id
+        and (not base_requires_test or binds_executable_test(binding))
         and (not base_requires_non_contract or binding.get("witnessKind") != "contract")
         and head_path_exists(safe_repo_path(binding.get("witnessPath")))
         for binding in _document_rows(head_bindings, "bindings")
