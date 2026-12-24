@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import CodeType, SimpleNamespace
 from typing import cast
 
 import pytest
@@ -292,6 +293,19 @@ def _image_verifier(*names: str) -> dict[str, object]:
     return namespace
 
 
+def _image_check(marker: str) -> CodeType:
+    """Compile the only top-level statement of the image checks that contains the marker."""
+    source = ast.parse(_repo_path("docker/runtime/verify.py").read_text(encoding="utf-8"))
+    selected: list[ast.stmt] = [
+        node
+        for node in source.body
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and marker in ast.unparse(node)
+    ]
+    assert len(selected) == 1, marker
+    return compile(ast.Module(selected, []), "verify.py", "exec")
+
+
 def test_image_build_compiles_the_interpreter_library_and_the_application() -> None:
     dockerfile = _repo_path("Dockerfile").read_text(encoding="utf-8")
     assembly = _repo_path("docker/runtime/assemble.sh").read_text(encoding="utf-8")
@@ -356,6 +370,20 @@ def test_image_verifier_names_owned_modules_without_bytecode(tmp_path: Path) -> 
     assert find(modules) == []
 
 
+def test_image_check_rejects_an_imported_module_without_bytecode() -> None:
+    check = _image_check("uncompiled_modules(")
+    observed: list[object] = []
+
+    def complete(modules: tuple[object, ...]) -> list[str]:
+        observed.extend(modules)
+        return []
+
+    exec(check, {"sys": sys, "uncompiled_modules": complete})  # noqa: S102 - owned image witness
+    assert sys in observed
+    with pytest.raises(AssertionError):
+        exec(check, {"sys": sys, "uncompiled_modules": lambda _: ["json"]})  # noqa: S102 - owned image witness
+
+
 def _distrusted_roots() -> Callable[[bytes], list[str]]:
     verifier = _image_verifier("DISTRUSTED_ROOT_KEYS", "distrusted_roots")
     return cast(Callable[[bytes], list[str]], verifier["distrusted_roots"])
@@ -410,6 +438,54 @@ def test_runtime_image_rejects_a_trust_store_with_a_distrusted_root() -> None:
     assert distrusted_roots(unrelated) == []
     assert distrusted_roots(unrelated + _DISTRUSTED_ROOT) == distrusted_roots(_DISTRUSTED_ROOT)
     assert len(distrusted_roots(_DISTRUSTED_ROOT)) == 1
+
+
+def test_image_verifier_pins_the_key_of_every_distrusted_root() -> None:
+    names = ("DISTRUSTED_ROOT_KEYS",)
+
+    assert _image_verifier(*names)[names[0]] == {
+        # emSign Root CS CA - G3, emSign ECC Root CA - G3, AAA Certificate Services
+        # and emSign Root TLS CA - G3.
+        "0a6c2b2ca5b364207954171987ac9d2178561569d8205457e77ca90c32ede282",
+        "8d417db2dd8bf5e3084d1e3f196d583849d81bdd4c00c70b9d39369e96b8c782",
+        "bd153ed7b0434f6886b17bce8bbe84ed340c7132d702a8f4fa318f756ecbd6f3",
+        "c619e4780ed8e0abeda24ad732567de4383a7ea941338f6d1a7d1b49ac792fe9",
+    }
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        None,
+        "etc/ssl/certs/ca-certificates.crt",
+        "etc/ssl/certs/root.pem",
+        "usr/share/ca-certificates/mozilla/root.crt",
+    ],
+)
+def test_image_check_rejects_a_distrusted_root_in_every_trust_location(
+    tmp_path: Path, location: str | None
+) -> None:
+    check = _image_check("distrusted_roots(")
+    unrelated = _unrelated_root()
+    for store in (
+        "etc/ssl/certs/ca-certificates.crt",
+        "etc/ssl/certs/root.pem",
+        "usr/share/ca-certificates/mozilla/root.crt",
+    ):
+        path = tmp_path / store
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(unrelated + (_DISTRUSTED_ROOT if store == location else b""))
+    namespace = _image_verifier("DISTRUSTED_ROOT_KEYS", "distrusted_roots") | {
+        "Path": lambda name: tmp_path / name.removeprefix("/"),
+        "os": SimpleNamespace(environ={"SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt"}),
+    }
+
+    if location is None:
+        exec(check, namespace)  # noqa: S102 - owned image witness
+    else:
+        with pytest.raises(AssertionError) as rejection:
+            exec(check, namespace)  # noqa: S102 - owned image witness
+        assert rejection.value.args == (tmp_path / location,)
 
 
 def test_runtime_packages_come_from_a_snapshot_without_the_distrusted_root() -> None:
