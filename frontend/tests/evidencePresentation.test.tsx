@@ -11,11 +11,19 @@ import { ReportComparisonPanel } from "../src/features/ciEconomics/ReportCompari
 import { EvidenceTabs } from "../src/features/workbench/EvidenceTabs";
 import { GovernanceBaselineApprovalControl } from "../src/features/workbench/GovernanceBaselineApprovalControl";
 import { GovernanceBaselineEvidence } from "../src/features/workbench/GovernanceBaselineEvidence";
+import { RepositoryCatalog } from "../src/features/workbench/RepositoryCatalog";
 import { WorkbenchEvidence } from "../src/features/workbench/WorkbenchEvidence";
 import { WorkbenchSummary } from "../src/features/workbench/WorkbenchSummary";
 import { WorkflowDiscoveryPanel } from "../src/features/workbench/WorkflowDiscoveryPanel";
 import { economicsReport, economicsSource } from "./economicsConsoleFixture";
-import { applyStylesheets, workbenchFixture, workflowDiscoveryFixture } from "./fixture";
+import {
+  applyStylesheets,
+  installationCatalogFixture,
+  repositoryFixture,
+  repositoryPageFixture,
+  workbenchFixture,
+  workflowDiscoveryFixture,
+} from "./fixture";
 import {
   governanceBaselineApprovalFixture,
   governanceBaselineRecordFixture,
@@ -86,6 +94,39 @@ test("governance and workflow evidence gives access to every identifier in full"
     const shown = screen.getByText(value);
     expect(shown).toBeVisible();
     expect(getComputedStyle(shown).textOverflow).not.toBe("ellipsis");
+  }
+});
+
+test("catalog names that differ only at the end stay distinguishable", async () => {
+  applyStylesheets("workbench");
+  const names = ["blue", "green"].map((suffix) => `${"shared-prefix-".repeat(6)}${suffix}`);
+  const page = repositoryPageFixture({
+    repositories: names.map((name, index) =>
+      repositoryFixture({
+        fullName: `example-org/${name}`,
+        name,
+        scope: { installationId: 1, repositoryId: index + 1 },
+      }),
+    ),
+    totalCount: names.length,
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) =>
+      Response.json(request.url.includes("/repositories") ? page : installationCatalogFixture()),
+    ),
+  );
+  render(<RepositoryCatalog itemLimit={10} onSelect={vi.fn()} />);
+  for (const name of names) {
+    const cell = (await screen.findByText(name)).closest("td");
+    if (!cell) throw new Error("The repository name is outside the catalog table");
+    expect(getComputedStyle(cell).overflowWrap).toBe("break-word");
+    for (const label of within(cell).getAllByText(/./)) {
+      const { overflow, textOverflow, whiteSpace } = getComputedStyle(label);
+      expect([overflow, textOverflow, whiteSpace]).not.toContain("hidden");
+      expect([overflow, textOverflow, whiteSpace]).not.toContain("ellipsis");
+      expect([overflow, textOverflow, whiteSpace]).not.toContain("nowrap");
+    }
   }
 });
 
