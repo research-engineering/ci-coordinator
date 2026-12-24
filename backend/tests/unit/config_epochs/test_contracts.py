@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections import OrderedDict
+from contextlib import nullcontext
 from dataclasses import fields, replace
 from typing import Any
 
@@ -83,26 +84,64 @@ def test_proved_draft_does_not_admit_a_draft_with_any_changed_field(
     assert assert_admitted_epoch_draft(replace(draft)) == draft
 
 
-def test_rejected_draft_is_never_retained_as_proved(monkeypatch: pytest.MonkeyPatch) -> None:
-    forged = replace(_admitted_draft(), epoch_id="0" * 64)
+@pytest.mark.parametrize(
+    "changed",
+    [
+        pytest.param({"document_profile_id": "superseded/v0"}, id="reproduced-differently"),
+        pytest.param({"source_bytes": b"{}"}, id="source-rejected"),
+    ],
+)
+def test_rejected_draft_stays_rejected_without_repeated_admission(
+    monkeypatch: pytest.MonkeyPatch,
+    changed: dict[str, Any],
+) -> None:
+    draft = _admitted_draft()
+    rejected = replace(draft, **changed)
     admissions = _observe_admissions(monkeypatch)
 
-    for _ in range(2):
+    for _ in range(10):
         with pytest.raises(EpochDraftIntegrityError, match="does not match"):
-            assert_admitted_epoch_draft(forged)
+            assert_admitted_epoch_draft(replace(rejected))
 
-    assert len(admissions) == 2
+    assert admissions == [rejected.source_bytes]
+    assert assert_admitted_epoch_draft(draft) is draft
+    with pytest.raises(EpochDraftIntegrityError, match="does not match"):
+        assert_admitted_epoch_draft(rejected)
+    assert admissions == [rejected.source_bytes, draft.source_bytes]
 
 
-def test_proof_retention_is_bounded_and_evicts_the_least_recently_used(
+def test_failed_admission_is_not_retained_as_a_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
+    draft = _admitted_draft()
+    admissions = _observe_admissions(monkeypatch)
+
+    def exhausted(source: bytes, source_format: str) -> PolicyAdmissionResult:
+        raise MemoryError
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(epoch_integrity, "admit_policy_document", exhausted)
+        with pytest.raises(MemoryError):
+            assert_admitted_epoch_draft(draft)
+
+    assert assert_admitted_epoch_draft(draft) is draft
+    assert admissions == [draft.source_bytes]
+
+
+@pytest.mark.parametrize("admitted", [True, False])
+def test_decision_retention_is_bounded_and_evicts_the_least_recently_used(
     monkeypatch: pytest.MonkeyPatch,
+    admitted: bool,
 ) -> None:
     first, second, third = (_admitted_draft(name) for name in ("first", "second", "third"))
+    if not admitted:
+        first, second, third = (
+            replace(draft, epoch_id="0" * 64) for draft in (first, second, third)
+        )
     admissions = _observe_admissions(monkeypatch)
-    monkeypatch.setattr(epoch_integrity, "MAX_PROVED_EPOCH_DRAFTS", 2)
+    monkeypatch.setattr(epoch_integrity, "MAX_DECIDED_EPOCH_DRAFTS", 2)
 
     for draft in (first, second, first, third, first, second):
-        assert_admitted_epoch_draft(draft)
+        with nullcontext() if admitted else pytest.raises(EpochDraftIntegrityError):
+            assert_admitted_epoch_draft(draft)
 
     assert admissions == [
         first.source_bytes,
@@ -119,7 +158,7 @@ def _observe_admissions(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
         admissions.append(source)
         return admit_policy_document(source, source_format)
 
-    monkeypatch.setattr(epoch_integrity, "_proved_drafts", OrderedDict())
+    monkeypatch.setattr(epoch_integrity, "_admission_by_draft", OrderedDict())
     monkeypatch.setattr(epoch_integrity, "admit_policy_document", admit)
     return admissions
 

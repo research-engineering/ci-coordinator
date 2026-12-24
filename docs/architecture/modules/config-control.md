@@ -283,7 +283,7 @@ old invalid pattern now requires explicit replacement instead of silent
 reinterpretation; the application takes its missing-active-candidate path. A
 reviewed proposal can
 [replace such an active epoch](config-epoch-lifecycle.md#41-inadmissible-active-epoch).
-Repeated loads of an unchanged epoch reuse the process-local proof defined in
+Repeated loads of an unchanged epoch reuse the process-local decision defined in
 section 8.
 Direct callers bypassing re-admission are not thereby given a total recovery
 guarantee, and live signed fallback remains a separate qualification.
@@ -371,25 +371,26 @@ satisfy the profile limits before success returns.
 
 `epoch_integrity.py` owns the durable-boundary proof that one draft is exactly
 what admission returns for its source. Admission is a pure function, so one
-backend process proves an equal draft once:
+backend process decides an equal draft once, whether it accepts or rejects it:
 
 ```text
-Proved(D) iff this process completed admit_policy_document(source(D)) = D
-Accept(D) iff Proved(D) or admit_policy_document(source(D)) = D
+Accept(D) iff admit_policy_document(source(D)) = D
+Decided(D) = the Accept(D) that this process completed and still retains | absent
 ```
 
-`Proved` compares a SHA-256 digest over every draft field, because the contract
+`Decided` compares a SHA-256 digest over every draft field, because the contract
 identities are stored columns that `epochId` does not bind. Changing any stored
-field therefore repeats admission and is rejected. The process keeps at most
-1,024 digests, evicts the least recently used one, and retains no policy bytes.
-The isolated admission worker records its result, so registration does not
-repeat the same work on the event loop.
+field therefore gives an undecided draft, which admission rejects. An admission
+that raises instead of returning decides nothing. The process keeps at most 1,024
+digests with their decisions, evicts the least recently used one, and retains no
+policy bytes. The isolated admission worker records its result, so registration
+does not repeat the same work on the event loop.
 
 The first load of an epoch that this process has neither admitted nor loaded
 still runs admission on the event loop: after a restart, or after eviction. That
-cost is accepted once per epoch and process. The single no-queue admission worker
-cannot serve reads, because concurrent plan requests would be refused and fall
-back to FullCI.
+cost is accepted once per epoch and process, also for a retained epoch that
+admission now rejects. The single no-queue admission worker cannot serve reads,
+because concurrent plan requests would be refused and fall back to FullCI.
 
 ## 9. Producer Feasibility
 

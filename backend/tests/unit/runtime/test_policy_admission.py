@@ -56,7 +56,7 @@ def test_worker_admission_is_not_repeated_in_the_serving_process(
     def repeated(source: bytes, source_format: str) -> object:
         raise AssertionError("admission was repeated outside its worker process")
 
-    monkeypatch.setattr(epoch_integrity, "_proved_drafts", OrderedDict())
+    monkeypatch.setattr(epoch_integrity, "_admission_by_draft", OrderedDict())
     monkeypatch.setattr(epoch_integrity, "admit_policy_document", repeated)
 
     result = asyncio.run(ProcessPolicyAdmission()(valid_policy_source(), "json"))

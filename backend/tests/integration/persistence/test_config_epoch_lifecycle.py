@@ -100,14 +100,8 @@ def test_worker_admission_covers_registration_export_and_repeated_active_loads(
     monkeypatch: pytest.MonkeyPatch,
     runtime_postgres_database_url: str,
 ) -> None:
-    admissions: list[bytes] = []
-
-    def admit(source: bytes, source_format: str) -> PolicyAdmissionResult:
-        admissions.append(source)
-        return admit_policy_document(source, source_format)
-
-    monkeypatch.setattr(epoch_integrity, "_proved_drafts", OrderedDict())
-    monkeypatch.setattr(epoch_integrity, "admit_policy_document", admit)
+    monkeypatch.setattr(epoch_integrity, "_admission_by_draft", OrderedDict())
+    admissions = _observe_admissions(monkeypatch)
 
     async def scenario() -> None:
         engine = create_postgres_engine(runtime_postgres_database_url)
@@ -143,7 +137,7 @@ def test_worker_admission_covers_registration_export_and_repeated_active_loads(
                 await unit_of_work.commit()
             assert admissions == []
 
-            monkeypatch.setattr(epoch_integrity, "_proved_drafts", OrderedDict())
+            monkeypatch.setattr(epoch_integrity, "_admission_by_draft", OrderedDict())
             for _ in range(10):
                 async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
                     snapshot = await unit_of_work.config_epochs.load_active(draft.scope)
@@ -167,11 +161,14 @@ def test_worker_admission_covers_registration_export_and_repeated_active_loads(
     ],
 )
 def test_changed_stored_epoch_is_rejected_after_its_exact_draft_was_proved(
+    monkeypatch: pytest.MonkeyPatch,
     postgres_database_url: str,
     runtime_postgres_database_url: str,
     column: str,
     value: object,
 ) -> None:
+    monkeypatch.setattr(epoch_integrity, "_admission_by_draft", OrderedDict())
+
     async def scenario() -> None:
         draft = _draft("json")
         engine = create_postgres_engine(runtime_postgres_database_url)
@@ -190,11 +187,14 @@ def test_changed_stored_epoch_is_rejected_after_its_exact_draft_was_proved(
                     text(f"UPDATE ci_coordinator.config_epochs SET {column} = :value"),
                     {"value": value},
                 )
-            async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
-                with pytest.raises(
-                    PersistenceInvariantViolation, match="stored config epoch is invalid"
-                ):
-                    await unit_of_work.config_epochs.load_epoch(draft.scope, draft.epoch_id)
+            admissions = _observe_admissions(monkeypatch)
+            for _ in range(3):
+                async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
+                    with pytest.raises(
+                        PersistenceInvariantViolation, match="stored config epoch is invalid"
+                    ):
+                        await unit_of_work.config_epochs.load_epoch(draft.scope, draft.epoch_id)
+            assert admissions == [draft.source_bytes]
         finally:
             await engine.dispose()
             await migration_engine.dispose()
@@ -689,6 +689,17 @@ def test_immutable_epoch_and_activation_rows_reject_direct_mutation(
 
 def _draft(source_format: PolicySourceFormat) -> ValidatedEpochDraft:
     return config_epoch_draft(source_format)
+
+
+def _observe_admissions(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    admissions: list[bytes] = []
+
+    def admit(source: bytes, source_format: str) -> PolicyAdmissionResult:
+        admissions.append(source)
+        return admit_policy_document(source, source_format)
+
+    monkeypatch.setattr(epoch_integrity, "admit_policy_document", admit)
+    return admissions
 
 
 def _command(

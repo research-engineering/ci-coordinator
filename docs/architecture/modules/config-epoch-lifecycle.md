@@ -152,8 +152,9 @@ atomicity then makes partial visibility impossible to admitted readers.
 
 - `config_control` owns pure admission and recomputation of every epoch hash;
   persistence re-admits supplied drafts before durable registration and stored
-  drafts on every load. An equal draft already proved by the same process is not
-  parsed again; see [Config Policy Admission](config-control.md#8-identities).
+  drafts on every load. An equal draft that the same process already admitted or
+  rejected is not parsed again; see
+  [Config Policy Admission](config-control.md#8-identities).
 - `config_epochs` owns rollback command shape, the coverage-comparison port,
   result algebra, fail-closed admission, audit-input construction, and pointer
   transition semantics. It does not parse policy source or interpret planning
@@ -219,6 +220,8 @@ as `ExactDuplicate` or no effect; it never creates a second transition.
   was proved in the same process;
 - a reviewed proposal replaces an active epoch that current admission rejects,
   while a changed active revision still stops it;
+- a retained epoch that current admission rejects is rejected again on every
+  load without repeating admission in the same process;
 - rollback from an inadmissible active epoch reports unproven coverage rather
   than an unavailable store;
 - same scoped registration operation with any changed client fact conflicts;
