@@ -116,8 +116,8 @@ def test_workflow_linters_are_exact_and_part_of_the_provider_quality_gate() -> N
     commands = workflow_lint_commands(_repo_path("."))
 
     assert [line for line in dockerfile.splitlines() if line.startswith("FROM ")] == [
-        "FROM docker.io/library/golang:1.27.1-alpine@"
-        "sha256:4cb7ac979db5fcc41cae44b2227ba5ab8a51e8807f40d9ba4dee20a0ad960b5b AS build",
+        "FROM docker.io/library/golang:1.27.5-alpine@"
+        "sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build",
         f"FROM {_ACTIONLINT_IMAGE}",
     ]
     assert "go test -mod=readonly ./..." in dockerfile

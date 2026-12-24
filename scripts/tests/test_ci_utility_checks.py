@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -284,11 +285,11 @@ def test_every_go_check_plans_native_selection_before_analysis(
 @pytest.mark.parametrize(
     ("version", "admitted"),
     [
-        ("go version go1.27.1 linux/amd64", True),
-        ("go version go1.27.1 linux/arm64", True),
+        ("go version go1.27.5 linux/amd64", True),
+        ("go version go1.27.5 linux/arm64", True),
         ("go version go1.27.0 linux/arm64", False),
-        ("go version go1.27.1 darwin/arm64", False),
-        ("go version go1.27.1 linux/riscv64", False),
+        ("go version go1.27.5 darwin/arm64", False),
+        ("go version go1.27.5 linux/riscv64", False),
     ],
 )
 def test_go_host_architecture_does_not_change_the_owned_target(
@@ -301,6 +302,25 @@ def test_go_host_architecture_does_not_change_the_owned_target(
         with pytest.raises(ValueError, match="version"):
             checks.admit_output(command, version + "\n")
     assert checks.project_environment({"PATH": "/usr/bin"})["GOARCH"] == "amd64"
+
+
+@pytest.mark.parametrize(
+    ("name", "pattern"),
+    [
+        (".github/workflows/python-persistence.yml", r'go-version: "(.+)"'),
+        (".github/workflows/scheduled-advisories.yml", r'go-version: "(.+)"'),
+        (".github/workflows/coordinated-checks.yml", r"go-version: (.+)"),
+        ("Dockerfile.workflow-lint", r"golang:([0-9.]+)-alpine@"),
+        ("scripts/conformance/go_utility_input_witness.py", r"go version go(\S+) linux"),
+    ],
+)
+def test_go_declarations_select_the_admitted_toolchain(name: str, pattern: str) -> None:
+    root = Path(__file__).resolve().parents[2]
+    source = (root / name).read_text(encoding="utf-8")
+    (version,) = {found.replace("\\", "") for found in re.findall(pattern, source)}
+
+    admitted = checks.commands(root, "gofmt")[0]
+    checks.admit_output(admitted, f"go version go{version} linux/arm64\n")
 
 
 def _go_package(root: Path, **updates: object) -> dict[str, object]:
@@ -467,7 +487,7 @@ def test_native_cgo_refusal_stops_every_analyzer(
     def spawn(binary: str, argv: tuple[str, ...], **_options: object) -> CommandResult:
         calls.append((binary, *argv))
         if argv == ("version",):
-            return CommandResult(0, "go version go1.27.1 linux/amd64\n", "")
+            return CommandResult(0, "go version go1.27.5 linux/amd64\n", "")
         return CommandResult(
             0,
             json.dumps(_go_package(repository / "tooling/first", IgnoredGoFiles=["native.go"])),

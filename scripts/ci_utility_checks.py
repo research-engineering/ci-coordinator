@@ -231,7 +231,7 @@ def commands(root: Path, check_id: str) -> tuple[UtilityCommand, ...]:
         )
     modules = go_modules(root, names)
     prefix = (
-        _version(root, "go", ("version",), r"go version go1\.27\.1 linux/(?:amd64|arm64)"),
+        _version(root, "go", ("version",), r"go version go1\.27\.5 linux/(?:amd64|arm64)"),
         *(
             UtilityCommand(
                 (
@@ -257,7 +257,7 @@ def commands(root: Path, check_id: str) -> tuple[UtilityCommand, ...]:
         argv = ("go", "vet", "-mod=readonly", "./...")
     elif check_id == "staticcheck":
         prefix += (
-            _version(root, "staticcheck", ("-version",), r"staticcheck 2026\.2\.1 \(0\.8\.1\)"),
+            _version(root, "staticcheck", ("-version",), r"staticcheck 2026\.2\.2 \(0\.8\.2\)"),
         )
         argv = ("staticcheck", "-checks=all", "-tests=true", "-f=text", "./...")
     else:
