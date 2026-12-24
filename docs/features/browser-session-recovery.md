@@ -95,7 +95,13 @@ failure outcome. A failed logout does not prove remote revocation.
 
 A session response whose expiry is already past on the browser clock is an
 invalid local projection, not a reason for zero-delay repeated checks or SSO.
-The browser clock is a conservative UX input, never server authority. Suspended
+The browser clock is a conservative UX input, never server authority. A clock
+that runs ahead of the server reaches the expiry while the server still admits
+the session, and the single recheck would then be spent on that answer.
+Therefore local expiry withdraws authority immediately, but its recheck is sent
+two seconds after the expiry, or at once when the page resumes later than that.
+A clock that is ahead by more than this margin still ends in the explicit
+session-retry state. Suspended
 timers are supplemented by a visibility/focus expiry check; this is not a new
 background polling service or a promise of immediate cross-tab revocation.
 

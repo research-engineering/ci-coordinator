@@ -10,6 +10,8 @@ import { observeResponses } from "../../api/shared/responseObservation";
 import { recoverExclusively } from "./sessionNavigation";
 
 const LOGIN_NAVIGATION_MS = 15_000;
+/** A browser clock slightly ahead of the server would otherwise ask before the session ends. */
+const EXPIRY_GRACE_MS = 2_000;
 
 type SessionState =
   | { readonly kind: "loading" }
@@ -52,7 +54,7 @@ export function useControlPlaneSession(signIn?: () => boolean) {
     beginSignIn.current = signIn;
   }, [signIn]);
 
-  const check = useCallback((recover: boolean, invalidate = true) => {
+  const check = useCallback((recover: boolean, invalidate = true, delay = 0) => {
     if (logoutIntent.current || sessionController.current) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -83,7 +85,11 @@ export function useControlPlaneSession(signIn?: () => boolean) {
       }
       if (sessionController.current === controller) sessionController.current = undefined;
     };
-    void (recover ? recoverExclusively(signal, admit) : admit()).catch(() => undefined);
+    const start = async () => {
+      if (delay > 0) await pause(delay, signal);
+      if (!signal.aborted) await (recover ? recoverExclusively(signal, admit) : admit());
+    };
+    void start().catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -103,7 +109,12 @@ export function useControlPlaneSession(signIn?: () => boolean) {
     if (state.kind !== "settled" || state.result.kind !== "authenticated") return;
     const expiresAt = Date.parse(state.result.session.expiresAt);
     const sessionIdentity = state.result.session.csrfToken;
-    const expire = () => check(true);
+    const expire = () =>
+      check(
+        true,
+        true,
+        Math.min(EXPIRY_GRACE_MS, Math.max(0, expiresAt + EXPIRY_GRACE_MS - Date.now())),
+      );
     const resume = () => {
       if (document.visibilityState === "visible" && Date.now() >= expiresAt) expire();
     };

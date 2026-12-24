@@ -285,6 +285,7 @@ test.each(["logout", "expiry"] as const)(
         if (typeof callback !== "function")
           throw new TypeError("session expiry timer was not installed");
         authorized = false;
+        clock.mockReturnValue(now + 62_000);
         await act(async () => callback());
       }
       await waitFor(() => expect(mutations[0]?.signal.aborted).toBe(true));
@@ -843,7 +844,7 @@ test("invalidates personalized repository evidence at session expiry", async () 
   expect(await screen.findByText("ci-coordinator")).toBeVisible();
   expect(
     await screen.findByText(/Repositories authentication required/, undefined, {
-      timeout: 2_000,
+      timeout: 4_000,
     }),
   ).toBeVisible();
   expect(screen.queryByText("ci-coordinator")).not.toBeInTheDocument();

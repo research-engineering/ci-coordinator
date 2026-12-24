@@ -17,6 +17,11 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
+const elapse = (milliseconds: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(milliseconds);
+  });
+
 function request(path = "/api/v2/economics/sources", init?: RequestInit) {
   return new Request(new URL(path, location.origin), { credentials: "same-origin", ...init });
 }
@@ -275,7 +280,7 @@ test("expired cookie is rechecked and an already-expired 200 cannot create a ret
   );
   const expiry = timers.mock.calls.findLast(([, delay]) => delay === 60_000)?.[0];
   if (typeof expiry !== "function") throw new Error("expiry timer missing");
-  clock.mockReturnValue(now + 60_000);
+  clock.mockReturnValue(now + 62_000);
   await act(async () => expiry());
   expect(result.current.state).toMatchObject({ result: { kind: "invalid-response" } });
   expect(result.current.recoveryRequired).toBe(false);
@@ -302,7 +307,7 @@ test("visibility resumes expiry checks and unmount rejects a late session respon
   await waitFor(() =>
     expect(result.current.state).toMatchObject({ result: { kind: "authenticated" } }),
   );
-  clock.mockReturnValue(now + 60_000);
+  clock.mockReturnValue(now + 62_000);
   await act(async () => {
     document.dispatchEvent(new Event("visibilitychange"));
   });
@@ -312,6 +317,42 @@ test("visibility resumes expiry checks and unmount rejects a late session respon
   await act(async () => deferred.resolve(Response.json(controlPlaneSessionFixture())));
   expect(result.current.state.kind).toBe("loading");
 });
+
+test.each([-200, 0, 20, 250, 1_900])(
+  "expiry withdraws authority at once and is confirmed when the browser clock is %i ms ahead",
+  async (ahead) => {
+    vi.useFakeTimers();
+    const serverNow = () => Date.now() - ahead;
+    const expiresAt = serverNow() + 60_000;
+    const answers: number[] = [];
+    const oneWay = () => new Promise((resolve) => setTimeout(resolve, 10));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await oneWay();
+        const status = serverNow() < expiresAt ? 200 : 401;
+        answers.push(status);
+        await oneWay();
+        return status === 200
+          ? Response.json(
+              controlPlaneSessionFixture({ expiresAt: new Date(expiresAt).toISOString() }),
+            )
+          : Response.json({ ok: false, error: "unauthenticated" }, { status });
+      }),
+    );
+    const { result } = renderHook(useControlPlaneSession);
+    await elapse(20);
+    expect(result.current.state).toMatchObject({ result: { kind: "authenticated" } });
+    const revision = result.current.authorityRevision;
+    await elapse(expiresAt - Date.now());
+    expect(result.current.state.kind).toBe("loading");
+    expect(result.current.authorityRevision).toBe(revision + 1);
+    await elapse(2_020);
+    expect(result.current.state).toMatchObject({ result: { kind: "anonymous" } });
+    expect(result.current.recoveryRequired).toBe(true);
+    expect(answers).toEqual([200, 401]);
+  },
+);
 
 test.each(["anonymous", "complete", "failure"] as const)(
   "logout fences a stale check and suppresses recovery: %s",
@@ -417,11 +458,6 @@ function sharedBrowser() {
   );
   return browser;
 }
-
-const elapse = (milliseconds: number) =>
-  act(async () => {
-    await vi.advanceTimersByTimeAsync(milliseconds);
-  });
 
 async function openWindow() {
   const view = render(<WorkbenchPage />);
