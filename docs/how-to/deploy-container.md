@@ -496,6 +496,14 @@ not prove an observed stop duration:
 docker stop --time 45 ci-coordinator
 ```
 
+Do not roll back to an image whose package snapshot is dated 2026-10-20 or
+earlier, even when the digest was admitted. It still trusts a certificate
+authority with compromised keys that Ubuntu removed on that day. The first line
+of `/usr/share/ci-coordinator/ubuntu-snapshot.conf` in the image states the date.
+If such an image must run, mount a current CA bundle read-only at
+`/etc/ssl/certs/ca-certificates.crt`; see
+[Trust Store](../features/runtime-base-qualification.md#trust-store).
+
 For code rollback, start the previously admitted image digest only when the
 current database capability profile proves that artifact compatible. Do not
 downgrade retained production data or rewrite an applied migration. If
