@@ -146,7 +146,9 @@ CI_COORDINATOR_GITHUB_APP_CLIENT_SECRET_FILE=/run/secrets/github-app-client-secr
 
 Provision an independent random 32-byte session key encoded as canonical
 unpadded base64url (43 characters). It, the browser client secret and the GitHub
-OAuth secret must be distinct. Follow the
+OAuth secret must be distinct. Supply the browser client secret exactly as
+Keycloak shows it, without URL-encoding it yourself: Keycloak form-decodes Basic
+credentials, so the coordinator escapes `+`, `%` and non-ASCII characters. Follow the
 [file-secret constraints and mounts](deploy-container.md#mount-secret-files),
 then restart the owned service. Never pass the secret values to the frontend.
 

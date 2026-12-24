@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import b64decode
 from collections.abc import AsyncIterator, Callable, Coroutine
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, unquote_plus
 
 import httpx2 as httpx
 import pytest
@@ -26,10 +27,14 @@ Handler = (
 )
 
 
-def _client(handler: Handler) -> _KeycloakHttpClient:
+def _client(
+    handler: Handler,
+    *,
+    client_secret: str = "client-secret",  # noqa: S107 - synthetic test credential
+) -> _KeycloakHttpClient:
     return _KeycloakHttpClient(
         client_id="browser-client",
-        client_secret="client-secret",
+        client_secret=client_secret,
         redirect_uri=REDIRECT_URI,
         transport=httpx.MockTransport(handler),
         outbound_proxy_url=None,
@@ -223,6 +228,49 @@ def test_code_exchange_uses_basic_auth_pkce_and_erases_authlib_token_state() -> 
         "grant_type": "authorization_code",
         "redirect_uri": REDIRECT_URI,
     }
+
+
+@pytest.mark.parametrize(
+    ("client_secret", "unchanged"),
+    [
+        ("AZaz09-._~", True),
+        ("sl/ash=equals:colon and space!*'()", True),
+        ("base64+secret==", False),
+        ("100%", False),
+        ("literal%2Bescape", False),
+        ("s\u00e9cret", False),
+    ],
+    ids=("url-safe", "form-literals", "plus", "percent", "escape-text", "non-ascii"),
+)
+def test_code_exchange_secret_survives_form_decoding_of_basic_credentials(
+    client_secret: str,
+    unchanged: bool,
+) -> None:
+    observed: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        observed.append(request.headers["authorization"])
+        return response(400, body=b'{"error":"invalid_grant"}')
+
+    async def scenario() -> None:
+        client = _client(handler, client_secret=client_secret)
+        try:
+            with pytest.raises(KeycloakEvidenceRejected):
+                await client.exchange_code(
+                    token_endpoint="https://auth.example.test/token",
+                    code="authorization-code",
+                    code_verifier="A" * 43,
+                )
+        finally:
+            await client.aclose()
+
+    asyncio.run(scenario())
+    scheme, _, encoded = observed[0].partition(" ")
+    client_id, _, sent_secret = b64decode(encoded, validate=True).decode("utf-8").partition(":")
+
+    assert (scheme, client_id) == ("Basic", "browser-client")
+    assert unquote_plus(sent_secret, errors="strict") == client_secret
+    assert (sent_secret == client_secret) is unchanged
 
 
 @pytest.mark.parametrize(

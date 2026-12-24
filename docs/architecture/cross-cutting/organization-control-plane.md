@@ -178,9 +178,12 @@ The implementation must:
 - issue only an opaque HttpOnly, Secure, SameSite=Lax, Path=/ session cookie.
 
 The confidential BFF authenticates to the token endpoint only with
-`client_secret_basic`. Its high-entropy secret is deployment-custodied and is
-never a human credential. The stable production profile does not enable
-Keycloak's preview client-secret-rotation feature. Rotation therefore drains
+`client_secret_basic`. The provider form-decodes both Basic credentials (RFC
+6749, section 2.3.1), so the client percent-encodes `%`, `+` and non-ASCII
+characters of the secret and leaves every other secret byte-identical. Its
+high-entropy secret is deployment-custodied and is never a human credential.
+The stable production profile does not enable Keycloak's preview
+client-secret-rotation feature. Rotation therefore drains
 the login and callback ingress, waits out the bounded transaction window,
 regenerates the secret, deploys and proves it on every replica, and only then
 restores ingress. Existing opaque sessions remain valid; a partially rotated
