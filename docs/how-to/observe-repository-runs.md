@@ -22,12 +22,17 @@ Observation does not enable selective CI or measure process CPU automatically.
    workflows**. Selected mode requires between 1 and 32 provider workflow IDs;
    use the bounded catalogue pages to choose them.
 3. Choose **Initial history**: recent runs only or 1 to 6 days before activation.
+   This limits only the first scan. While observation is enabled, a rescan every
+   six hours covers the whole seven-day eligibility window, so runs created
+   before activation can also be registered, even with **Recent runs only**.
 4. Select **Save observation**. Treat only a confirmed saved revision as success.
 5. Inspect scan progress and **Registered runs** separately. Registration is not
    proof that a terminal measurement snapshot has already been captured.
 
 The saved configuration survives closing the browser and service restart.
 The visible enabled view refreshes every 15 seconds after successful reads.
+Only a refresh you request and a confirmed save are announced to assistive
+technology; an automatic refresh changes the text silently.
 An unavailable read retains explicitly stale evidence and stops automatic retry;
 use refresh after resolving access or provider availability.
 

@@ -650,7 +650,7 @@ def test_direct_provider_job_envelope_fails_closed() -> None:
         ("audit-persistence-byte-limits", 17),
         ("python-config-policy-admission", 75),
         ("python-database-compatibility", 36),
-        ("frontend-safety-kernels", 12),
+        ("frontend-safety-kernels", 25),
         ("python-capacity-evidence", 27),
         ("python-http-admission", 22),
     ],

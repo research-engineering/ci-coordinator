@@ -14,7 +14,8 @@ provider observation and drift classification.
 
 ```text
 ApprovedBaseline(A, S, O, P) :=
-  FreshReviewAuthority(A, S)
+  ConfigureRole(A)
+  and RepositoryAccess(A, S)
   and ExactSameOriginMutation(A)
   and CurrentObservation(O, S)
   and O.stateDigest = requestedStateDigest
@@ -59,7 +60,7 @@ and retains nothing, so the same operation id stays usable.
 ## 3. Approval Order
 
 ```text
-fresh admin-or-maintain grant
+current configure role and repository scope access
   -> exact operation replay lookup
   -> active predecessor read
   -> predecessor equality
@@ -72,6 +73,11 @@ fresh admin-or-maintain grant
   -> predecessor revalidation
   -> atomic result append and commit
 ```
+
+The `configure` role comes from the control-plane session or workload identity.
+Repository access is the same scope authorization that governs the rest of the
+workbench. A GitHub `maintain` or `admin` permission is neither required nor
+checked here; it belongs to repository attestation.
 
 Authorization precedes store and governance provider access. Replay precedes a
 new provider traversal. The provider state is re-read instead of accepting
@@ -129,7 +135,8 @@ The browser endpoint exposes:
 
 - an authenticated read of the current active baseline or explicit absence;
 - one CSRF-protected approval command bound to the displayed observation
-  digest and complete active predecessor pointer; and
+  digest and complete active predecessor pointer, offered in the browser only to
+  a session with the `configure` role; and
 - bounded typed accepted, duplicate, unchanged, stale, conflict, forbidden,
   unauthenticated, and unavailable outcomes.
 
@@ -137,6 +144,12 @@ Baseline responses include the complete retained canonical state so runtime
 admission can recompute its digest. They use `Cache-Control: no-store`.
 Provider text remains inert. A stale authority, scope, observation, baseline,
 or request generation cannot overwrite newer UI state.
+
+A lost, unreadable or `unavailable` answer does not prove that the approval was
+not retained. The browser then reports the outcome as unconfirmed, keeps the
+exact command and offers an explicit retry with its original operation id. A
+refusal of that retry does not end the uncertainty, because authorization runs
+before the replay lookup; only a completed result or fresh evidence does.
 
 ## 7. Ownership
 
@@ -201,7 +214,7 @@ conformance, policy-classified drift, provider enforcement, ruleset mutation,
 workflow integrity, release readiness, CI omission safety, deployment, backup,
 or production availability.
 
-Revise the design if approval ownership changes from repository managers,
+Revise the design if approval ownership moves away from the `configure` role,
 provider observations gain snapshot semantics, retention acquires a deletion
 policy, or an admitted comparison contract requires a different baseline
 identity.

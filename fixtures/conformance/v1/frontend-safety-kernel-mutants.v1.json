@@ -2,8 +2,8 @@
   "schemaVersion": "ci-frontend-safety-kernel-mutation-suite/v1",
   "suiteId": "ci-frontend-safety-kernels/v1",
   "timeoutMs": 10000,
-  "outerTimeoutMs": 300000,
-  "expectedKilled": 12,
+  "outerTimeoutMs": 560000,
+  "expectedKilled": 25,
   "canonicalInventoryIds": [
     "FR01",
     "FR02",
@@ -16,7 +16,20 @@
     "FR09",
     "FR10",
     "FR11",
-    "FR12"
+    "FR12",
+    "FR13",
+    "FR14",
+    "FR15",
+    "FR16",
+    "FR17",
+    "FR18",
+    "FR19",
+    "FR20",
+    "FR21",
+    "FR22",
+    "FR23",
+    "FR24",
+    "FR25"
   ],
   "expectedMutantIds": [
     "FR01",
@@ -30,7 +43,20 @@
     "FR09",
     "FR10",
     "FR11",
-    "FR12"
+    "FR12",
+    "FR13",
+    "FR14",
+    "FR15",
+    "FR16",
+    "FR17",
+    "FR18",
+    "FR19",
+    "FR20",
+    "FR21",
+    "FR22",
+    "FR23",
+    "FR24",
+    "FR25"
   ],
   "expectedInvalidMutantIds": [],
   "ownerClassCoverage": {
@@ -59,6 +85,29 @@
     ],
     "timeout-admission": [
       "FR01"
+    ],
+    "governance-approval-admission": [
+      "FR13",
+      "FR14",
+      "FR15",
+      "FR16",
+      "FR17"
+    ],
+    "governance-comparison-admission": [
+      "FR18",
+      "FR19",
+      "FR20",
+      "FR21"
+    ],
+    "retention-receipt-admission": [
+      "FR22",
+      "FR23"
+    ],
+    "response-scope-admission": [
+      "FR24"
+    ],
+    "configuration-command-admission": [
+      "FR25"
     ]
   },
   "mutants": [
@@ -287,6 +336,266 @@
         "--root",
         "frontend",
         "tests/observationApi.test.ts"
+      ]
+    },
+    {
+      "id": "FR13",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/api/governanceBaseline/client.ts",
+      "operator": "admit-foreign-approval-operation",
+      "original": "      approval.requestOperationId !== command.operationId ||\n",
+      "replacement": "",
+      "witnessId": "governance-ui.approval-operation",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/governanceBaseline.test.ts",
+        "-t",
+        "governance baseline approval binding"
+      ]
+    },
+    {
+      "id": "FR14",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/api/governanceBaseline/client.ts",
+      "operator": "admit-approval-of-another-state",
+      "original": "      approval.baseline.pointer.stateDigest !== command.expectedStateDigest ||\n",
+      "replacement": "",
+      "witnessId": "governance-ui.approval-expected-state",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/governanceBaseline.test.ts",
+        "-t",
+        "governance baseline approval binding"
+      ]
+    },
+    {
+      "id": "FR15",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/api/governanceBaseline/client.ts",
+      "operator": "ignore-approval-status-outcome-pairing",
+      "original": "      (response.status === 201) !== (approval.state === \"accepted\") ||\n",
+      "replacement": "",
+      "witnessId": "governance-ui.approval-http-outcome",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/governanceBaseline.test.ts",
+        "-t",
+        "governance baseline approval binding"
+      ]
+    },
+    {
+      "id": "FR16",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/api/governanceBaseline/client.ts",
+      "operator": "ignore-approval-predecessor",
+      "original": "      !outcomePointerIsAdmitted(approval, command.expectedActive) ||\n",
+      "replacement": "",
+      "witnessId": "governance-ui.approval-predecessor",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/governanceBaseline.test.ts",
+        "-t",
+        "governance baseline approval binding"
+      ]
+    },
+    {
+      "id": "FR17",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/api/governanceBaseline/client.ts",
+      "operator": "admit-unverified-approved-state",
+      "original": " ||\n      !(await governanceStateDigestMatches(approval.baseline.state))",
+      "replacement": "",
+      "witnessId": "governance-ui.approval-state-preimage",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/governanceBaseline.test.ts",
+        "-t",
+        "governance baseline approval binding"
+      ]
+    },
+    {
+      "id": "FR18",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/api/governanceComparison/client.ts",
+      "operator": "admit-unverified-current-state",
+      "original": "      !(await governanceStateDigestMatches(evidence.observation)) ||\n",
+      "replacement": "",
+      "witnessId": "governance-ui.comparison-current-preimage",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/governanceComparison.test.ts",
+        "-t",
+        "governance comparison binding"
+      ]
+    },
+    {
+      "id": "FR19",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/api/governanceComparison/client.ts",
+      "operator": "admit-unverified-baseline-state",
+      "original": "      (evidence.baseline !== null &&\n        !(await governanceStateDigestMatches(evidence.baseline.state))) ||\n",
+      "replacement": "",
+      "witnessId": "governance-ui.comparison-baseline-preimage",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/governanceComparison.test.ts",
+        "-t",
+        "governance comparison binding"
+      ]
+    },
+    {
+      "id": "FR20",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/api/governanceComparison/identity.ts",
+      "operator": "admit-false-added-rule-count",
+      "original": "      advertised.addedRuleCount === derived.addedRuleCount &&\n",
+      "replacement": "",
+      "witnessId": "governance-ui.comparison-added-rules",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/governanceComparison.test.ts",
+        "-t",
+        "governance comparison binding"
+      ]
+    },
+    {
+      "id": "FR21",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/api/governanceComparison/identity.ts",
+      "operator": "admit-false-removed-rule-count",
+      "original": "      advertised.removedRuleCount === derived.removedRuleCount &&\n",
+      "replacement": "",
+      "witnessId": "governance-ui.comparison-removed-rules",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/governanceComparison.test.ts",
+        "-t",
+        "governance comparison binding"
+      ]
+    },
+    {
+      "id": "FR22",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/api/ciEconomics/archiveRetentionClient.ts",
+      "operator": "admit-foreign-retention-operation",
+      "original": "      value.operationId === parsed.data.operationId &&\n",
+      "replacement": "",
+      "witnessId": "archive-ui.retention-operation",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/archiveApi.test.ts",
+        "-t",
+        "retention receipt"
+      ]
+    },
+    {
+      "id": "FR23",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/api/ciEconomics/archiveRetentionClient.ts",
+      "operator": "admit-unreviewed-retention-effects",
+      "original": " &&\n          JSON.stringify(value.preview) === JSON.stringify(reviewed.preview)",
+      "replacement": "",
+      "witnessId": "archive-ui.retention-reviewed-effects",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/archiveApi.test.ts",
+        "-t",
+        "retention receipt"
+      ]
+    },
+    {
+      "id": "FR24",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/api/workflowDiscovery/client.ts",
+      "operator": "admit-discovery-of-another-repository",
+      "original": "      report.repository.scope.repositoryId !== scope.repositoryId ||\n",
+      "replacement": "",
+      "witnessId": "discovery-ui.repository-scope",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/client.test.ts",
+        "-t",
+        "workflow discovery client"
+      ]
+    },
+    {
+      "id": "FR25",
+      "requirementIds": [
+        "REQ-CI-UI-015"
+      ],
+      "file": "frontend/src/features/configuration/useConfigurationCommand.ts",
+      "operator": "replace-uncertain-configuration-command",
+      "original": " ||\n      (prior.kind === \"uncertain\" && prior.command !== command)",
+      "replacement": "",
+      "witnessId": "configuration-ui.uncertain-command",
+      "command": [
+        "frontend/node_modules/.bin/vitest",
+        "run",
+        "--root",
+        "frontend",
+        "tests/configurationCommand.test.tsx",
+        "-t",
+        "with an unknown outcome"
       ]
     }
   ],

@@ -6,6 +6,7 @@ import type { WorkbenchScope } from "../../api/workbench/client";
 import { consoleHref } from "../workbench/navigation";
 import { ConfigurationNotice } from "./ConfigurationNotice";
 import { RetainedEpochs } from "./RetainedEpochs";
+import type { RollbackReasonDraft } from "./RollbackReview";
 import { SourceEditor } from "./SourceEditor";
 import { useConfigurationCommand } from "./useConfigurationCommand";
 
@@ -101,8 +102,14 @@ function AuthorizedConfiguration({
     document.addEventListener("visibilitychange", update);
     return () => document.removeEventListener("visibilitychange", update);
   }, []);
-  const command = useConfigurationCommand(session, onConfirmed);
+  const [reasonDraft, setReasonDraft] = useState<RollbackReasonDraft>();
+  const command = useConfigurationCommand(session, (confirmed) => {
+    // Only a rollback confirms an active epoch; its reason must not explain a later one.
+    if (confirmed) setReasonDraft(undefined);
+    onConfirmed?.(confirmed);
+  });
   function tabKey(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const next =
@@ -242,6 +249,8 @@ function AuthorizedConfiguration({
           minimumConflict={conflictingMinimum}
           active={active && visible && tab === "epochs" && !command.locked}
           canRollback={session.roles.includes("activate")}
+          reasonDraft={reasonDraft}
+          onReasonDraft={setReasonDraft}
           onRollback={(value) => void command.submit(value)}
         />
       </div>

@@ -78,6 +78,18 @@ test.each([
     },
   ],
   [
+    "another requested horizon",
+    (report: AnalyticsReport) => {
+      report.query.horizonDays += 1;
+    },
+  ],
+  [
+    "coverage below the calibration floor",
+    (report: AnalyticsReport) => {
+      report.forecast.empiricalCoverageBps = 7999;
+    },
+  ],
+  [
     "diagnostic pairing",
     (report: AnalyticsReport) => {
       report.forecast.backtestMaeMs = null;
@@ -101,6 +113,12 @@ test.each([
   expect(analyticsReportSchema.safeParse(report).success).toBe(true);
   mutate(report);
   expect(analyticsReportSchema.safeParse(report).success).toBe(false);
+});
+
+test("forecast remains available at the exact calibration floor", () => {
+  const report = forecastReport();
+  report.forecast.empiricalCoverageBps = 8000;
+  expect(analyticsReportSchema.safeParse(report).success).toBe(true);
 });
 
 test("named category without a mapping cannot be admitted", () => {

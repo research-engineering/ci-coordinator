@@ -94,7 +94,7 @@
     },
     {
       "callerId": null,
-      "currentTarget": "sha256:b07972f66b5e7b13031bf1eb4694b1ef58c07889c8eb567783264d6c421151f8",
+      "currentTarget": "sha256:6726984b243a09db7ee6d2690baea33fb7596161142a2b36a69e9dcf3579a4c8",
       "disposition": "non_runtime",
       "kind": "generated_entrypoint",
       "memberIds": [

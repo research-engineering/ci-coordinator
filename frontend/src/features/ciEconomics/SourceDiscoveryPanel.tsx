@@ -1,14 +1,9 @@
 import { Check, Plus, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { discoverEconomicsSources } from "../../api/ciEconomics/sourceClient";
 import {
-  discoverEconomicsSources,
-  registerEconomicsSource,
-} from "../../api/ciEconomics/sourceClient";
-import {
-  type ProviderSource,
   type SourceDiscovery,
   type SourceDiscoveryInput,
-  type SourceRegistration,
   sourceDiscoveryInputSchema,
 } from "../../api/ciEconomics/sourceSchema";
 import type { EconomicsResult } from "../../api/ciEconomics/transport";
@@ -16,13 +11,16 @@ import type { ControlPlaneSession } from "../../api/controlPlaneIdentity/schema"
 import type { WorkbenchScope } from "../../api/workbench/client";
 import { formatDateTime, formatInteger } from "../../domain/format";
 import { EconomicsError } from "./EconomicsControls";
+import type { useSourceRegistration } from "./useSourceRegistration";
 
 export function SourceDiscoveryPanel({
   scope,
   session,
+  registration: { command, pending, register },
 }: {
   readonly scope: WorkbenchScope;
   readonly session: ControlPlaneSession | undefined;
+  readonly registration: ReturnType<typeof useSourceRegistration>;
 }) {
   const [window, setWindow] = useState(() => {
     const through = new Date();
@@ -35,19 +33,8 @@ export function SourceDiscoveryPanel({
   const [request, setRequest] = useState<SourceDiscoveryInput>();
   const [result, setResult] = useState<EconomicsResult<SourceDiscovery>>();
   const [busy, setBusy] = useState(false);
-  const [command, setCommand] = useState<{
-    source: ProviderSource;
-    result?: EconomicsResult<SourceRegistration>;
-  }>();
   const discovery = useRef<AbortController | undefined>(undefined);
-  const registration = useRef<AbortController | undefined>(undefined);
-  useEffect(
-    () => () => {
-      discovery.current?.abort();
-      registration.current?.abort();
-    },
-    [],
-  );
+  useEffect(() => () => discovery.current?.abort(), []);
   const canAudit = session?.roles.includes("audit") === true;
   const canConfigure = session?.roles.includes("configure") === true;
   const input = {
@@ -60,14 +47,13 @@ export function SourceDiscoveryPanel({
   const validInput = sourceDiscoveryInputSchema.safeParse(input).success;
   function search(next: SourceDiscoveryInput) {
     if (!session || !canAudit || !sourceDiscoveryInputSchema.safeParse(next).success) return;
+    // Only the discovery read is replaced; a submitted registration keeps its own outcome.
     discovery.current?.abort();
-    registration.current?.abort();
     const controller = new AbortController();
     discovery.current = controller;
     setBusy(true);
     setRequest(next);
     setResult(undefined);
-    setCommand(undefined);
     void discoverEconomicsSources(next, session.csrfToken, controller.signal).then(
       (response) => {
         if (controller.signal.aborted || discovery.current !== controller) return;
@@ -79,29 +65,6 @@ export function SourceDiscoveryPanel({
           setResult({ kind: "network-failure" });
           setBusy(false);
         }
-      },
-    );
-  }
-  function register(source: ProviderSource) {
-    if (
-      !session ||
-      !canConfigure ||
-      (registration.current &&
-        !registration.current.signal.aborted &&
-        command?.result === undefined)
-    )
-      return;
-    registration.current?.abort();
-    const controller = new AbortController();
-    registration.current = controller;
-    setCommand({ source });
-    void registerEconomicsSource(source, session.csrfToken, controller.signal).then(
-      (response) => {
-        if (controller.signal.aborted || registration.current !== controller) return;
-        setCommand({ source, result: response });
-      },
-      () => {
-        if (!controller.signal.aborted) setCommand({ source, result: { kind: "network-failure" } });
       },
     );
   }
@@ -160,6 +123,7 @@ export function SourceDiscoveryPanel({
               {formatInteger(result.value.providerTotal)}
             </span>
           </div>
+          {!canConfigure ? <p role="status">Configuration access required.</p> : null}
           <ul className="economics-source-list">
             {result.value.sources.map((source) => (
               <li key={source.sourceId}>
@@ -173,9 +137,7 @@ export function SourceDiscoveryPanel({
                 <button
                   type="button"
                   className="button button--compact"
-                  disabled={
-                    !canConfigure || (command !== undefined && command.result === undefined)
-                  }
+                  disabled={!canConfigure || pending}
                   onClick={() => register(source)}
                   aria-label={`Register run ${source.attempt.workflowRunId}, attempt ${source.attempt.runAttempt}`}
                 >

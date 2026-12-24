@@ -7,6 +7,7 @@ import pytest
 import scripts.frontend_bundle as frontend_bundle_module
 from scripts.frontend_bundle import (
     ASSET_MANIFEST_NAME,
+    REPO_ROOT,
     BundleAdmissionError,
     main,
     verify_bundle,
@@ -49,7 +50,16 @@ def test_cli_accepts_an_explicit_bundle_root(
             "CI_COORDINATOR_BREAK_GLASS_BEARER_TOKEN",
             "forbidden marker",
         ),
-        ("assets/app-01234567.js", "proxyRequestIsAdmitted", "forbidden marker"),
+        (
+            "assets/app-01234567.js",
+            'throw Error("operator proxy target is outside the admitted local boundary")',
+            "forbidden marker",
+        ),
+        (
+            "assets/app-01234567.js",
+            'n=new URL(t,"http://ci-coordinator.local")',
+            "forbidden marker",
+        ),
         ("assets/app-01234567.js.map", "{}", "source map"),
     ],
 )
@@ -68,6 +78,20 @@ def test_bundle_admission_rejects_non_production_evidence(
 
     with pytest.raises(BundleAdmissionError, match=message):
         write_bundle_manifest(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("module", "marker"),
+    [
+        ("proxyTarget.ts", "operator proxy target is"),
+        ("proxyPolicy.ts", "http://ci-coordinator.local"),
+    ],
+)
+def test_proxy_markers_are_string_literals_of_the_proxy_code(module: str, marker: str) -> None:
+    source = REPO_ROOT / "frontend" / "src" / "api" / "development" / module
+
+    assert marker in frontend_bundle_module._FORBIDDEN_MARKERS
+    assert f'"{marker}' in source.read_text()
 
 
 @pytest.mark.parametrize("algorithm", ["", "RSA ", "EC ", "ENCRYPTED ", "OPENSSH "])

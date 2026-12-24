@@ -37,6 +37,12 @@ const rejected = [
   ["WebSocket", 'new WebSocket("wss://example.invalid");'],
   ["EventSource", 'new EventSource("/api/v1/events");'],
   ["beacon", 'navigator.sendBeacon("/api/v1/workbench", "payload");'],
+  [
+    "line waiver",
+    '// eslint-disable-next-line no-restricted-globals\nvoid fetch("/api/v1/workbench");',
+  ],
+  ["file waiver", '/* eslint-disable */\nvoid fetch("/api/v1/workbench");'],
+  ["rule override", '/* eslint no-restricted-globals: "off" */\nvoid fetch("/api/v1/workbench");'],
 ];
 const admitted = [
   [
@@ -49,10 +55,15 @@ const admitted = [
   ["type-only global", "type Browser = typeof globalThis;"],
 ];
 
+// The notice about a refused source comment accompanies the verdict and does not replace it.
+const refusedComment = /^'.+' has no effect because you have 'noInlineConfig' setting in /;
+
 async function check(name, source, filePath, reject) {
   const results = await eslint.lintText(source, { filePath: resolve(root, filePath) });
   assert.equal(results.length, 1, `${name}: exactly one lint result`);
-  const messages = results[0].messages;
+  const messages = results[0].messages.filter(
+    ({ ruleId, message }) => ruleId !== null || !refusedComment.test(message),
+  );
   assert.ok(
     messages.every(({ fatal }) => !fatal),
     `${name}: valid admitted syntax`,

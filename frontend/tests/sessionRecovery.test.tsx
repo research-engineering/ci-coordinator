@@ -1,4 +1,4 @@
-import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode, useEffect } from "react";
 import { afterEach, expect, test, vi } from "vitest";
@@ -7,12 +7,20 @@ import { boundedFetch } from "../src/api/shared/boundedFetch";
 import { captureResponseObservers, observeResponses } from "../src/api/shared/responseObservation";
 import { ControlPlaneIdentityControl } from "../src/features/auth/ControlPlaneIdentityControl";
 import { useControlPlaneSession } from "../src/features/auth/useControlPlaneSession";
+import { WorkbenchPage } from "../src/features/workbench/WorkbenchPage";
 import { controlPlaneSessionFixture } from "./fixture";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  Reflect.deleteProperty(navigator, "locks");
+  sessionStorage.clear();
 });
+
+const elapse = (milliseconds: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(milliseconds);
+  });
 
 function request(path = "/api/v2/economics/sources", init?: RequestInit) {
   return new Request(new URL(path, location.origin), { credentials: "same-origin", ...init });
@@ -272,7 +280,7 @@ test("expired cookie is rechecked and an already-expired 200 cannot create a ret
   );
   const expiry = timers.mock.calls.findLast(([, delay]) => delay === 60_000)?.[0];
   if (typeof expiry !== "function") throw new Error("expiry timer missing");
-  clock.mockReturnValue(now + 60_000);
+  clock.mockReturnValue(now + 62_000);
   await act(async () => expiry());
   expect(result.current.state).toMatchObject({ result: { kind: "invalid-response" } });
   expect(result.current.recoveryRequired).toBe(false);
@@ -299,7 +307,7 @@ test("visibility resumes expiry checks and unmount rejects a late session respon
   await waitFor(() =>
     expect(result.current.state).toMatchObject({ result: { kind: "authenticated" } }),
   );
-  clock.mockReturnValue(now + 60_000);
+  clock.mockReturnValue(now + 62_000);
   await act(async () => {
     document.dispatchEvent(new Event("visibilitychange"));
   });
@@ -309,6 +317,42 @@ test("visibility resumes expiry checks and unmount rejects a late session respon
   await act(async () => deferred.resolve(Response.json(controlPlaneSessionFixture())));
   expect(result.current.state.kind).toBe("loading");
 });
+
+test.each([-200, 0, 20, 250, 1_900])(
+  "expiry withdraws authority at once and is confirmed when the browser clock is %i ms ahead",
+  async (ahead) => {
+    vi.useFakeTimers();
+    const serverNow = () => Date.now() - ahead;
+    const expiresAt = serverNow() + 60_000;
+    const answers: number[] = [];
+    const oneWay = () => new Promise((resolve) => setTimeout(resolve, 10));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await oneWay();
+        const status = serverNow() < expiresAt ? 200 : 401;
+        answers.push(status);
+        await oneWay();
+        return status === 200
+          ? Response.json(
+              controlPlaneSessionFixture({ expiresAt: new Date(expiresAt).toISOString() }),
+            )
+          : Response.json({ ok: false, error: "unauthenticated" }, { status });
+      }),
+    );
+    const { result } = renderHook(useControlPlaneSession);
+    await elapse(20);
+    expect(result.current.state).toMatchObject({ result: { kind: "authenticated" } });
+    const revision = result.current.authorityRevision;
+    await elapse(expiresAt - Date.now());
+    expect(result.current.state.kind).toBe("loading");
+    expect(result.current.authorityRevision).toBe(revision + 1);
+    await elapse(2_020);
+    expect(result.current.state).toMatchObject({ result: { kind: "anonymous" } });
+    expect(result.current.recoveryRequired).toBe(true);
+    expect(answers).toEqual([200, 401]);
+  },
+);
 
 test.each(["anonymous", "complete", "failure"] as const)(
   "logout fences a stale check and suppresses recovery: %s",
@@ -355,5 +399,249 @@ test.each(["anonymous", "complete", "failure"] as const)(
     });
     expect(result.current.recoveryRequired).toBe(false);
     expect(location.assign).toHaveBeenCalledTimes(outcome === "complete" ? 1 : 0);
+  },
+);
+
+/** One browser: windows share the session cookie and the Web Locks queue. */
+function sharedBrowser() {
+  let queue: Promise<unknown> = Promise.resolve();
+  let discardDocument: () => void = () => undefined;
+  const browser = {
+    expiresAt: Date.now() + 60_000,
+    checks: 0,
+    signIns: 0,
+    /** Undefined keeps the login navigation from ever committing, as after a cancelled load. */
+    navigationMs: 300 as number | undefined,
+    discardDocument: () => discardDocument(),
+  };
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      request: (_name: string, options: LockOptions, run: () => Promise<void>) => {
+        const turn = queue.then(() => {
+          options.signal?.throwIfAborted();
+          return Promise.race([
+            run(),
+            new Promise<void>((resolve) => {
+              discardDocument = resolve;
+            }),
+          ]);
+        });
+        queue = turn.catch(() => undefined);
+        return turn;
+      },
+    },
+  });
+  const assign = vi.fn(() => {
+    browser.signIns += 1;
+    // Real windows have separate session storage; one jsdom document shares it.
+    sessionStorage.clear();
+    if (browser.navigationMs === undefined) return;
+    setTimeout(() => {
+      browser.expiresAt = Date.now() + 600_000;
+      browser.discardDocument();
+    }, browser.navigationMs);
+  });
+  vi.stubGlobal("location", Object.assign(new URL(location.href), { assign }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: Request) => {
+      if (new URL(input.url).pathname !== "/api/v1/auth/session")
+        return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
+      browser.checks += 1;
+      return Date.now() < browser.expiresAt
+        ? Response.json(
+            controlPlaneSessionFixture({ expiresAt: new Date(browser.expiresAt).toISOString() }),
+          )
+        : Response.json({ ok: false, error: "unauthenticated" }, { status: 401 });
+    }),
+  );
+  return browser;
+}
+
+async function openWindow() {
+  const view = render(<WorkbenchPage />);
+  await elapse(0);
+  const shell = within(view.container);
+  expect(shell.getByRole("button", { name: "Sign out" })).toBeVisible();
+  return { ...view, signedIn: () => shell.queryByRole("button", { name: "Sign out" }) !== null };
+}
+
+async function challengeSession() {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ok: false }, { status: 401 }));
+  await act(async () => void (await boundedFetch(request())));
+  await elapse(0);
+}
+
+const ENDING = /This session ends at .+ UTC\. Unsent input will be cleared/;
+const RENEWED = /Unsent input and unconfirmed commands .+ were not kept/;
+const RETURN_HINT = "ci-coordinator.session-return.v1";
+
+test("the page warns a minute before the session ends and reports the discarded input after renewal", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-09-08T08:00:00Z") });
+  const browser = sharedBrowser();
+  browser.expiresAt = Date.now() + 90_000;
+  await openWindow();
+  await elapse(29_999);
+  expect(screen.queryByText(ENDING)).not.toBeInTheDocument();
+  await elapse(1);
+  expect(screen.getByText(ENDING)).toHaveTextContent("ends at 08 Sep 2026, 08:01:30 UTC");
+  expect(screen.queryByText(RENEWED)).not.toBeInTheDocument();
+  await elapse(60_000);
+  expect(screen.queryByText(ENDING)).not.toBeInTheDocument();
+  expect(screen.queryByText(RENEWED)).not.toBeInTheDocument();
+  browser.expiresAt = Date.now() + 600_000;
+  await elapse(2_000);
+  expect(browser.signIns).toBe(0);
+  expect(screen.getByText(RENEWED)).toBeVisible();
+  expect(screen.queryByText(ENDING)).not.toBeInTheDocument();
+  await act(async () => screen.getByRole("button", { name: "Dismiss" }).click());
+  expect(screen.queryByText(RENEWED)).not.toBeInTheDocument();
+});
+
+test.each([
+  { visit: "first", reports: 0 },
+  { visit: "signed-out", reports: 0 },
+  { visit: "interrupted", reports: 1 },
+])(
+  "the page after a manual sign-in reports discarded input only for an interrupted visit: $visit",
+  async ({ visit, reports }) => {
+    vi.useFakeTimers();
+    const browser = sharedBrowser();
+    const assign = vi.spyOn(location, "assign").mockReturnValue(undefined);
+    if (visit === "first") browser.expiresAt = Date.now();
+    // A recent attempt blocks the automatic login, so only the link remains.
+    sessionStorage.setItem(
+      RETURN_HINT,
+      JSON.stringify({ version: 1, attemptedAt: Date.now(), returnTo: null }),
+    );
+    const before = render(<WorkbenchPage />);
+    await elapse(0);
+    if (visit === "signed-out") {
+      await challengeSession();
+      expect(screen.getByText(RENEWED)).toBeVisible();
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ok: false }, { status: 401 }));
+      await act(async () => screen.getByRole("button", { name: "Sign out" }).click());
+    }
+    await elapse(65_000);
+    expect(assign).not.toHaveBeenCalled();
+    await act(async () => screen.getByRole("link", { name: "Sign in" }).click());
+    expect(assign).toHaveBeenCalledOnce();
+    before.unmount();
+    browser.expiresAt = Date.now() + 600_000;
+    await openWindow();
+    expect(screen.queryAllByText(RENEWED)).toHaveLength(reports);
+  },
+);
+
+test("a recheck that admits the same session reports the discarded input but no new session", async () => {
+  vi.useFakeTimers();
+  const browser = sharedBrowser();
+  await openWindow();
+  browser.checks = 0;
+  await challengeSession();
+  expect(browser.checks).toBe(1);
+  expect(browser.signIns).toBe(0);
+  expect(screen.getByText(RENEWED)).toBeVisible();
+  expect(screen.queryByText(/new session/i)).not.toBeInTheDocument();
+});
+
+test("two visible windows renew one shared session with one sign-in", async () => {
+  vi.useFakeTimers();
+  const browser = sharedBrowser();
+  await openWindow();
+  const second = await openWindow();
+  browser.checks = 0;
+  await elapse(65_000);
+  expect(browser.signIns).toBe(1);
+  expect(second.signedIn()).toBe(true);
+  expect(browser.checks).toBe(2);
+});
+
+test("a window signs in itself when the window that held the turn is closed", async () => {
+  vi.useFakeTimers();
+  const browser = sharedBrowser();
+  browser.navigationMs = undefined;
+  const first = await openWindow();
+  const second = await openWindow();
+  await elapse(65_000);
+  expect(browser.signIns).toBe(1);
+  expect(second.signedIn()).toBe(false);
+  browser.navigationMs = 300;
+  first.unmount();
+  browser.discardDocument();
+  await elapse(1_000);
+  expect(browser.signIns).toBe(2);
+});
+
+test("a stalled login navigation gives up its turn within a bounded time", async () => {
+  vi.useFakeTimers();
+  const browser = sharedBrowser();
+  browser.navigationMs = undefined;
+  await openWindow();
+  await openWindow();
+  await elapse(65_000);
+  expect(browser.signIns).toBe(1);
+  await elapse(15_000);
+  expect(browser.signIns).toBe(2);
+});
+
+test.each(["refused", "overdue"] as const)(
+  "recovery proceeds alone when the shared turn is %s",
+  async (outcome) => {
+    vi.useFakeTimers();
+    const browser = sharedBrowser();
+    const deadline = new AbortController();
+    vi.spyOn(navigator.locks, "request").mockImplementation(
+      async (_name: string, options: unknown) => {
+        if (outcome === "refused") throw new DOMException("refused", "SecurityError");
+        const { signal } = options as { signal: AbortSignal };
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason));
+        });
+      },
+    );
+    await openWindow();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    await elapse(65_000);
+    if (outcome === "overdue") {
+      expect(browser.signIns).toBe(0);
+      vi.mocked(AbortSignal.timeout).mockRestore();
+      await act(async () => deadline.abort(new DOMException("overdue", "TimeoutError")));
+    }
+    await elapse(0);
+    expect(browser.signIns).toBe(1);
+  },
+);
+
+test.each([
+  { renewedElsewhere: true, signIns: 0 },
+  { renewedElsewhere: false, signIns: 1 },
+])(
+  "a page shown after a hidden expiry decides from a fresh answer: %j",
+  async ({ renewedElsewhere, signIns }) => {
+    vi.useFakeTimers();
+    const browser = sharedBrowser();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const show = async (state: DocumentVisibilityState) => {
+      visibility.mockReturnValue(state);
+      await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+      await elapse(0);
+    };
+    browser.navigationMs = undefined;
+    const page = await openWindow();
+    await show("hidden");
+    await elapse(65_000);
+    expect(page.signedIn()).toBe(false);
+    expect(browser.signIns).toBe(0);
+    if (renewedElsewhere) browser.expiresAt = Date.now() + 600_000;
+    browser.checks = 0;
+    await show("visible");
+    expect(browser.checks).toBe(1);
+    expect(browser.signIns).toBe(signIns);
+    expect(page.signedIn()).toBe(renewedElsewhere);
+    await show("hidden");
+    await show("visible");
+    expect(browser.signIns).toBe(signIns);
   },
 );

@@ -364,7 +364,7 @@ def validate_inventory(policy: InventoryPolicy, value: JsonObject) -> InventoryE
         return _validate_numbered_inventory(
             value,
             prefix="FR",
-            count=12,
+            count=25,
             schema_version="ci-frontend-safety-kernel-mutation-suite/v1",
             suite_id="ci-frontend-safety-kernels/v1",
             error_message="frontend safety mutation inventory is not canonical and complete",

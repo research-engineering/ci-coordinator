@@ -87,6 +87,10 @@ may return not-found after retention or reject inconsistent evidence.
 Public source state excludes lease owner, lease token and claim credentials.
 Collection state and measurement availability are distinct: a captured
 snapshot can have unknown metrics, and registration can precede collection.
+Absent measurements of a source without a terminal collection state are shown
+as not collected yet with the next attempt time, not as lost evidence. That state
+is as old as the run list: once the attempt time has passed, or while a collection
+was running, the view asks for a list refresh instead of promising an attempt.
 Reconciliation-derived measurements retain their actual source kind even when
 the same attempt also has an independent provider-source registration.
 
@@ -126,9 +130,12 @@ evidence remains tied to the exact two visible report identities.
 
 Registration carries the existing session CSRF proof and configure role. It
 is explicit, disables duplicate submission and preserves the selected attempt
-on retry. Conflicts, retention rejection and capacity rejection never render
-as successful registration. Discovery is still a read of best-effort provider
-evidence even though its existing bounded transport is POST.
+on retry. A new search, a provider page or another economics tab replaces only
+the discovery read: a pending registration continues, and its outcome or
+unconfirmed state with the explicit retry stays visible beside its run identity
+in the discovery view. Conflicts, retention rejection and capacity rejection
+never render as successful registration. Discovery is still a read of
+best-effort provider evidence even though its existing bounded transport is POST.
 That POST also carries session CSRF proof under the existing transport policy;
 its required capability remains audit, not configure. The development proxy
 admits these exact operations and scoped reads but excludes report ingestion.

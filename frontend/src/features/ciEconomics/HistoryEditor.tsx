@@ -22,9 +22,10 @@ const INITIAL: HistoryConfiguration = {
   quota: { attempts: 10_000, jobs: 100_000, gaps: 1000, canonicalBytes: 268_435_456 },
 };
 type WriteState =
-  | { readonly kind: "idle" }
+  | { readonly kind: "idle"; readonly savedRevision?: number }
   | { readonly kind: "pending" | "uncertain"; readonly command: HistoryCommand }
   | { readonly kind: "rejected"; readonly message: string };
+export type HistoryWriteKind = WriteState["kind"];
 
 export function HistoryEditor({
   scope,
@@ -32,14 +33,19 @@ export function HistoryEditor({
   status,
   session,
   stale,
+  active = true,
   onSaved,
+  onWriteChange,
 }: {
   readonly scope: WorkbenchScope;
   readonly repositoryCreatedAt?: string | undefined;
   readonly status: HistoryStatus;
   readonly session: ControlPlaneSession | undefined;
   readonly stale: boolean;
+  readonly active?: boolean;
   readonly onSaved: () => void;
+  /** Lets the panel announce a write whose form is not on screen. */
+  readonly onWriteChange?: (kind: HistoryWriteKind) => void;
 }) {
   const snapshot = status.snapshot;
   const [base, setBase] = useState(snapshot);
@@ -48,7 +54,11 @@ export function HistoryEditor({
   const [expandedDate, setExpandedDate] = useState("");
   const [rescan, setRescan] = useState(false);
   const [operationId, setOperationId] = useState(() => crypto.randomUUID());
-  const [write, setWrite] = useState<WriteState>({ kind: "idle" });
+  const [write, setWriteState] = useState<WriteState>({ kind: "idle" });
+  function setWrite(next: WriteState) {
+    setWriteState(next);
+    onWriteChange?.(next.kind);
+  }
   const controller = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => controller.current?.abort(), []);
   const authorized = session?.roles.includes("configure") === true;
@@ -106,6 +116,7 @@ export function HistoryEditor({
       return;
     setBase(snapshot);
     setDraft(snapshot?.configuration ?? INITIAL);
+    setInitialDate("");
     setRescan(false);
     setExpandedDate("");
     setOperationId(crypto.randomUUID());
@@ -125,7 +136,10 @@ export function HistoryEditor({
         setRescan(false);
         setExpandedDate("");
         setOperationId(crypto.randomUUID());
-        setWrite({ kind: "idle" });
+        setWrite({
+          kind: "idle",
+          savedRevision: result.value.snapshot.configurationRevision,
+        });
         onSaved();
       } else if (result.kind === "ready") {
         setWrite({ kind: "rejected", message: rejectionMessage(result.value.outcome) });
@@ -236,6 +250,7 @@ export function HistoryEditor({
             scope={scope}
             selected={draft.workflowIds}
             onChange={(ids) => setDraft({ ...draft, workflowIds: ids })}
+            active={active}
           />
         ) : null}
         <HistorySettings
@@ -259,6 +274,11 @@ export function HistoryEditor({
           setting changes separately.
         </p>
       ) : null}
+      <div role="status">
+        {write.kind === "idle" && write.savedRevision !== undefined && !changed && !newer ? (
+          <p>Configuration saved as revision {write.savedRevision}.</p>
+        ) : null}
+      </div>
       {newer ? (
         <p role="status">A newer configuration is available. Your draft has not been replaced.</p>
       ) : null}

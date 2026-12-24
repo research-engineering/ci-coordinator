@@ -183,6 +183,33 @@ for (const outcome of ["network", "revision_conflict"] as const) {
   });
 }
 
+test("a restored economics tab is visible in its strip without scrolling the page", async ({
+  page,
+}) => {
+  await prepare(page);
+  await page.route("**/api/v2/economics/**/budget-signals?*", (route) =>
+    route.fulfill({ json: budgetSignals([]) }),
+  );
+  await page.goto(`${url()}&economicsTab=signals`);
+  await expect(page.getByText("No retained signals match this view.")).toBeVisible();
+  const strip = page.getByRole("tablist", { name: "Economics views" });
+  const inside = () =>
+    strip.evaluate((list) => {
+      const tab = list.querySelector('[aria-selected="true"]')?.getBoundingClientRect();
+      const view = list.getBoundingClientRect();
+      return tab !== undefined && tab.left >= view.left && tab.right <= view.right;
+    });
+  await expect(strip.getByRole("tab", { name: "Signals" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect.poll(inside).toBe(true);
+  expect(await page.evaluate(() => globalThis.scrollY)).toBe(0);
+  await strip.getByRole("tab", { name: "Signals" }).press("Home");
+  await expect(strip.getByRole("tab", { name: "Registered runs" })).toBeFocused();
+  await expect.poll(inside).toBe(true);
+});
+
 test("retained economics is a bounded run-to-report-to-comparison journey", async ({ page }) => {
   const { commands } = await prepare(page);
   await page.goto(url());

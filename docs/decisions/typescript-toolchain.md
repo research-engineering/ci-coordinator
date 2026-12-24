@@ -14,7 +14,14 @@ executable owns every repository typecheck and production build.
 TypeScript 7.0 does not expose that API, so the `typescript` dependency points
 to Microsoft's `@typescript/typescript6` 6.0.2 compatibility distribution. This
 package exposes `tsc6`, not `tsc`; it cannot silently replace the native
-compiler. Its API authority is limited to deterministic OpenAPI projection.
+compiler. Its API authority is limited to three uses:
+
+- deterministic OpenAPI projection;
+- the static analysis admitted by
+  [Typed Promise Analysis](typed-promise-analysis.md); and
+- the import scan in `frontend/tests/browser/demoBoundary.spec.ts`, which parses
+  each `src` module and reads its module specifiers. It uses the syntax tree
+  only and decides no types.
 
 ## Selection Law
 
@@ -49,9 +56,13 @@ from the build topology:
 - `noUncheckedSideEffectImports` rejects unresolved asset imports;
 - `vite/client` admits the supported CSS import contract;
 - `noImplicitReturns` rejects partial control-flow results;
-- `noPropertyAccessFromIndexSignature` preserves declared-key intent; and
+- `noPropertyAccessFromIndexSignature` preserves declared-key intent;
 - explicit `rootDir`, runtime libraries, and test-framework type entrypoints
-  prevent ambient or layout-dependent changes.
+  prevent ambient or layout-dependent changes; and
+- `tsconfig.app.json` compiles `src` alone and without Node.js or test-runner
+  types, so browser code cannot name a global that only those hosts provide.
+  `tsconfig.node.json` owns the tests, the development harness and the tool
+  configurations, and includes `src` because they import it.
 
 Native TypeScript 7 stable type ordering is mandatory and recorded explicitly.
 Third-party declarations remain inside the proof surface rather than being
@@ -72,9 +83,11 @@ path. The community `typescript-language-server`, which adapts the legacy
 ## Retirement Condition
 
 Remove `@typescript/typescript6` and the corresponding peer compatibility rule
-when a stable `openapi-typescript` release supports the TypeScript 7
-programmatic API and the generated contract remains byte-identical under the
-repository witness. The native compiler dependency remains.
+when all three uses have a replacement: a stable `openapi-typescript` release
+supports the TypeScript 7 programmatic API and the generated contract remains
+byte-identical under the repository witness, the Promise analyzer supports it
+with unchanged results, and the import scan reads the same specifiers with
+another admitted parser. The native compiler dependency remains.
 
 ## Non-Claims
 

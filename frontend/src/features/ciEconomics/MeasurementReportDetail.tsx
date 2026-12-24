@@ -37,6 +37,20 @@ export function MeasurementReportDetail({
             <span>Received {formatDateTime(report.receivedAt)}</span>
             <IdentityDisclosure value={report.reportId} />
           </div>
+          <dl className="economics-comparison-identities">
+            <div>
+              <dt>Producer SHA-256</dt>
+              <dd>
+                <IdentityDisclosure value={report.payload.producerDigest} />
+              </dd>
+            </div>
+            <div>
+              <dt>Runner class SHA-256</dt>
+              <dd>
+                <IdentityDisclosure value={report.payload.workload.runnerClassDigest} />
+              </dd>
+            </div>
+          </dl>
           <dl className="economics-metrics">
             {report.payload.measurements.map((measurement) => (
               <CounterMetric key={measurement.counter} measurement={measurement} />

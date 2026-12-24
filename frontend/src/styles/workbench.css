@@ -57,6 +57,8 @@
   text-decoration: none;
   font-size: 0.88rem;
   border-left: 3px solid transparent;
+  /* The scrolling navigation would clip an outline drawn outside the link. */
+  outline-offset: -3px;
 }
 .sidebar nav a:hover {
   color: var(--sidebar-text);
@@ -155,6 +157,32 @@ main {
   letter-spacing: 0;
   color: var(--accent);
 }
+.page-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+.page-scope strong {
+  color: var(--text);
+}
+.session-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 10px 16px;
+  color: var(--warning);
+  background: var(--warning-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 0.82rem;
+}
 .page-header-actions {
   min-width: 0;
   display: flex;
@@ -215,10 +243,12 @@ main {
 .sidebar-account {
   grid-column: 1 / -1;
   min-width: 0;
-  width: 100%;
+  /* This region scrolls too: the inset leaves room for the outline of its controls. */
+  width: calc(100% + 12px);
+  margin: 0 -6px -6px;
   max-height: 40vh;
   overflow-y: auto;
-  padding-top: 12px;
+  padding: 12px 6px 6px;
   border-top: 1px solid var(--sidebar-active);
 }
 .sidebar-account .identity-stack {
@@ -309,6 +339,7 @@ main {
 .icon-button {
   width: 36px;
   height: 36px;
+  flex-shrink: 0;
   display: inline-grid;
   place-items: center;
   padding: 0;
@@ -536,6 +567,15 @@ main {
   .brand-copy span {
     color: CanvasText;
   }
+  /* Transparent edges are painted here too, so every link and tab would look selected. */
+  .sidebar nav a,
+  .evidence-tabs button {
+    border-color: Canvas;
+  }
+  .sidebar nav a[aria-current="page"],
+  .evidence-tabs button[aria-selected="true"] {
+    border-color: Highlight;
+  }
   .catalog-organization-select select {
     appearance: auto;
     padding-inline-end: 10px;
@@ -604,9 +644,10 @@ main {
 .repository-name strong,
 .repository-name span {
   max-width: 320px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+/* Names wrap in full. The cell sets this, so a narrower column can override it. */
+:where(.repository-catalog) :where(td) {
+  overflow-wrap: break-word;
 }
 .repository-name span {
   color: var(--text-muted);
@@ -764,6 +805,15 @@ td {
   min-width: 12rem;
   max-width: 24rem;
 }
+.column-pinned {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  box-shadow: 1px 0 0 var(--border);
+}
+td.column-pinned {
+  background: var(--surface);
+}
 th {
   white-space: nowrap;
   color: var(--text-muted);
@@ -773,7 +823,8 @@ th {
 tbody tr:last-child td {
   border-bottom: 0;
 }
-tbody tr:hover {
+tbody tr:hover,
+tbody tr:hover > .column-pinned {
   background: var(--surface-muted);
 }
 .empty-row {
@@ -972,6 +1023,18 @@ tbody tr:hover {
 }
 
 @media (max-width: 520px) {
+  .table-scroll:has(.column-pinned) {
+    scroll-padding-left: 9rem;
+  }
+  .column-pinned {
+    width: 9rem;
+    min-width: 9rem;
+    max-width: 9rem;
+    overflow-wrap: anywhere;
+  }
+  .column-pinned .repository-name > * {
+    white-space: normal;
+  }
   .page-header {
     align-items: start;
     flex-direction: column;

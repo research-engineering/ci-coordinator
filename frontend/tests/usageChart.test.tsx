@@ -81,6 +81,28 @@ test("estimates and intervals are separate from observations", async () => {
   expect(screen.getAllByRole("cell", { name: "Not measured" })).toHaveLength(2);
 });
 
+test.each([
+  ["after the last period without an estimate", [1, null, "estimate"], 750],
+  ["for a run of estimates", [1, "estimate", "estimate"], 250],
+  ["not without observations", ["estimate", "estimate"], null],
+  ["not without estimates", [1, 2], null],
+] as const)("the forecast cutoff is drawn %s", (_, kinds, position) => {
+  const points = kinds.map((kind, index): UsagePoint => {
+    const label = `Period ${index + 1}`;
+    return kind === "estimate"
+      ? { label, observed: null, estimate: 5, lower: 2, upper: 8 }
+      : point(label, kind);
+  });
+  const view = render(<UsageChart title="Usage" unit="runner-minutes" points={points} />);
+  const line = view.container.querySelector(".usage-cutoff");
+  expect(line?.getAttribute("d") ?? null).toBe(position === null ? null : `M${position},0 V200`);
+  expect(screen.queryAllByText("Forecast cutoff")).toHaveLength(position === null ? 0 : 1);
+  const name = screen.getByRole("img").getAttribute("aria-labelledby")?.split(" ")[1] ?? "";
+  expect(document.getElementById(name)?.textContent?.includes("vertical cutoff line")).toBe(
+    position !== null,
+  );
+});
+
 test.each(
   [
     [point("negative", -1)],
@@ -149,6 +171,7 @@ test.each([
   { sampleCount: 2, populationCount: 1 },
   { sampleCount: -1, populationCount: 1 },
   { sampleCount: 0.5, populationCount: 1 },
+  { attempts: { complete: 2, retained: 1 } },
 ])("rejects contradictory support %#", (support) => {
   render(
     <UsageChart
@@ -159,3 +182,29 @@ test.each([
   );
   expect(screen.getByRole("status")).toHaveTextContent("cannot be displayed");
 });
+
+test.each([
+  [1, 1, null],
+  [2, 2, null],
+  [3, 3, 50],
+  [4, 3, 100 / 3],
+  [90, 3, (44 / 89) * 100],
+] as const)(
+  "%i periods label %i dates and place the middle one under its point",
+  (count, labels, share) => {
+    const points = Array.from({ length: count }, (_, index) => point(`Day ${index + 1}`, 1));
+    const view = render(<UsageChart title="Usage" unit="jobs" points={points} />);
+    const axis = view.container.querySelectorAll<HTMLElement>(".usage-x-axis span");
+    expect(axis).toHaveLength(labels);
+    const middle = view.container.querySelector<HTMLElement>(".usage-x-middle");
+    if (share === null) {
+      expect(middle).toBeNull();
+      return;
+    }
+    expect(axis[1]).toBe(middle);
+    const index = points.findIndex(({ label }) => label === middle?.textContent);
+    const marker = view.container.querySelectorAll(".usage-observed-point")[index];
+    expect(Number(marker?.getAttribute("cx")) / 10).toBeCloseTo(share, 5);
+    expect(Number.parseFloat(middle?.style.left ?? "")).toBeCloseTo(share, 5);
+  },
+);

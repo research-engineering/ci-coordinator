@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import ts from "typescript";
 import { build } from "vite";
@@ -15,6 +15,38 @@ import { FRONTEND_ROOT } from "../../dev/server";
 import { controlPlaneSessionSchema } from "../../src/api/controlPlaneIdentity/schema";
 import { repositoryPageSchema } from "../../src/api/providerInventory/schema";
 import { workbenchSnapshotSchema } from "../../src/api/workbench/schema";
+
+// Every way a source file reaches the output, with the file placed in `from`.
+const SOURCE_ROUTES: Record<string, (from: string) => Record<string, string>> = {
+  "module import": (from) => ({
+    [`${from}/label.ts`]: 'export const label = "Ordinary UI";',
+    "main.tsx": `import { label } from "${from}/label"; document.body.textContent = label;`,
+  }),
+  "worker dependency": (from) => ({
+    [`${from}/label.ts`]: 'export const label = "Ordinary UI";',
+    "worker.ts": `import { label } from "${from}/label"; self.postMessage(label);`,
+    "main.tsx": 'new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });',
+  }),
+  "worker asset": (from) => ({
+    [`${from}/label.json`]: JSON.stringify("Ordinary UI"),
+    "worker.ts": `self.postMessage(new URL("${from}/label.json", import.meta.url).href);`,
+    "main.tsx": 'new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });',
+  }),
+  "inlined asset": (from) => ({
+    [`${from}/label.json`]: JSON.stringify("Ordinary UI"),
+    "main.tsx": `document.title = new URL("${from}/label.json", import.meta.url).href;`,
+  }),
+  "emitted asset": (from) => ({
+    [`${from}/label.json`]: JSON.stringify("Ordinary UI".repeat(1_000)),
+    "main.tsx": `document.title = new URL("${from}/label.json", import.meta.url).href;`,
+  }),
+  "nested stylesheet": (from) => ({
+    [`${from}/theme.css`]: "main { color: red; }",
+    "nested.css": `@import "${from}/theme.css";`,
+    "main.css": '@import "./nested.css";',
+    "main.tsx": 'import "./main.css";',
+  }),
+};
 
 async function files(root: string): Promise<string[]> {
   const entries = await readdir(root, { withFileTypes: true });
@@ -86,7 +118,7 @@ test("production modules and built assets exclude the development harness", asyn
     };
     visit(source);
     for (const specifier of specifiers)
-      expect(specifier, file).not.toMatch(/(^|\/)(dev|tests)(\/|$)/);
+      expect(specifier, file).not.toMatch(/(^|\/)(dev|development|tests)(\/|$)/);
   }
   await assertProductionAssets(join(FRONTEND_ROOT, "dist"));
 });
@@ -134,6 +166,36 @@ test("native build rejects aliased fixtures and copied synthetic assets", async 
         resolve: { alias: { "hidden-fixture": join(root, "dev/fixture.ts") } },
       }),
     ).rejects.toThrow(/Development module entered production graph/);
+    // The label stays innocuous, so only the origin of the file can decide.
+    for (const [route, sources] of Object.entries(SOURCE_ROUTES))
+      for (const from of ["./feature", "../dev", "../tests", "./api/development"]) {
+        for (const [file, contents] of Object.entries(sources(from))) {
+          const path = join(root, "src", file);
+          await mkdir(dirname(path), { recursive: true });
+          await writeFile(path, contents);
+        }
+        const built = build({ ...options, plugins: [productionBoundary()] });
+        if (from === "./feature") await built;
+        else
+          await expect(built, `${route} from ${from}`).rejects.toThrow(
+            /Development module entered production graph/,
+          );
+      }
+    // The text guard must recognize the real proxy code after minification.
+    for (const [module, call] of [
+      ["proxyTarget", "admitProxyTarget(location.hash)"],
+      ["proxyPolicy", 'proxyRequestIsAdmitted("GET", location.hash)'],
+    ]) {
+      const source = JSON.stringify(join(FRONTEND_ROOT, `src/api/development/${module}.ts`));
+      await writeFile(
+        join(root, "src/main.tsx"),
+        `import * as proxy from ${source}; document.title = String(proxy.${call});`,
+      );
+      await build({ ...options, plugins: [] });
+      await expect(assertProductionAssets(join(root, "dist")), module).rejects.toThrow(
+        /Development data entered production asset/,
+      );
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

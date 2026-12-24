@@ -16,6 +16,8 @@ from scripts.bounded_git import BoundedGitError
 from scripts.bounded_process import spawn
 from scripts.ci_utility_inventory import (
     QUALITY_DIRECTORY,
+    SPELLING_WAIVER,
+    YAML_WAIVER,
     admit_devcontainer_schema,
     admit_go_effective_inputs,
     admit_spelling_vendor_exclusions,
@@ -91,7 +93,9 @@ def commands(root: Path, check_id: str) -> tuple[UtilityCommand, ...]:
         )
         if check_id == "yaml":
             inputs = admitted_sources(
-                root, tuple(name for name in names if Path(name).suffix in {".yaml", ".yml"})
+                root,
+                tuple(name for name in names if Path(name).suffix in {".yaml", ".yml"}),
+                YAML_WAIVER,
             )
             config = f"{QUALITY_DIRECTORY}/yamllint.yaml"
             admitted_sources(root, (config,))
@@ -130,7 +134,9 @@ def commands(root: Path, check_id: str) -> tuple[UtilityCommand, ...]:
         admitted_sources(root, (config, words))
         admit_spelling_vendor_exclusions(root, names)
         inputs = admitted_sources(
-            root, tuple(name for name in names if spelling_exclusion(name) is None)
+            root,
+            tuple(name for name in names if spelling_exclusion(name) is None),
+            SPELLING_WAIVER,
         )
         # Codespell also discovers configuration in its cwd, even with --config.
         for extra in ("setup.cfg", ".codespellrc"):

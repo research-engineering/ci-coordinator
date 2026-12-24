@@ -105,8 +105,12 @@ test.each(["dataRevision", "configurationRevision"] as const)(
     const props = input();
     serveArchive({ [revision]: props.report[revision] + 1 });
     render(<AnalyticsSources {...props} />);
-    await screen.findByText(/archive changed since analytics refresh the analysis/i);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /archive changed after this analysis.*Go back to analytics/,
+    );
     expect(screen.queryByRole("button", { name: /#101/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to analytics" })).toBeEnabled();
   },
 );
 

@@ -122,6 +122,9 @@ for (const pendingCommand of [false, true]) {
     await expect.poll(() => loginCount).toBe(1);
     await expect(page).toHaveURL(new URL(returnDestination, base).href);
     await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+    await expect(
+      page.getByText(/^Session access was interrupted and is available again\./),
+    ).toBeVisible();
     await expect(page.getByRole("tab", { name: "Registered runs", exact: true })).toBeVisible();
     if (pendingCommand) {
       await expect(page.getByRole("tab", { name: "Observation", exact: true })).toHaveAttribute(
@@ -154,3 +157,55 @@ for (const pendingCommand of [false, true]) {
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
   });
 }
+
+test("two open windows renew one expired session with one sign-in", async ({ context }) => {
+  const base = process.env["CI_COORDINATOR_PLAYWRIGHT_BASE_URL"];
+  if (!base) throw new Error("Browser server unavailable");
+  const now = Date.now();
+  await context.clock.install({ time: now });
+  let expired = false;
+  let renewed = false;
+  let signIns = 0;
+  await context.route("**/api/**", (route) =>
+    route.fulfill({ status: 404, json: { ok: false, error: "not_found" } }),
+  );
+  await context.route("**/api/v1/auth/session", (route) =>
+    route.fulfill(
+      expired && !renewed
+        ? { status: 401, json: { ok: false, error: "unauthenticated" } }
+        : {
+            json: controlPlaneSessionFixture({
+              expiresAt: new Date(now + (renewed ? 600_000 : 60_000)).toISOString(),
+            }),
+          },
+    ),
+  );
+  await context.route("**/api/v1/auth/keycloak/start", async (route) => {
+    const transaction = ++signIns;
+    // One browser keeps one login transaction, so a second start rejects the first return.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (transaction !== signIns)
+      return route.fulfill({ status: 400, json: { ok: false, error: "invalid_login" } });
+    renewed = true;
+    await route.fulfill({ status: 302, headers: { location: "/workbench" } });
+  });
+  await context.route("**/api/v1/workbench/installations?*", (route) =>
+    route.fulfill({ json: installationCatalogFixture() }),
+  );
+  await context.route("**/api/v1/workbench/installations/1/repositories?*", (route) =>
+    route.fulfill({ json: repositoryPageFixture() }),
+  );
+  const windows = [await context.newPage(), await context.newPage()];
+  for (const page of windows) {
+    await page.goto(new URL("/workbench", base).href);
+    await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  }
+  expired = true;
+  await context.clock.fastForward(60_000);
+  await expect.poll(() => renewed).toBe(true);
+  for (const page of windows) {
+    await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+    await expect(page).toHaveURL(new URL("/workbench", base).href);
+  }
+  expect(signIns).toBe(1);
+});

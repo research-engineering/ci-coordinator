@@ -13,6 +13,7 @@ import {
 import {
   sourceDiscoveryInputSchema,
   sourceDiscoverySchema,
+  sourceRegistrationSchema,
 } from "../src/api/ciEconomics/sourceSchema";
 import {
   DISCOVERY_INPUT,
@@ -189,6 +190,33 @@ test.each([
     "invalid-response",
   );
 });
+test("rejects a coherent later discovery page than the one requested", async () => {
+  const page = { ...economicsDiscovery(), pageNumber: 2, providerTotal: 101 };
+  expect(sourceDiscoverySchema.safeParse(page).success).toBe(true);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(page)),
+  );
+  expect(
+    (await discoverEconomicsSources({ ...DISCOVERY_INPUT, pageNumber: 2 }, ECONOMICS_CSRF)).kind,
+  ).toBe("ready");
+  expect((await discoverEconomicsSources(DISCOVERY_INPUT, ECONOMICS_CSRF)).kind).toBe(
+    "invalid-response",
+  );
+});
+test("rejects a discovered source whose identity is not the digest of its attempt", async () => {
+  const page = economicsDiscovery([
+    { ...economicsSource(), sourceId: economicsSource(4202).sourceId },
+  ]);
+  expect(sourceDiscoverySchema.safeParse(page).success).toBe(true);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(page)),
+  );
+  expect((await discoverEconomicsSources(DISCOVERY_INPUT, ECONOMICS_CSRF)).kind).toBe(
+    "invalid-response",
+  );
+});
 test("bounded truncated provider populations are not reported as exhausted", () => {
   expect(
     sourceDiscoverySchema.safeParse({
@@ -246,6 +274,25 @@ test.each([
         { status },
       ),
     ),
+  );
+  expect((await registerEconomicsSource(economicsSource(), ECONOMICS_CSRF)).kind).toBe(
+    "invalid-response",
+  );
+});
+test.each([
+  [201, "registered"],
+  [200, "replayed"],
+  [409, "source_conflict"],
+] as const)("rejects a %s/%s registration of another source", async (status, outcome) => {
+  const receipt = {
+    schemaVersion: "ci-economics-source-registration/v2",
+    source: economicsSource(4202),
+    outcome,
+  };
+  expect(sourceRegistrationSchema.safeParse(receipt).success).toBe(true);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(receipt, { status })),
   );
   expect((await registerEconomicsSource(economicsSource(), ECONOMICS_CSRF)).kind).toBe(
     "invalid-response",

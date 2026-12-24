@@ -1,8 +1,8 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { analyticsQuerySchema } from "../../src/api/ciEconomics/analyticsSchema";
 import { archiveQuerySchema } from "../../src/api/ciEconomics/archiveReadSchema";
-import { analyticsReport } from "../analyticsFixture";
+import { analyticsReport, forecastReport } from "../analyticsFixture";
 import { archivePage } from "../archiveFixture";
 import { economicsSourcePage } from "../economicsConsoleFixture";
 import {
@@ -15,6 +15,33 @@ import { historyStatus } from "../historyFixture";
 import { purposeSnapshot } from "../purposeSettingsFixture";
 
 test.use({ timezoneId: "America/New_York" });
+
+/** Dates under the usage plot: the middle one belongs to its point and none overlap. */
+async function checkDates(page: Page, count: number, middleFits: boolean) {
+  const chart = page.getByRole("figure", { name: "Retained runner usage", exact: true });
+  await expect(chart.getByText("Data table", { exact: true })).toBeVisible();
+  const axis = await chart.evaluate((figure) => {
+    const plot = figure.querySelector("svg[role=img]")?.getBoundingClientRect();
+    if (!plot) throw new Error("Usage plot is missing");
+    return {
+      width: plot.width,
+      labels: Array.from(figure.querySelectorAll(".usage-x-axis span"), (label) => {
+        const box = label.getBoundingClientRect();
+        return { left: box.left - plot.left, right: box.right - plot.left };
+      }),
+    };
+  });
+  const [first, middle, last] = axis.labels;
+  if (!first || !middle || !last) throw new Error("Usage dates are missing");
+  const point = (Math.floor((count - 1) / 2) / (count - 1)) * axis.width;
+  expect((middle.left + middle.right) / 2).toBeCloseTo(point, 0);
+  expect(middle.right - middle.left > 0).toBe(middleFits);
+  expect(last.left).toBeGreaterThan(first.right);
+  if (middleFits) {
+    expect(middle.left).toBeGreaterThan(first.right);
+    expect(last.left).toBeGreaterThan(middle.right);
+  }
+}
 
 test("archive and analytics remain readable, scoped and accessible in the production shell", async ({
   page,
@@ -144,7 +171,13 @@ test("archive and analytics remain readable, scoped and accessible in the produc
   await expect(
     page.getByRole("heading", { name: "Retained runner usage", exact: true }),
   ).toBeVisible();
+  const wide = test.info().project.name === "desktop-chromium";
+  await checkDates(page, 90, test.info().project.name !== "narrow-chromium");
   await page.getByLabel("From (UTC)", { exact: true }).fill("2026-09-10");
+  await page.getByLabel("Until, exclusive (UTC)", { exact: true }).fill("2026-09-14");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect.poll(() => analyticsUpdatedAt).toBe("2026-09-14T00:00:00Z");
+  await checkDates(page, 4, wide);
   await page.getByLabel("Until, exclusive (UTC)", { exact: true }).fill("2026-09-13");
   await page.getByRole("button", { name: "Apply", exact: true }).click();
   await expect.poll(() => analyticsUpdatedAt).toBe("2026-09-13T00:00:00Z");
@@ -246,6 +279,12 @@ test("archive and analytics remain readable, scoped and accessible in the produc
   await expect(
     page.getByRole("cell", { name: "10 Sep 2026, 09:00:00 UTC", exact: true }),
   ).toBeVisible();
+  const archiveRefresh = page
+    .getByRole("region", { name: "Retained runs", exact: true })
+    .getByRole("button", { name: "Refresh evidence", exact: true });
+  const refreshSize = await archiveRefresh.boundingBox();
+  expect.soft(refreshSize?.width).toBeCloseTo(36, 1);
+  expect.soft(refreshSize?.height).toBeCloseTo(36, 1);
   await page.getByRole("button", { name: /#101/ }).click();
   await expect.soft(page.getByRole("cell", { name: "Ruff #301", exact: true })).toBeVisible();
   const viewport = page.getByRole("region", { name: "Retained job table", exact: true });
@@ -304,4 +343,82 @@ test("archive and analytics remain readable, scoped and accessible in the produc
     path: test.info().outputPath("archive-gap-recovery.png"),
     fullPage: true,
   });
+});
+
+test("the forecast marker and its cutoff stay visible in a stretched plot", async ({ page }) => {
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ json: controlPlaneSessionFixture({ roles: ["audit", "read"] }) }),
+  );
+  await page.route("**/api/v1/workbench/installations?*", (route) =>
+    route.fulfill({ json: installationCatalogFixture() }),
+  );
+  await page.route("**/api/v1/workbench/installations/1/repositories?*", (route) =>
+    route.fulfill({ json: repositoryPageFixture() }),
+  );
+  await page.route("**/api/v1/workbench/repositories/1/1?*", (route) =>
+    route.fulfill({ json: workbenchFixture() }),
+  );
+  await page.route("**/api/v2/economics/**", (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/history")) return route.fulfill({ json: historyStatus() });
+    if (url.pathname.endsWith("/analytics/settings"))
+      return route.fulfill({
+        json: { outcome: "available", snapshot: purposeSnapshot(), unavailable: null },
+      });
+    if (!url.pathname.endsWith("/history/analytics"))
+      return route.fulfill({ json: economicsSourcePage() });
+    const jobName = url.searchParams.get("jobName");
+    const query = analyticsQuerySchema.parse({
+      installationId: 1,
+      repositoryId: 1,
+      generation: 1,
+      createdFrom: url.searchParams.get("createdFrom"),
+      createdUntil: url.searchParams.get("createdUntil"),
+      workflowId: jobName === null ? null : Number(url.searchParams.get("workflowId")),
+      jobName,
+    });
+    const report = jobName === null ? analyticsReport(query) : { ...forecastReport(), query };
+    if (report.forecast.status === "available")
+      report.forecast = { ...report.forecast, lowerRunnerMs: 600_000, upperRunnerMs: 1_800_000 };
+    return route.fulfill({ json: { outcome: "available", report, unavailable: null } });
+  });
+  const base = process.env["CI_COORDINATOR_PLAYWRIGHT_BASE_URL"];
+  if (!base) throw new Error("Browser server unavailable");
+  await page.goto(
+    new URL("/workbench?installationId=1&repositoryId=1&limit=10&view=economics", base).href,
+  );
+  await page.getByRole("tab", { name: "Analytics", exact: true }).click();
+  await page.getByLabel("From (UTC)", { exact: true }).fill("2026-07-01");
+  await page.getByLabel("Until, exclusive (UTC)", { exact: true }).fill("2026-09-09");
+  await page.getByLabel("Workflow ID", { exact: true }).fill("17");
+  await page.getByLabel("Exact job name", { exact: true }).fill("Ruff");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  const chart = page.getByRole("figure", { name: "7-day usage forecast", exact: true });
+  await expect(chart.getByText("Forecast cutoff", { exact: true })).toBeVisible();
+  const marks = await chart.evaluate((figure) => {
+    const mark = (name: string) => {
+      const element = Array.from(figure.querySelectorAll(name)).at(-1);
+      if (!element) throw new Error(`Missing forecast mark: ${name}`);
+      const { left, right } = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return {
+        center: (left + right) / 2,
+        stroke: style.stroke,
+        width: style.strokeWidth,
+        scaling: style.vectorEffect,
+      };
+    };
+    return {
+      observed: mark(".usage-observed-point"),
+      cutoff: mark(".usage-cutoff"),
+      estimate: mark(".usage-estimate-point"),
+    };
+  });
+  expect(marks.estimate).toMatchObject({ width: "3px", scaling: "non-scaling-stroke" });
+  expect(marks.estimate.stroke).not.toBe("none");
+  expect(marks.cutoff).toMatchObject({ width: "1px", scaling: "non-scaling-stroke" });
+  expect(marks.cutoff.stroke).not.toBe("none");
+  expect(marks.cutoff.center).toBeCloseTo((marks.observed.center + marks.estimate.center) / 2, 0);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.screenshot({ path: test.info().outputPath("forecast-cutoff.png"), fullPage: true });
 });

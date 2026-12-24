@@ -128,6 +128,28 @@ test("single-page long-label native selector reserves chevron geometry and resto
   await witness(page, "catalog-forced-colors-native-selection");
 });
 
+test("a repository name stays visible beside its action while the table scrolls", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/workbench/installations?*", (route) =>
+    route.fulfill({ json: installationCatalogFixture() }),
+  );
+  await page.route("**/api/v1/workbench/installations/1/repositories?*", (route) =>
+    route.fulfill({ json: repositoryPageFixture() }),
+  );
+  await page.goto(catalogUrl());
+  const open = page.getByRole("button", { name: "Open" });
+  await open.scrollIntoViewIfNeeded();
+  await open.focus();
+  const name = await page.getByText("ci-coordinator", { exact: true }).boundingBox();
+  const action = await open.boundingBox();
+  if (!name || !action) throw new Error("Catalog row is not laid out");
+  expect(name.x).toBeGreaterThanOrEqual(0);
+  expect(name.x + name.width).toBeLessThanOrEqual(action.x);
+  expect(action.x + action.width).toBeLessThanOrEqual(page.viewportSize()?.width ?? 0);
+  await witness(page, "catalog-pinned-name");
+});
+
 for (const kind of ["organization", "repository"] as const) {
   test(`${kind} first, middle and empty last pages retain contextual back navigation`, async ({
     page,
