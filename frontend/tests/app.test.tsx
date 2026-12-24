@@ -774,7 +774,10 @@ test.each([
   },
 );
 
-test("aborts and discards an approval from an older comparison generation", async () => {
+test.each([
+  { evidence: "a replaced baseline", version: 2 },
+  { evidence: "the same baseline", version: 1 },
+])("a refresh that reads $evidence aborts and discards a pending approval", async ({ version }) => {
   const pendingMutation = Promise.withResolvers<Response>();
   const predecessor = governanceBaselineRecordFixture();
   const replacement = governanceBaselineRecordFixture({
@@ -799,7 +802,7 @@ test("aborts and discards an approval from an older comparison generation", asyn
       comparisonReads += 1;
       return Response.json(
         governanceComparisonFixture({
-          baseline: refreshRequested ? replacement : predecessor,
+          baseline: refreshRequested && version === 2 ? replacement : predecessor,
         }),
       );
     }
@@ -828,8 +831,13 @@ test("aborts and discards an approval from an older comparison generation", asyn
   await waitFor(() => expect(mutationRequest).toBeDefined());
 
   refreshRequested = true;
+  const readsBeforeRefresh = comparisonReads;
   await userEvent.click(screen.getByRole("button", { name: "Refresh effective governance" }));
-  expect(await screen.findByText(/Version 2 approved/)).toBeVisible();
+  await waitFor(() => expect(comparisonReads).toBeGreaterThan(readsBeforeRefresh));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Refresh effective governance" })).toBeEnabled(),
+  );
+  expect(await screen.findByText(new RegExp(`Version ${version} approved`))).toBeVisible();
   await waitFor(() => expect(mutationRequest?.signal.aborted).toBe(true));
   const readsBeforeLateMutation = comparisonReads;
 
@@ -839,7 +847,7 @@ test("aborts and discards an approval from an older comparison generation", asyn
   });
 
   expect(screen.queryByText("Expected governance state approved")).not.toBeInTheDocument();
-  expect(screen.getByText(/Version 2 approved/)).toBeVisible();
+  expect(screen.getByText(new RegExp(`Version ${version} approved`))).toBeVisible();
   expect(comparisonReads).toBe(readsBeforeLateMutation);
 });
 

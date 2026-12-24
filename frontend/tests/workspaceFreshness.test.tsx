@@ -8,6 +8,7 @@ import type { WorkbenchSnapshot } from "../src/api/workbench/schema";
 import { useConfigurationCommand } from "../src/features/configuration/useConfigurationCommand";
 import { useConfigurationStatus } from "../src/features/configuration/useConfigurationStatus";
 import { RepositoryWorkspace } from "../src/features/workbench/RepositoryWorkspace";
+import { useGovernanceComparison } from "../src/features/workbench/useGovernanceComparison";
 import { useWorkbenchSnapshot } from "../src/features/workbench/useWorkbenchSnapshot";
 import { useWorkflowDiscovery } from "../src/features/workbench/useWorkflowDiscovery";
 import { configEpoch, configJson, configStatus, validatedSource } from "./configurationFixture";
@@ -18,6 +19,10 @@ import {
   workbenchFixture,
   workflowDiscoveryFixture,
 } from "./fixture";
+import {
+  governanceComparisonFixture,
+  unbaselinedGovernanceComparisonFixture,
+} from "./governanceComparisonFixture";
 
 const scope = { installationId: 1, repositoryId: 1, limit: 10 };
 const lifecycleScope = { installationId: 1, repositoryId: 1 };
@@ -58,6 +63,49 @@ afterEach(() => {
   sessionStorage.clear();
   history.replaceState(null, "", "/workbench");
 });
+
+test.each([
+  {
+    name: "comparison",
+    useRead: () => useGovernanceComparison(scope),
+    older: unbaselinedGovernanceComparisonFixture,
+    newer: governanceComparisonFixture,
+  },
+  {
+    name: "discovery",
+    useRead: () => useWorkflowDiscovery(scope, undefined),
+    older: workflowDiscoveryFixture,
+    newer: workflowDiscoveryFixture,
+  },
+])(
+  "an older $name still in its identity check cannot replace the refreshed one",
+  async ({ useRead, older, newer }) => {
+    const check = Promise.withResolvers<void>();
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const checks = vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(async (...input) => {
+      await check.promise;
+      return digest(...input);
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<(request: Request) => Promise<Response>>()
+        .mockImplementationOnce(async () => Response.json(older()))
+        .mockImplementation(async () => Response.json(newer())),
+    );
+    const { result } = renderHook<{ refresh: () => void; state: unknown }, unknown>(useRead);
+    await waitFor(() => expect(checks).toHaveBeenCalledTimes(1));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.state).toMatchObject({ result: { kind: "ready" } }));
+    const refreshed = result.current.state;
+    await act(async () => {
+      check.resolve();
+      await checks.mock.results[0]?.value;
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    expect(result.current.state).toBe(refreshed);
+  },
+);
 
 test("discovery ignores display limit and scope allocation but still replaces an explicit refresh", async () => {
   const replacement = Promise.withResolvers<Response>();

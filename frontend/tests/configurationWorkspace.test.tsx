@@ -165,6 +165,24 @@ test.each([
   },
 );
 
+test("text typed while a file is still being read is kept", async () => {
+  routeConfiguration(async () => configJson({}));
+  render(<ConfigurationPage {...props()} />);
+  const contents = Promise.withResolvers<ArrayBuffer>();
+  const file = sourceFile("uploaded: true\r\n");
+  const read = vi.fn(() => contents.promise);
+  Object.defineProperty(file, "arrayBuffer", { value: read });
+  await userEvent.upload(screen.getByLabelText("Upload configuration file"), file);
+  expect(read).toHaveBeenCalledOnce();
+  const input = screen.getByRole("textbox", { name: "Source" });
+  await userEvent.type(input, "typed: true{Enter}");
+  await act(async () =>
+    contents.resolve(new TextEncoder().encode("uploaded: true\r\n").buffer as ArrayBuffer),
+  );
+  expect(input).toHaveValue("typed: true\n");
+  expect(screen.getByRole("button", { name: "Validate source" })).toBeEnabled();
+});
+
 test("registration uncertain command survives tabs and repository sidebar navigation without replay", async () => {
   const commands: unknown[] = [];
   const requests = routeConfiguration(async (request) => {
