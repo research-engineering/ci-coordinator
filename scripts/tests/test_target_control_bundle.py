@@ -7,6 +7,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from scripts import target_control_bundle
 from scripts.target_control_bundle import (
     BUNDLE_PATH,
     ESBUILD_VERSION,
@@ -345,3 +346,30 @@ def _fake_esbuild(
     )
     executable.chmod(0o755)
     return executable
+
+
+@pytest.mark.parametrize("drift,expected", [("none", 0), ("changed", 1), ("missing", 1)])
+def test_bundle_check_exit_status_follows_the_exact_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    drift: str,
+    expected: int,
+) -> None:
+    source_root = _copy_sources(tmp_path)
+    esbuild = str(_fake_esbuild(tmp_path))
+    bundle = tmp_path / "ci-coordinator.cjs"
+    write_bundle(source_root=source_root, bundle_path=bundle, esbuild=esbuild)
+    if drift == "changed":
+        bundle.write_bytes(bundle.read_bytes() + b"// drift\n")
+    elif drift == "missing":
+        bundle.unlink()
+
+    def check() -> bool:
+        return check_bundle(source_root=source_root, bundle_path=bundle, esbuild=esbuild)
+
+    monkeypatch.setattr(target_control_bundle, "check_bundle", check)
+    assert target_control_bundle.main(["check"]) == expected
+    output = capsys.readouterr()
+    assert ("target_control_bundle_current" in output.out) is (expected == 0)
+    assert ("generated target-control bundle is stale" in output.err) is (expected == 1)

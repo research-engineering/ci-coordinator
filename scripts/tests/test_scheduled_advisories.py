@@ -717,6 +717,45 @@ def test_unconfigured_release_scan_fails_before_provider_access(
     assert retained["reason"] == "native-or-subject-admission-failed"
 
 
+@pytest.mark.parametrize(
+    "case,expected", [("complete", 0), ("missing", 1), ("rejected", 1), ("no-directory", 1)]
+)
+def test_advisory_summary_exit_status_requires_every_admitted_receipt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    expected: int,
+) -> None:
+    receipts = tmp_path / "receipts"
+    receipts.mkdir()
+    for scope in audit.SCOPES:
+        (receipts / f"{scope}.json").write_text(json.dumps({"scope": scope}), encoding="utf-8")
+    if case == "missing":
+        (receipts / f"{audit.SCOPES[-1]}.json").unlink()
+    admitted: list[object] = []
+
+    def admit(value: object, *, scope: str, source_commit: str, **_bindings: object) -> None:
+        assert value == {"scope": scope}
+        assert source_commit == SHA
+        if case == "rejected" and scope == audit.SCOPES[-1]:
+            raise ValueError("advisory-receipt-subject-or-result")
+        admitted.append(scope)
+
+    monkeypatch.setattr(audit, "admit_fresh_receipt", admit)
+    output = tmp_path / "summary.json"
+    arguments = ["summarize", "--source-commit", SHA, "--output", str(output)]
+    if case != "no-directory":
+        arguments += ["--receipts", str(receipts)]
+    assert audit.main(arguments) == expected
+    assert output.exists() is (expected == 0)
+    if expected == 0:
+        assert admitted == list(audit.SCOPES)
+        assert json.loads(output.read_bytes())["state"] == "passed"
+    else:
+        assert "advisory coverage is failed" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("timestamp", ["2026-09-18T23:59:59Z", "2026-09-20T12:00:01Z"])
 def test_freshness_rejects_otherwise_valid_scan_windows(timestamp: str) -> None:
     observed = receipt()
