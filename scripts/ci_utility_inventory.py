@@ -51,6 +51,9 @@ _GO_BUILD_SUFFIX = re.compile(
     r"solaris|wasip1|windows|386|amd64|arm|arm64|loong64|mips|mipsle|mips64|mips64le|"
     r"ppc64|ppc64le|riscv64|s390x|wasm)(?:_test)?\.go$"
 )
+YAML_WAIVER = re.compile(r"#\s*yamllint\s+disable")
+# The bracketed colon keeps this source and its own spelling check from matching.
+SPELLING_WAIVER = re.compile(r"[^\w\s]\s*codespell[:]ignore")
 _METASCHEMAS = frozenset(
     f"{scheme}://json-schema.org/{draft}/schema{fragment}"
     for scheme in ("http", "https")
@@ -92,7 +95,10 @@ def source_text(root: Path, name: str) -> str:
     return read_bounded_repository_text(root, PurePosixPath(name), maximum_bytes=MAX_SOURCE_BYTES)
 
 
-def admitted_sources(root: Path, names: tuple[str, ...]) -> tuple[str, ...]:
+def admitted_sources(
+    root: Path, names: tuple[str, ...], waiver: re.Pattern[str] | None = None
+) -> tuple[str, ...]:
+    """Admit bounded text; `waiver` is the comment with which a source would silence its check."""
     if not names:
         raise ValueError("utility check has no applicable input files")
     total = 0
@@ -101,6 +107,9 @@ def admitted_sources(root: Path, names: tuple[str, ...]) -> tuple[str, ...]:
         total += len(content.encode("utf-8"))
         if "\0" in content:
             raise ValueError(f"utility input is not text: {name}")
+        if waiver is not None and (found := waiver.search(content)) is not None:
+            line = content.count("\n", 0, found.end()) + 1
+            raise ValueError(f"inline check suppression is not admitted: {name}:{line}")
         if total > MAX_TOTAL_SOURCE_BYTES:
             raise ValueError("utility inputs exceed their aggregate source bound")
     return names

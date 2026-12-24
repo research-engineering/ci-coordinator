@@ -26,6 +26,8 @@ the generated API projection. Inspect Promise-like values as well as Promise.
 An explicit `void` remains an intentional-detachment signal, not proof of
 supervision: review still owns rejection handling, cancellation and lifetime.
 Do not use `void act(...)` to hide an update that the test must await.
+Exceptions belong in the ESLint configuration: `noInlineConfig` makes a source
+comment that waives a rule ineffective and reports the comment itself.
 
 The same config serves ESLint-capable editors and `pnpm frontend:lint` before
 publication. The existing mandatory `frontend:check` CI command invokes it;

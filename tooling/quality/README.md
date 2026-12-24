@@ -16,6 +16,10 @@ paths, 4,096 UTF-8 bytes per path, 16 MiB per file, 256 MiB of selected source,
 files and dependency installations are outside this inventory. The inventory
 is a worktree observation, not an atomic filesystem snapshot.
 
+A yamllint or codespell suppression comment in a selected source fails before
+the tool runs and names the file and line. Exceptions are declared here, not
+inside the checked file.
+
 | Check ID       | Tool and exact policy                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 |----------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `yaml`         | [yamllint 1.38.0](https://yamllint.readthedocs.io/en/stable/configuration.html), every `.yaml` and `.yml`, explicit `yamllint.yaml`, strict failures. The configuration checks syntax, duplicate keys, anchors, punctuation and whitespace. YAML truthiness checks values; GitHub's `on` key remains valid. Presentation choices such as line width and document-start markers have no semantic gate.                                                                              |

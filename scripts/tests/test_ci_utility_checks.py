@@ -122,6 +122,31 @@ def test_inputs_reject_each_isolated_filesystem_boundary(repository: Path, kind:
         checks.commands(repository, "yaml")
 
 
+@pytest.mark.parametrize(
+    ("check_id", "waiver"),
+    [
+        ("yaml", "# yamllint disable"),
+        ("yaml", "# yamllint disable rule:key-duplicates"),
+        ("yaml", "a: 1  # yamllint disable-line"),
+        ("yaml", "#yamllint disable-file"),
+        # The escaped colon keeps the spelling check of this file itself.
+        ("spelling", "# codespell\x3aignore"),
+        ("spelling", "//codespell\x3aignore word"),
+        ("spelling", "<!-- codespell\x3aignore-next-line -->"),
+    ],
+)
+def test_a_checked_source_cannot_waive_its_own_check(
+    repository: Path, check_id: str, waiver: str
+) -> None:
+    source = repository / "nested/compose.debug.yml"
+    # Naming a tool is ordinary text; only its suppression comment is refused.
+    source.write_text("note: yamllint disable and codespell ignore\n", encoding="utf-8")
+    assert checks.commands(repository, check_id)
+    source.write_text(f"note: 1\n{waiver}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"suppression is not admitted: nested/.*\.yml:2$"):
+        checks.commands(repository, check_id)
+
+
 def test_empty_selection_and_unknown_check_cannot_pass(
     repository: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
