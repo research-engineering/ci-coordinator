@@ -5,12 +5,13 @@ import { type AnalyticsReport, analyticsQuerySchema } from "../src/api/ciEconomi
 import { archiveQuerySchema } from "../src/api/ciEconomics/archiveReadSchema";
 import { AnalyticsPanel } from "../src/features/ciEconomics/AnalyticsPanel";
 import { analyticsReport } from "./analyticsFixture";
-import { archivePage } from "./archiveFixture";
-import { historyDataset, historyStatus } from "./historyFixture";
+import { archiveDetailPage, archivePage } from "./archiveFixture";
+import { historyConfiguration, historyDataset, historyStatus } from "./historyFixture";
 import { purposeSnapshot } from "./purposeSettingsFixture";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 const scope = { installationId: 1, repositoryId: 1, limit: 10 };
@@ -314,4 +315,154 @@ test("complete attempts carry no incomplete-evidence notice", async () => {
   render(<AnalyticsPanel scope={scope} onHistory={vi.fn()} />);
   await screen.findByRole("region", { name: "Job duration signal" });
   expect(screen.queryByText(/incomplete or conflicting job evidence/)).not.toBeInTheDocument();
+});
+
+function serveSourceRuns() {
+  const sources = { enabled: true, statusFailure: false, statusReads: 0, reads: [] as string[] };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      const number = (name: string) => Number(url.searchParams.get(name));
+      if (url.pathname.endsWith("/history")) {
+        sources.statusReads += 1;
+        if (sources.statusFailure) throw new TypeError("Failed to fetch");
+        const dataset = historyDataset({ ...historyConfiguration(), enabled: sources.enabled });
+        return Response.json(historyStatus(dataset));
+      }
+      if (url.pathname.endsWith("/analytics/settings"))
+        return Response.json({
+          outcome: "available",
+          snapshot: purposeSnapshot(),
+          unavailable: null,
+        });
+      if (url.pathname.endsWith("/analytics")) {
+        const report = analyticsReport(
+          analyticsQuerySchema.parse({
+            installationId: 1,
+            repositoryId: 1,
+            generation: 1,
+            createdFrom: url.searchParams.get("createdFrom"),
+            createdUntil: url.searchParams.get("createdUntil"),
+          }),
+        );
+        return Response.json({ outcome: "available", report, unavailable: null });
+      }
+      sources.reads.push(url.pathname.split("/").at(-1) ?? "");
+      if (url.pathname.endsWith("/detail")) {
+        const detail = archiveDetailPage({
+          ...archiveDetailPage().query,
+          ...exactScope,
+          generation: 1,
+        });
+        Object.assign(detail.record.header.attempt, exactScope);
+        if (detail.detailPayload) Object.assign(detail.detailPayload.attempt, exactScope);
+        return Response.json(detail);
+      }
+      const jobs = url.pathname.endsWith("/jobs");
+      const page = archivePage(
+        archiveQuerySchema.parse({
+          ...exactScope,
+          generation: 1,
+          kind: jobs ? "jobs" : "records",
+          createdFrom: url.searchParams.get("created_from"),
+          createdThrough: url.searchParams.get("created_through"),
+          workflowRunId: jobs ? number("workflow_run_id") : null,
+          runAttempt: jobs ? number("run_attempt") : null,
+        }),
+      );
+      for (const record of page.records) Object.assign(record.header.attempt, exactScope);
+      return Response.json(page);
+    }),
+  );
+  return sources;
+}
+const exactScope = { installationId: 1, repositoryId: 1 };
+
+async function openSourceRuns(sources: ReturnType<typeof serveSourceRuns>, drilldown = false) {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  vi.setSystemTime("2026-09-13T12:00:00Z");
+  const panel = (active: boolean, revision = 0) => (
+    <AnalyticsPanel
+      scope={{ ...scope, limit: 10 + revision }}
+      onHistory={() => {}}
+      active={active}
+    />
+  );
+  const view = render(panel(true));
+  await userEvent.click(await screen.findByRole("button", { name: "Inspect source runs" }));
+  const run = await screen.findByRole("button", { name: /#101/ });
+  if (drilldown) {
+    await userEvent.click(run);
+    await screen.findByText(/Step 1: success/);
+    await screen.findByText("Ruff");
+  }
+  const target = screen.getByRole("region", {
+    name: drilldown ? "Retained job table" : "Retained run table",
+  });
+  target.focus();
+  async function poll() {
+    const reads = sources.statusReads;
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    await waitFor(() => expect(sources.statusReads).toBe(reads + 1));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+  }
+  return { view, panel, target, poll };
+}
+
+test.each([
+  ["list", false, ["records"], ["records"]],
+  ["open run", true, ["records", "jobs", "detail"], ["jobs", "detail"]],
+] as const)(
+  "status polls neither reread nor replace the inspected %s",
+  async (_, drilldown, opened, refreshed) => {
+    const sources = serveSourceRuns();
+    const { target, poll } = await openSourceRuns(sources, drilldown);
+    for (let count = 0; count < 4; count += 1) await poll();
+    expect(sources.reads).toEqual(opened);
+    expect(target).toBeInTheDocument();
+    expect(target).toHaveFocus();
+
+    await userEvent.click(
+      within(screen.getByRole("region", { name: "Analytics source runs" })).getByRole("button", {
+        name: "Refresh evidence",
+      }),
+    );
+    await waitFor(() => expect(sources.reads).toEqual([...opened, ...refreshed]));
+    await refreshAnalytics();
+    await waitFor(() => expect(sources.reads).toEqual([...opened, ...refreshed, ...refreshed]));
+    await poll();
+    expect(sources.reads).toHaveLength(opened.length + 2 * refreshed.length);
+  },
+);
+
+test("a failed status poll keeps the inspected source runs on screen", async () => {
+  const sources = serveSourceRuns();
+  const { target, poll } = await openSourceRuns(sources);
+  sources.statusFailure = true;
+  await poll();
+  expect(await screen.findByText("Connection failed")).toBeVisible();
+  expect(target).toBeInTheDocument();
+  expect(sources.reads).toEqual(["records"]);
+});
+
+test("a parent render without collection does not reread the inspected source runs", async () => {
+  const sources = serveSourceRuns();
+  sources.enabled = false;
+  const { view, panel, target } = await openSourceRuns(sources);
+  view.rerender(panel(true, 1));
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  expect(sources.reads).toEqual(["records"]);
+  expect(target).toHaveFocus();
+});
+
+test("hidden analytics starts no source-run read until the operator returns", async () => {
+  const sources = serveSourceRuns();
+  const { view, panel } = await openSourceRuns(sources);
+  view.rerender(panel(false));
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  expect(sources.reads).toEqual(["records"]);
+  view.rerender(panel(true));
+  await screen.findByRole("button", { name: /#101/ });
+  expect(sources.reads).toEqual(["records", "records"]);
 });

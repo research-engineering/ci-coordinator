@@ -40,6 +40,7 @@ export function ArchiveBrowser({
   kind = "records",
   onChanged,
   active = true,
+  refreshEpoch = 0,
   inspection,
 }: {
   readonly scope: WorkbenchScope;
@@ -48,6 +49,7 @@ export function ArchiveBrowser({
   readonly kind?: "records" | "gaps";
   readonly onChanged: () => void;
   readonly active?: boolean;
+  readonly refreshEpoch?: number;
   readonly inspection?: ArchiveInspection | undefined;
 }) {
   const generation = status.snapshot?.generation;
@@ -78,6 +80,7 @@ export function ArchiveBrowser({
       session={session}
       onChanged={onChanged}
       active={active}
+      refreshEpoch={refreshEpoch}
       inspection={inspection}
     />
   );
@@ -89,6 +92,7 @@ function ArchiveSelection({
   session,
   onChanged,
   active,
+  refreshEpoch,
   inspection,
 }: {
   readonly query: ArchiveQuery;
@@ -96,6 +100,7 @@ function ArchiveSelection({
   readonly session: ControlPlaneSession | undefined;
   readonly onChanged: () => void;
   readonly active: boolean;
+  readonly refreshEpoch: number;
   readonly inspection: ArchiveInspection | undefined;
 }) {
   const [query, setQuery] = useState(initial);
@@ -122,7 +127,7 @@ function ArchiveSelection({
     setEvidence({ active, revision: evidence.revision + 1 });
     setInvalid(false);
   }
-  const evidenceRevision = evidence.revision;
+  const evidenceRevision = evidence.revision + refreshEpoch;
   const retentionAttempt = retentionPage?.page.records[0]?.header.attempt;
   function retentionResolved(result: RetentionResult) {
     if (!retentionAttempt) return;
@@ -386,6 +391,9 @@ function ArchivePage({
   }>({ epoch: refreshEpoch, cursor: null, page: 1 });
   const cursor = position.epoch === refreshEpoch ? position.cursor : null;
   const pageNumber = position.epoch === refreshEpoch ? position.page : 1;
+  // Bind reads to the inspected revisions: a parent render must not start another read.
+  const dataRevision = inspection?.dataRevision;
+  const configurationRevision = inspection?.configurationRevision;
   const read = useCallback(
     async (signal: AbortSignal) => {
       const result = await fetchArchivePage(query, cursor, signal);
@@ -396,10 +404,10 @@ function ArchivePage({
       )
         return { kind: "invalid-response" as const };
       if (
-        inspection &&
+        dataRevision !== undefined &&
         result.kind === "ready" &&
-        (result.value.dataRevision !== inspection.dataRevision ||
-          result.value.configurationRevision !== inspection.configurationRevision)
+        (result.value.dataRevision !== dataRevision ||
+          result.value.configurationRevision !== configurationRevision)
       )
         return {
           kind: "unavailable" as const,
@@ -407,7 +415,7 @@ function ArchivePage({
         };
       return result;
     },
-    [query, cursor, inspection, minimumDataRevision],
+    [query, cursor, dataRevision, configurationRevision, minimumDataRevision],
   );
   const { state, refresh } = useEconomicsRead(read, refreshEpoch);
   function restart() {
@@ -594,6 +602,8 @@ function ArchiveDetail({
       jobName: null,
     }),
   );
+  const dataRevision = inspection?.dataRevision;
+  const configurationRevision = inspection?.configurationRevision;
   const read = useCallback(
     async (signal: AbortSignal) => {
       const result = await fetchArchiveDetail(detailQuery, signal);
@@ -604,10 +614,10 @@ function ArchiveDetail({
       )
         return { kind: "invalid-response" as const };
       if (
-        inspection &&
+        dataRevision !== undefined &&
         result.kind === "ready" &&
-        (result.value.dataRevision !== inspection.dataRevision ||
-          result.value.configurationRevision !== inspection.configurationRevision)
+        (result.value.dataRevision !== dataRevision ||
+          result.value.configurationRevision !== configurationRevision)
       )
         return {
           kind: "unavailable" as const,
@@ -615,7 +625,7 @@ function ArchiveDetail({
         };
       return result;
     },
-    [detailQuery, inspection, minimumDataRevision],
+    [detailQuery, dataRevision, configurationRevision, minimumDataRevision],
   );
   const { state } = useEconomicsRead(read, refreshEpoch);
   return (

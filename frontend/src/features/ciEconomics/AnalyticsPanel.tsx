@@ -75,6 +75,7 @@ export function AnalyticsPanel({
               history={value}
               session={session}
               active={active && !status.state.failure}
+              visible={active}
               refreshEpoch={refreshEpoch}
             />
           )
@@ -92,6 +93,7 @@ function ScopedAnalytics({
   history,
   session,
   active,
+  visible,
   refreshEpoch,
 }: {
   readonly scope: WorkbenchScope;
@@ -99,6 +101,7 @@ function ScopedAnalytics({
   readonly history: HistoryStatus;
   readonly session: ControlPlaneSession | undefined;
   readonly active: boolean;
+  readonly visible: boolean;
   readonly refreshEpoch: number;
 }) {
   const settingsQuery = useMemo(
@@ -142,6 +145,8 @@ function ScopedAnalytics({
           history={history}
           report={inspection.report}
           day={inspection.day}
+          active={visible}
+          refreshEpoch={refreshEpoch}
           onBack={() => {
             setInspection(null);
             refresh();

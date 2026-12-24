@@ -77,6 +77,9 @@ witness remains necessary; a bundler-only pass is insufficient.
   daily source window. Changed revisions refuse to present a different archive
   as the chart's evidence; returning restores the filter selection and refreshes
   analytics. Source inspection is read-only, with no retention mutation controls.
+  A status poll updates collection status only; it neither rereads nor replaces
+  the inspected runs. An explicit refresh rereads them once, and a hidden view
+  starts no archive read.
 - Measured and selected job counts accompany daily values and forecast-period
   history. Missing duration, inconsistent timing and excluded conflicts remain
   separate. A complete retained attempt population does not establish complete
