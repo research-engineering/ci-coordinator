@@ -10,6 +10,7 @@ from ci_coordinator.api.http.ci_history_analytics_contracts import (
     analytics_openapi_parameters,
     parse_analytics_query,
 )
+from ci_coordinator.api.http.contracts import InvalidRequestBody
 from ci_coordinator.api.http.control_plane_authentication import authenticate_and_admit_roles
 from ci_coordinator.api.http.dependencies import (
     AuthenticationDependencyUnavailable,
@@ -60,6 +61,7 @@ def build_ci_history_analytics_router(
             400: {"model": EconomicsSourceErrorResponse},
             401: {"model": EconomicsSourceErrorResponse, "headers": WWW_AUTHENTICATE_OPENAPI},
             403: {"model": EconomicsSourceErrorResponse},
+            422: {"model": InvalidRequestBody},
             503: {"model": EconomicsSourceErrorResponse},
         },
     )

@@ -2928,11 +2928,6 @@ export interface components {
             /** Jobs */
             readonly jobs: number;
         };
-        /** HTTPValidationError */
-        readonly HTTPValidationError: {
-            /** Detail */
-            readonly detail?: readonly components["schemas"]["ValidationError"][];
-        };
         /** InstallationCatalogResponse */
         readonly InstallationCatalogResponse: {
             /** Complete */
@@ -3825,7 +3820,7 @@ export interface components {
             readonly runnerClassDigest: components["schemas"]["_Digest"];
         };
         /** @enum {string} */
-        readonly RepositoryAttestationErrorCode: "already_reviewed" | "legacy_new_operation_unsupported" | "baseline_conflict" | "blocked" | "diff_limit" | "epoch_conflict" | "forbidden" | "invalid_callback" | "operation_conflict" | "overloaded" | "rate_limited" | "replayed" | "stale" | "unauthenticated" | "unavailable";
+        readonly RepositoryAttestationErrorCode: "already_reviewed" | "legacy_new_operation_unsupported" | "baseline_conflict" | "blocked" | "diff_limit" | "epoch_conflict" | "forbidden" | "invalid_callback" | "invalid_request" | "operation_conflict" | "overloaded" | "rate_limited" | "replayed" | "stale" | "unauthenticated" | "unavailable";
         /** RepositoryAttestationErrorResponse */
         readonly RepositoryAttestationErrorResponse: {
             readonly error: components["schemas"]["RepositoryAttestationErrorCode"];
@@ -4108,19 +4103,6 @@ export interface components {
             /** Unknownid */
             readonly unknownId: string;
         };
-        /** ValidationError */
-        readonly ValidationError: {
-            /** Context */
-            readonly ctx?: Record<string, never>;
-            /** Input */
-            readonly input?: unknown;
-            /** Location */
-            readonly loc: readonly (string | number)[];
-            /** Message */
-            readonly msg: string;
-            /** Error Type */
-            readonly type: string;
-        };
         /** WorkbenchErrorResponse */
         readonly WorkbenchErrorResponse: {
             /**
@@ -4303,13 +4285,13 @@ export interface operations {
                     readonly "application/json": components["schemas"]["ActivityErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                    readonly "application/json": components["schemas"]["InvalidRequestBody"];
                 };
             };
             /** @description Internal Server Error */
@@ -4390,13 +4372,13 @@ export interface operations {
                     readonly "application/json": components["schemas"]["ActivityErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                    readonly "application/json": components["schemas"]["InvalidRequestBody"];
                 };
             };
             /** @description Internal Server Error */
@@ -4474,13 +4456,13 @@ export interface operations {
                     readonly "application/json": components["schemas"]["ActivityErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                    readonly "application/json": components["schemas"]["InvalidRequestBody"];
                 };
             };
             /** @description Internal Server Error */
@@ -4558,13 +4540,13 @@ export interface operations {
                     readonly "application/json": components["schemas"]["ActivityErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                    readonly "application/json": components["schemas"]["InvalidRequestBody"];
                 };
             };
             /** @description Internal Server Error */
@@ -4739,6 +4721,15 @@ export interface operations {
                 };
                 content: {
                     readonly "application/json": components["schemas"]["ControlPlaneLogoutResponse"];
+                };
+            };
+            /** @description Bad Request */
+            readonly 400: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["ControlPlaneIdentityErrorResponse"];
                 };
             };
             /** @description Unauthorized */
@@ -5800,13 +5791,13 @@ export interface operations {
                     readonly "application/json": components["schemas"]["RepositoryAttestationErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                    readonly "application/json": components["schemas"]["InvalidRequestBody"];
                 };
             };
             /** @description Internal Server Error */
@@ -7689,13 +7680,13 @@ export interface operations {
                     readonly "application/json": components["schemas"]["EconomicsSourceErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
                 content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                    readonly "application/json": components["schemas"]["InvalidRequestBody"];
                 };
             };
             /** @description Internal Server Error */

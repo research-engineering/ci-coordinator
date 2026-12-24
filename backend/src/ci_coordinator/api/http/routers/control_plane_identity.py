@@ -293,6 +293,7 @@ def build_control_plane_identity_router(
         operation_id="logout_keycloak_browser_session",
         response_model=ControlPlaneLogoutResponse,
         responses={
+            status.HTTP_400_BAD_REQUEST: {"model": ControlPlaneIdentityErrorResponse},
             status.HTTP_401_UNAUTHORIZED: {
                 "model": ControlPlaneIdentityErrorResponse,
                 "headers": WWW_AUTHENTICATE_OPENAPI,

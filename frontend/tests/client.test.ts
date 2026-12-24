@@ -131,6 +131,7 @@ describe("control-plane identity, repository attestation, and activation clients
     [409, "blocked", "blocked"],
     [409, "epoch_conflict", "epoch_conflict"],
     [400, "invalid_callback", "invalid_callback"],
+    [400, "invalid_request", "invalid_request"],
     [409, "operation_conflict", "operation_conflict"],
     [429, "rate_limited", "rate_limited"],
     [409, "replayed", "replayed"],

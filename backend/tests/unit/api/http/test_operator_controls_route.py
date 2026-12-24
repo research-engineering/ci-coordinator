@@ -217,6 +217,7 @@ def test_operator_route_openapi_declares_one_authenticated_override_operation() 
         "401",
         "403",
         "409",
+        "413",
         "422",
         "500",
         "503",

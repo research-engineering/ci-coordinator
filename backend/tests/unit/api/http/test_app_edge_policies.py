@@ -26,7 +26,10 @@ from ci_coordinator.api.http.app import (
 from ci_coordinator.api.http.body_limits import BodyLimitPolicy
 from ci_coordinator.api.http.errors import repository_access_error_handler
 from ci_coordinator.api.http.public_request_limits import PublicRequestLimitPolicy
-from ci_coordinator.api.http.request_admission import RequestAdmissionMiddleware
+from ci_coordinator.api.http.request_admission import (
+    RequestAdmissionMiddleware,
+    RequestAdmissionPolicy,
+)
 from ci_coordinator.api.http.routers.control_plane_identity import (
     CONTROL_PLANE_SESSION_PATH,
     KEYCLOAK_LOGIN_CALLBACK_PATH,
@@ -128,6 +131,7 @@ def test_undecodable_json_body_is_a_typed_rejection_on_every_route(
             (422, {"code": "invalid_request"}),
             (400, {"ok": False, "error": "invalid_request"}),
         )
+    assert _contract_errors(operation, response.status_code, response.json()) == []
 
 
 @pytest.mark.parametrize("ending", _PATH_ENDINGS, ids=repr)
@@ -227,45 +231,73 @@ def test_every_operation_has_a_concurrency_bound_or_a_named_exception() -> None:
     assert set(_OPERATIONS) - bounded == _OPERATIONS_WITHOUT_AN_EDGE_CONCURRENCY_BOUND
 
 
-@pytest.mark.parametrize(
-    "operation",
-    [
-        (method, path)
-        for method, path in _OPERATIONS
-        if "503" in _OPENAPI["paths"][path][method.lower()]["responses"]
-    ],
-    ids=" ".join,
-)
-def test_edge_owned_unavailability_matches_the_published_contract(
-    operation: tuple[str, str],
-) -> None:
-    method, path = operation
+@pytest.mark.parametrize("operation", _OPERATIONS, ids=" ".join)
+def test_every_edge_owned_answer_matches_the_published_contract(operation: tuple[str, str]) -> None:
     admission = middleware_settings(_APP, RequestAdmissionMiddleware)
-    policy = next(
-        (item for item in admission["policies"] if item.path == path and method in item.methods),
-        None,
-    )
+    policy = _policy_for(operation, admission["policies"])
+    body_limit = _policy_for(operation, _body_limit_policies(_ROUTES))
+    public_limit = _policy_for(operation, _PUBLIC_LIMITS)
+    answers: list[tuple[int, Mapping[str, object]]] = []
+    if operation[1] not in admission["liveness_paths"]:
+        answers.append((503, asyncio.run(_access_failure(operation, admission["policies"]))))
+        answers += (
+            [
+                (503, admission["default_timeout_response"]),
+            ]
+            if policy is None
+            else [(503, policy.timeout_response), (503, policy.overload_response)]
+        )
+    if body_limit is not None:
+        answers += [
+            (400, body_limit.invalid_content_length_response),
+            (413, body_limit.too_large_response),
+            (503, body_limit.overload_response),
+            (503, body_limit.timeout_response),
+        ]
+    if public_limit is not None:
+        answers.append((429, public_limit.rejection_response))
+
+    assert [
+        (status, error)
+        for status, body in answers
+        for error in _contract_errors(operation, status, body)
+    ] == []
+
+
+def test_no_operation_publishes_the_error_model_of_the_framework() -> None:
+    framework_models = {"HTTPValidationError", "ValidationError"}
+    assert framework_models.isdisjoint(_OPENAPI["components"]["schemas"])
+
+
+def _policy_for[P: (BodyLimitPolicy, PublicRequestLimitPolicy, RequestAdmissionPolicy)](
+    operation: tuple[str, str], policies: tuple[P, ...]
+) -> P | None:
+    method, path = operation
+    return next((item for item in policies if item.path == path and method in item.methods), None)
+
+
+async def _access_failure(
+    operation: tuple[str, str], policies: tuple[RequestAdmissionPolicy, ...]
+) -> Mapping[str, object]:
+    method, path = operation
     request = Request(
         {"type": "http", "method": method, "path": _concrete_path(path), "headers": []}
     )
-    respond = repository_access_error_handler(admission["policies"])
-
-    async def access_failure() -> Mapping[str, object]:
-        response = await respond(request, RepositoryAccessUnavailable())
-        body: Mapping[str, object] = json.loads(bytes(response.body))
-        return body
-
-    bodies = [asyncio.run(access_failure())]
-    if policy is None:
-        bodies.append(admission["default_timeout_response"])
-    else:
-        bodies += [policy.timeout_response, policy.overload_response]
-    content = _OPENAPI["paths"][path][method.lower()]["responses"]["503"]["content"]
-    contract = Draft202012Validator(
-        {**content["application/json"]["schema"], "components": _OPENAPI["components"]}
+    response = await repository_access_error_handler(policies)(
+        request, RepositoryAccessUnavailable()
     )
+    body: Mapping[str, object] = json.loads(bytes(response.body))
+    return body
 
-    assert [error.message for body in bodies for error in contract.iter_errors(body)] == []
+
+def _contract_errors(operation: tuple[str, str], status: int, body: object) -> list[str]:
+    method, path = operation
+    published = _OPENAPI["paths"][path][method.lower()]["responses"].get(str(status))
+    if published is None:
+        return ["the status is not published"]
+    schema = published["content"]["application/json"]["schema"]
+    contract = Draft202012Validator({**schema, "components": _OPENAPI["components"]})
+    return [error.message for error in contract.iter_errors(body)]
 
 
 def _concrete_path(template: str) -> str:

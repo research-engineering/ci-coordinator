@@ -92,6 +92,7 @@ async function attestationFailure(response: Response): Promise<RepositoryAttesta
     epoch_conflict: 409,
     forbidden: 403,
     invalid_callback: 400,
+    invalid_request: 400,
     legacy_new_operation_unsupported: 409,
     operation_conflict: 409,
     overloaded: 503,

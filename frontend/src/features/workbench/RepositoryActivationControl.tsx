@@ -449,6 +449,8 @@ function attestationFailureLabel(kind: RepositoryAttestationFailure): string {
       return "Verification service is unavailable";
     case "rate_limited":
       return "GitHub rate limited the verification request";
+    case "invalid_request":
+      return "Verification request was rejected";
     case "invalid_callback":
     case "replayed":
       return "GitHub verification callback was rejected";

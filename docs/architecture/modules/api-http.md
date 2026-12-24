@@ -520,7 +520,8 @@ ci_coordinator/api/http/errors.py
   or its other authority, that no single other role reaches it, and that every
   browser mutation needs its exact Origin and CSRF token.
 - composed-application tests that every operation is bounded or a named exception
-  and that every edge-owned `503` body satisfies its published schema.
+  and that every edge-owned `400`, `413`, `429` and `503` answer is published with
+  a schema which its body satisfies.
 - redacted error response tests.
 - bootstrap fallback response contract tests.
 - browser cookie, callback, dual-credential, Origin/CSRF, role, replay,
