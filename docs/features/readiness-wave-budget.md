@@ -37,8 +37,9 @@ Reuse the [persistence owner](../architecture/modules/persistence.md): exact
 checkpoint `q/hash`, immutable chain, live owner `G`, current worker `W`, and
 its original monotonic deadline `D`. Budget `B` grants no authority.
 Compatibility fence, READ COMMITTED, schema/principal/capability admission,
-head/maximum checks, failure algebra, waiter cancellation, stop and cleanup
-remain unchanged. Only the current live worker may publish or reset after
+head/maximum checks, waiter cancellation, stop and cleanup remain unchanged.
+The persistence owner defines which failures discard the checkpoint and which
+failure stays reported. Only the current live worker may publish or reset after
 successful transaction exit and public close, before `D`, with unchanged
 input checkpoint. A smaller page does not make synchronous decode preemptible;
 the event loop runs other work while each page is loaded.

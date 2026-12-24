@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from time import monotonic
 from types import TracebackType
 
@@ -24,6 +25,12 @@ from ci_coordinator.persistence import (
     DatabaseReadinessProbe,
     PostgresUnitOfWork,
     check_database_readiness,
+)
+from ci_coordinator.persistence.compatibility_admission import admit_schema_dependent_operation
+from ci_coordinator.persistence.compatibility_contracts import CapabilityDeclaration
+from ci_coordinator.persistence.compatibility_profile import (
+    CompatibilityProfile,
+    load_bundled_profile,
 )
 from ci_coordinator.persistence.connection import create_postgres_engine
 
@@ -651,6 +658,80 @@ def test_integrity_failure_stays_reported_until_a_complete_pass_succeeds(
                 False, "audit_verification_in_progress", revision + 1
             )
             assert await probe.check() == DatabaseReadiness(True, "ready", revision + 2)
+        finally:
+            await probe.drain()
+            await engine.dispose()
+            await migration.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("interruption", ["connection_loss", "fence_wait"])
+def test_interrupted_compatibility_admission_retains_the_verified_prefix(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    interruption: str,
+) -> None:
+    profile = load_bundled_profile()
+    timeouts = replace(profile.participant_timeouts, lock_timeout_ms=200)
+    monkeypatch.setattr(
+        readiness_module,
+        "load_bundled_profile",
+        lambda: replace(profile, participant_timeouts=timeouts),
+    )
+    monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 0.0)
+
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        migration = create_postgres_engine(postgres_database_url)
+        probe = DatabaseReadinessProbe(engine, ALEMBIC_CONFIG_PATH, audit_batch_size=1)
+        records: list[AuditEventRecord] = []
+
+        async def lose_connection(
+            connection: AsyncConnection,
+            admitted_profile: CompatibilityProfile,
+            requirements: tuple[CapabilityDeclaration, ...],
+        ) -> object:
+            process_id = await connection.scalar(text("SELECT pg_backend_pid()"))
+            async with migration.connect() as administrator:
+                assert await administrator.scalar(
+                    text("SELECT pg_terminate_backend(:process_id, 5000)"),
+                    {"process_id": process_id},
+                )
+            return await admit_schema_dependent_operation(
+                connection, admitted_profile, requirements
+            )
+
+        try:
+            async with PostgresUnitOfWork(engine) as unit:
+                for index in range(3):
+                    appended = await unit.audit_events.append(
+                        prepare_audit_event(_event_input(f"interrupted-{index}"))
+                    )
+                    assert isinstance(appended, AuditAppendAppended)
+                    records.append(appended.record)
+                await unit.commit()
+            assert [(await probe.check()).verified_revision for _ in range(2)] == [1, 2]
+            if interruption == "connection_loss":
+                with monkeypatch.context() as interrupted:
+                    interrupted.setattr(
+                        readiness_module, "admit_schema_dependent_operation", lose_connection
+                    )
+                    result = await probe.check()
+            else:
+                async with migration.begin() as blocker:
+                    await blocker.execute(
+                        text("SELECT pg_advisory_xact_lock(:class_id, :object_id)"),
+                        {
+                            "class_id": profile.fence_class_id,
+                            "object_id": profile.fence_object_id,
+                        },
+                    )
+                    result = await probe.check()
+            assert result == DatabaseReadiness(False, "database_compatibility_invalid")
+            assert probe._verified and probe._last_record == records[1]
+            assert await probe.check() == DatabaseReadiness(True, "ready", 3)
         finally:
             await probe.drain()
             await engine.dispose()

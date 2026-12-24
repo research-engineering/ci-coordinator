@@ -228,15 +228,12 @@ class DatabaseReadinessProbe:
                 result.reason,
                 0 if last_record is None else last_record.sequence,
             )
-        elif result.reason not in {
-            "readiness_timeout",
-            "store_unavailable_or_invalid",
-            "database_capability_unavailable",
-        }:
+        elif result.reason in {"audit_chain_invalid", "audit_head_invalid"}:
+            # Every other failure says nothing about the verified rows: the next wave admits the
+            # database again and compares this checkpoint with its head before using it.
             self._verified = False
             self._last_record = None
-            if result.reason in {"audit_chain_invalid", "audit_head_invalid"}:
-                self._integrity_failure = result
+            self._integrity_failure = result
         return result, last_record
 
 

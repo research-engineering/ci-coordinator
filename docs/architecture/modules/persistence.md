@@ -339,8 +339,11 @@ requires no event-row read. An advanced head loads only records after the
 checkpoint and proves contiguous sequence, previous-hash linkage, canonical
 record validity, and equality with the observed head. Database uniqueness owns
 idempotency across the already verified prefix. Corruption discards the
-checkpoint; ordinary progress and transient unavailability retain the verified
-prefix according to the probe's failure algebra. An observed integrity failure
+checkpoint. Ordinary progress and every failure that is not an observed ledger
+corruption retain the verified prefix; this includes a lost connection, a
+cancelled query, or a fence wait during compatibility admission. Retention is
+not admission: the next check admits the database again and rejects a head that
+does not extend the retained checkpoint. An observed integrity failure
 stays the reported result until a later pass verifies the ledger up to its
 current head; progress inside that pass is not reported as ordinary catch-up.
 The stateless `check_database_readiness` entry point always starts with complete
