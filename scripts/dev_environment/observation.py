@@ -4,7 +4,12 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from scripts.dev_environment.compose import ComposeError, ComposeProject, ServiceStatus
+from scripts.dev_environment.compose import (
+    ComposeError,
+    ComposeProject,
+    ProviderCommandFailed,
+    ServiceStatus,
+)
 from scripts.dev_environment.diagnostics import Reason
 from scripts.dev_environment.identity import InstanceIdentity
 
@@ -15,6 +20,15 @@ _ENDPOINT_SERVICES = {"api": "backend", "ui": "frontend", "postgres": "postgres"
 class Observation:
     payload: dict[str, object]
     reason: Reason | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Collection:
+    """What one attempt read; a later provider failure must not discard it."""
+
+    statuses: tuple[ServiceStatus, ...]
+    endpoints: dict[str, str]
+    reasons: list[dict[str, str]]
 
 
 def unavailable_observation(identity: InstanceIdentity, reason: Reason) -> Observation:
@@ -32,49 +46,74 @@ def unavailable_observation(identity: InstanceIdentity, reason: Reason) -> Obser
 
 
 def observe(identity: InstanceIdentity, project: ComposeProject) -> Observation:
-    try:
-        with project.observation_budget():
-            for _attempt in range(2):
+    changed = ComposeError("services changed", reason=Reason.STALE_OBSERVATION)
+    collected: _Collection | None = None
+    failure = changed
+    with project.observation_budget():
+        for _attempt in range(2):
+            statuses: tuple[ServiceStatus, ...] | None = None
+            failure = changed
+            try:
                 statuses = project.diagnostic_status()
                 before = project.observation_signature(statuses)
-                endpoints: dict[str, str] = {}
-                reasons: list[dict[str, str]] = []
-                running = {item.service for item in statuses if item.state == "running"}
-                for endpoint, service in _ENDPOINT_SERVICES.items():
-                    if service not in running:
-                        reasons.append(
-                            {
-                                "service": service,
-                                "reason": Reason.SERVICE_UNAVAILABLE.value,
-                            }
-                        )
-                        continue
-                    try:
-                        endpoints[endpoint] = project.endpoint(service)
-                    except ComposeError as error:
-                        if error.reason == Reason.FOREIGN_STATE:
-                            raise
-                        reasons.append({"service": service, "reason": error.reason.value})
-                after_statuses = project.diagnostic_status()
-                after = project.observation_signature(after_statuses)
-                stable = before == after
-                if not stable:
-                    reasons.append({"reason": Reason.STALE_OBSERVATION.value})
-                payload: dict[str, object] = {
-                    "projectName": identity.project_name,
-                    "rootDigest": identity.root_digest,
-                    "state": "observed",
-                    "endpoints": endpoints,
-                    "services": [_service(item) for item in statuses],
-                    "observation": _metadata("stable" if stable else "changing", reasons),
-                }
-                if stable:
-                    return Observation(payload, Reason.PARTIAL_OBSERVATION if reasons else None)
-            return Observation(payload, Reason.STALE_OBSERVATION)
+                collected = _collect(project, statuses)
+                if before == project.observation_signature(project.diagnostic_status()):
+                    return Observation(
+                        _payload(identity, collected, "stable"),
+                        Reason.PARTIAL_OBSERVATION if collected.reasons else None,
+                    )
+            except ComposeError as error:
+                if error.reason == Reason.FOREIGN_STATE:
+                    raise
+                failure = error
+                if collected is None and statuses is not None:
+                    collected = _collect(project, statuses)
+        if collected is None:
+            return unavailable_observation(identity, failure.reason)
+        reason = _interruption(project, failure)
+    collected.reasons.append({"reason": reason.value})
+    return Observation(_payload(identity, collected, "changing"), reason)
+
+
+def _collect(project: ComposeProject, statuses: tuple[ServiceStatus, ...]) -> _Collection:
+    endpoints: dict[str, str] = {}
+    reasons: list[dict[str, str]] = []
+    running = {item.service for item in statuses if item.state == "running"}
+    for endpoint, service in _ENDPOINT_SERVICES.items():
+        if service not in running:
+            reasons.append({"service": service, "reason": Reason.SERVICE_UNAVAILABLE.value})
+            continue
+        try:
+            endpoints[endpoint] = project.endpoint(service)
+        except ComposeError as error:
+            if error.reason == Reason.FOREIGN_STATE:
+                raise
+            reasons.append({"service": service, "reason": error.reason.value})
+    return _Collection(statuses, endpoints, reasons)
+
+
+def _interruption(project: ComposeProject, failure: ComposeError) -> Reason:
+    """A replaced container and a stopped daemon fail the same provider command."""
+    if not isinstance(failure, ProviderCommandFailed):
+        return failure.reason
+    try:
+        project.assert_provider_responds()
     except ComposeError as error:
-        if error.reason == Reason.FOREIGN_STATE:
-            raise
-        return unavailable_observation(identity, error.reason)
+        return error.reason
+    return Reason.STALE_OBSERVATION
+
+
+def _payload(
+    identity: InstanceIdentity, collected: _Collection, consistency: str
+) -> dict[str, object]:
+    return {
+        "projectName": identity.project_name,
+        "rootDigest": identity.root_digest,
+        "state": "observed",
+        "endpoints": collected.endpoints,
+        "services": [_service(item) for item in collected.statuses],
+        "observation": _metadata(consistency, collected.reasons),
+    }
 
 
 def _metadata(consistency: str, reasons: list[dict[str, str]]) -> dict[str, object]:

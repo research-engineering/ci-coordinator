@@ -156,7 +156,16 @@ class ComposeProject:
     def provider_preflight(self) -> None:
         with self.observation_budget(10):
             self._assert_supported_compose()
+            self.assert_provider_responds()
+
+    def assert_provider_responds(self) -> None:
+        """A stopped daemon and a vanished resource fail the same command; ask separately."""
+        try:
             self._checked(("docker", "version", "--format", "{{.Server.Version}}"))
+        except ProviderCommandFailed as error:
+            raise ComposeError(
+                "Docker daemon is unavailable", reason=Reason.PROVIDER_UNAVAILABLE
+            ) from error
 
     def assert_unallocated(self) -> None:
         if self._owned_resource_labels():

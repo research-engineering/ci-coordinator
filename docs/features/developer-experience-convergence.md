@@ -232,6 +232,10 @@ Do not fail the whole result because one port is absent. Return observation time
 and `stable|changing|unavailable` consistency; this is not a transactional Docker
 snapshot. Bounded re-observation detects lifecycle overlap and container identity
 changes, with `changing` after the retry budget rather than invented stability.
+A container that disappears between listing and inspection is such a change, not a
+provider outage. A provider failure after services were read keeps the services,
+endpoints and exit codes already collected. A separate daemon query then decides
+whether the reason is a changed observation or an unavailable provider.
 
 The JSON status contract distinguishes observation completeness from readiness:
 
@@ -241,7 +245,7 @@ The JSON status contract distinguishes observation completeness from readiness:
 | Partial or changing observation            | Same projection with available endpoints/services and explicit incompleteness reasons                   | Generic code plus diagnostic | 2    |
 | Missing instance state                     | Locally derived identity, empty endpoint/service collections, `state: missing`, unavailable observation | Generic code plus diagnostic | 2    |
 | Invalid or foreign state                   | Empty; do not project unadmitted state                                                                  | Generic code plus diagnostic | 2    |
-| Provider unavailable after state admission | Admitted identity, empty endpoint/service collections, unavailable observation                          | Generic code plus diagnostic | 2    |
+| Provider unavailable before services read  | Admitted identity, empty endpoint/service collections, unavailable observation                          | Generic code plus diagnostic | 2    |
 
 Endpoint values remain strings; omit an unavailable key and identify it in
 observation reasons, rather than inserting null or a guessed URL. Service health
