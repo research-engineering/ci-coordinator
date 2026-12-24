@@ -20,6 +20,7 @@ from ci_coordinator.governance_baseline import (
     GovernanceBaselineOperationConflict,
     GovernanceBaselinePointer,
     GovernanceBaselineRecord,
+    GovernanceBaselineStoreUnavailable,
     GovernanceBaselineUnchanged,
     PreparedGovernanceBaseline,
     prepare_governance_baseline,
@@ -34,6 +35,9 @@ from ci_coordinator.kernel import canonical_json, sha256_hex
 from ci_coordinator.persistence import PersistenceInvariantViolation
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.errors import DatabaseCapabilityUnavailable, StoreUnavailable
+from ci_coordinator.persistence.governance_baseline_adapter import (
+    TransactionalGovernanceBaselineStore,
+)
 from ci_coordinator.persistence.governance_baseline_schema_attestation import (
     governance_baseline_schema_matches_contract,
 )
@@ -112,6 +116,49 @@ def test_append_replay_unchanged_and_successor_form_one_exact_chain(
             assert isinstance(unchanged_conflict, GovernanceBaselineOperationConflict)
             assert active == successor_result.record
             assert await _counts(admin) == (3, 2, 2)
+        finally:
+            await admin.dispose()
+            await runtime.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_unchanged_receipt_is_retained_only_when_its_replay_can_read_it(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        store = TransactionalGovernanceBaselineStore(
+            lambda: PostgresGovernanceBaselineUnitOfWork(runtime)
+        )
+        try:
+            first = _draft(operation_id="approve-1", state=_state("required_status_checks"))
+            created = await store.accept(_prepare(first, 1))
+            assert isinstance(created, GovernanceBaselineCreated)
+            unchanged = replace(
+                _draft(
+                    operation_id="approve-unchanged",
+                    state=first.state,
+                    expected_active=created.record.pointer,
+                ),
+                observed_at=NOW - timedelta(seconds=1),
+            )
+
+            with pytest.raises(GovernanceBaselineStoreUnavailable):
+                await store.accept(
+                    prepare_governance_baseline(
+                        unchanged, approved_at=NOW - timedelta(milliseconds=1)
+                    )
+                )
+            assert await _counts(admin) == (1, 1, 1)
+            assert await store.resolve_operation(unchanged.command) is None
+
+            expected = GovernanceBaselineUnchanged(created.record)
+            assert await store.accept(_prepare(unchanged, 0)) == expected
+            assert await store.resolve_operation(unchanged.command) == expected
+            assert await _counts(admin) == (2, 1, 1)
         finally:
             await admin.dispose()
             await runtime.dispose()
