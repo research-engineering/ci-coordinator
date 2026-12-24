@@ -17,7 +17,23 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY frontend/package.json ./frontend/package.json
 COPY patches ./patches
 RUN pnpm install --frozen-lockfile
-RUN apt-get update \
+# Live Debian mirrors drop superseded versions; a dated archive keeps the exact pin available.
+RUN printf '%s\n' \
+        'Types: deb' \
+        'URIs: http://snapshot.debian.org/archive/debian/20261012T000000Z' \
+        'Suites: trixie trixie-updates' \
+        'Components: main' \
+        'Check-Valid-Until: no' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
+        '' \
+        'Types: deb' \
+        'URIs: http://snapshot.debian.org/archive/debian-security/20261012T000000Z' \
+        'Suites: trixie-security' \
+        'Components: main' \
+        'Check-Valid-Until: no' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
+        > /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install --yes --no-install-recommends libnss3-tools=2:3.110-1+deb13u4 \
     && pnpm --dir frontend exec playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*

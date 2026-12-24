@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from pathlib import Path
 from typing import cast
 
 import pytest
 from ruamel.yaml import YAML
+from scripts.bounded_git import run_git
+from scripts.ci_utility_inventory import is_dockerfile
+from scripts.dev_environment.toolchain import _instructions
 from scripts.workflow_lint import commands as workflow_lint_commands
 
 _DEPENDENCY_REVIEW_ACTION = (
@@ -15,6 +20,7 @@ _ACTIONLINT_IMAGE = (
     "docker.io/rhysd/actionlint:1.7.12@"
     "sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
 )
+_DATED_ARCHIVE = re.compile(r"https?://snapshot\.debian\.org/archive/[a-z-]+/[0-9]{8}T[0-9]{6}Z")
 _EXPECTED_UPDATE_ROOTS = {
     ("docker", "/"),
     ("github-actions", "/"),
@@ -132,7 +138,6 @@ def test_workflow_linters_are_exact_and_part_of_the_provider_quality_gate() -> N
 
 
 def test_standalone_shell_lint_inventory_has_no_unowned_source() -> None:
-    from scripts.bounded_git import run_git
     from scripts.workflow_lint import SHELL_SOURCES, shell_source_paths
 
     root = _repo_path(".")
@@ -228,6 +233,62 @@ def test_node_recipes_require_bundled_carrier_and_fresh_corepack_home(path: str)
     assert 'rm -rf "$COREPACK_HOME"' not in source
     assert 'mkdir -p "$COREPACK_HOME"' not in source
     assert not any("target=/opt/corepack" in line for line in source.splitlines())
+
+
+def test_exact_distribution_packages_resolve_from_a_dated_archive() -> None:
+    tracked = run_git(_repo_path("."), ("ls-files", "-z")).stdout.rstrip("\0").split("\0")
+    sources = {
+        name: _repo_path(name).read_text(encoding="utf-8")
+        for name in tracked
+        if is_dockerfile(name)
+    }
+
+    assert "libnss3-tools=2:3.110-1+deb13u4" in sources["docker/ci/connected-browser.Dockerfile"]
+    assert {name: pins for name, text in sources.items() if (pins := _undated_pins(text))} == {}
+
+
+@pytest.mark.parametrize(
+    ("stages", "expected"),
+    [
+        (("DATED", "PIN"), []),
+        (("PIN",), ["tool=1.2-3"]),
+        (("PIN", "DATED"), ["tool=1.2-3"]),
+        (("LIVE", "PIN"), ["tool=1.2-3"]),
+        (("DATED", "FROM other", "PIN"), ["tool=1.2-3"]),
+        (("FROM other", "UNPINNED"), []),
+    ],
+)
+def test_undated_package_pin_detection_distinguishes_stage_and_order(
+    stages: tuple[str, ...], expected: list[str]
+) -> None:
+    lines = {
+        "DATED": "RUN echo 'http://snapshot.debian.org/archive/debian/20261012T000000Z' > list",
+        "LIVE": "RUN echo 'http://deb.debian.org/debian' > list",
+        "PIN": "RUN apt-get update \\\n    && apt-get install --yes tool=1.2-3 other",
+        "UNPINNED": "RUN apt-get install --yes tool && KEY=value pip install tool==1.2",
+    }
+
+    assert _undated_pins("\n".join(("FROM base", *(lines.get(x, x) for x in stages)))) == expected
+
+
+def _undated_pins(dockerfile: str) -> list[str]:
+    """Return exact apt pins whose stage has not itself selected a dated archive first.
+
+    Live mirrors keep only the newest version, so an exact pin on them expires.
+    """
+    dated = False
+    pins = []
+    for _line, instruction, argument in _instructions(dockerfile):
+        if instruction == "FROM":
+            dated = False
+        elif instruction == "RUN":
+            dated = dated or _DATED_ARCHIVE.search(argument) is not None
+            command: list[str] = []
+            for word in shlex.split(argument):
+                command = [] if word in {"&&", "||", ";"} else [*command, word]
+                if not dated and command[:1] == ["apt-get"] and "install" in command[1:-1]:
+                    pins += [word] if "=" in word and not word.startswith("-") else []
+    return pins
 
 
 def _yaml_mapping(path: Path) -> dict[str, object]:

@@ -101,6 +101,10 @@ See the upstream [configuration](https://pnpm.io/settings) and
    connected-stack matrix explicitly. Retain the admitted minimum and qualify
    the selected current release; a runner image's bundled version cannot stand
    in for either choice.
+   An exact Debian package version belongs in a stage that first selects a dated
+   `snapshot.debian.org` archive: live mirrors remove superseded versions. Move
+   the date and the version together, and choose a date on which the main and
+   security archives offer that same version.
 3. In the authorized GitHub maintenance environment, regenerate the applicable
    locks with the selected tools. The current native platform owner requires
    Linux arm64/x64 and macOS arm64/x64 for Node/Python/uv, and Linux arm64/x64 plus
