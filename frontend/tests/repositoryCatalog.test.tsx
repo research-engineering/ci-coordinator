@@ -4,13 +4,17 @@ import { Profiler } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { RepositoryCatalog } from "../src/features/workbench/RepositoryCatalog";
 import {
+  applyStylesheets,
   installationCatalogFixture,
   installationFixture,
   repositoryFixture,
   repositoryPageFixture,
 } from "./fixture";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  document.head.replaceChildren();
+  vi.unstubAllGlobals();
+});
 
 function renderCatalog(handler: (request: Request) => Promise<Response>) {
   const fetch = vi.fn(handler);
@@ -318,6 +322,23 @@ test("partial first-page organizations without options retain continuation", asy
     screen.getByText("Installation 1: GitHub rate limited the request; retry after 45 seconds"),
   ).toBeVisible();
   expect(screen.queryByRole("navigation", { name: "Repository pages" })).not.toBeInTheDocument();
+});
+
+test("the repository name stays in view while its table scrolls to the action", async () => {
+  applyStylesheets("workbench");
+  renderCatalog(async (request) =>
+    Response.json(
+      new URL(request.url).pathname.endsWith("/installations")
+        ? installationCatalogFixture()
+        : repositoryPageFixture(),
+    ),
+  );
+  const cells = (await screen.findByRole("button", { name: "Open" })).closest("tr")?.cells ?? [];
+  expect(cells[0]).toHaveTextContent("ci-coordinator");
+  expect([...cells].map((cell) => getComputedStyle(cell).position)).toEqual([
+    "sticky",
+    ...Array(5).fill("static"),
+  ]);
 });
 
 test("the loaded count does not depend on the search", async () => {

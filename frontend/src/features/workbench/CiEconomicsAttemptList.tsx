@@ -14,11 +14,12 @@ export function CiEconomicsAttemptList({
   readonly selected: CiEconomicsAttemptSummary | undefined;
 }) {
   const columns: readonly DataColumn<CiEconomicsAttemptSummary>[] = [
-    { header: "Recorded", presentation: "time", render: (row) => formatDateTime(row.recordedAt) },
     {
       header: "Run",
+      presentation: "pinned",
       render: (row) => `${row.attempt.workflowRunId} / ${row.attempt.runAttempt}`,
     },
+    { header: "Recorded", presentation: "time", render: (row) => formatDateTime(row.recordedAt) },
     {
       header: "Route",
       render: (row) => (

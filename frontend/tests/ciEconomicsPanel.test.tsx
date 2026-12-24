@@ -157,7 +157,7 @@ test("discards late job evidence after selecting another retained attempt", asyn
   expect(screen.queryByText(firstSummary.subjectId)).not.toBeInTheDocument();
 });
 
-test("the selected attempt is visually distinct from the other rows", async () => {
+test("the selected attempt is visually distinct and its run number stays in view", async () => {
   applyStylesheets("workbench", "ciEconomics");
   vi.stubGlobal(
     "fetch",
@@ -186,6 +186,12 @@ test("the selected attempt is visually distinct from the other rows", async () =
   );
   const other = await screen.findByRole("button", { name: /View jobs for run 4200/ });
   const chosen = screen.getByRole("button", { name: /View jobs for run 4201/ });
+  const row = chosen.closest("tr");
+  expect(row?.cells[0]).toHaveTextContent("4201 / 2");
+  expect([...(row?.cells ?? [])].map((cell) => getComputedStyle(cell).position)).toEqual([
+    "sticky",
+    ...Array(5).fill("static"),
+  ]);
   const background = (button: HTMLElement) => getComputedStyle(button).background;
   expect(background(chosen)).toBe(background(other));
   await userEvent.click(chosen);

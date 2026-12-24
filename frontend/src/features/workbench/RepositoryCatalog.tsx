@@ -69,6 +69,7 @@ export function RepositoryCatalog({ itemLimit, onSelect }: RepositoryCatalogProp
   const columns: readonly DataColumn<Repository>[] = [
     {
       header: "Repository",
+      presentation: "pinned",
       render: (repository) => (
         <div className="repository-name">
           <strong>{repository.name}</strong>

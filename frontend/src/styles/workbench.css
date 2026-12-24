@@ -764,6 +764,15 @@ td {
   min-width: 12rem;
   max-width: 24rem;
 }
+.column-pinned {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  box-shadow: 1px 0 0 var(--border);
+}
+td.column-pinned {
+  background: var(--surface);
+}
 th {
   white-space: nowrap;
   color: var(--text-muted);
@@ -773,7 +782,8 @@ th {
 tbody tr:last-child td {
   border-bottom: 0;
 }
-tbody tr:hover {
+tbody tr:hover,
+tbody tr:hover > .column-pinned {
   background: var(--surface-muted);
 }
 .empty-row {
@@ -972,6 +982,18 @@ tbody tr:hover {
 }
 
 @media (max-width: 520px) {
+  .table-scroll:has(.column-pinned) {
+    scroll-padding-left: 9rem;
+  }
+  .column-pinned {
+    width: 9rem;
+    min-width: 9rem;
+    max-width: 9rem;
+    overflow-wrap: anywhere;
+  }
+  .column-pinned .repository-name > * {
+    white-space: normal;
+  }
   .page-header {
     align-items: start;
     flex-direction: column;
