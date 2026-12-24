@@ -127,7 +127,7 @@ function ScopedAnalytics({
     readonly day: string | undefined;
   } | null>(null);
   const read = useCallback((signal: AbortSignal) => fetchHistoryAnalytics(query, signal), [query]);
-  const { state, refresh } = useEconomicsRead(read, refreshEpoch);
+  const { state, refresh } = useEconomicsRead(read, refreshEpoch, visible);
   const settings = (
     <PurposeSettingsPanel
       query={settingsQuery}

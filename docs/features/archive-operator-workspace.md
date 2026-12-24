@@ -38,10 +38,11 @@ cannot relabel that result current or replay an administrator mutation.
 
 The existing scope/authority-owned retained task also encloses economics across
 primary-sidebar navigation. Hidden History and Observation preserve their
-command state but stop status polling and archive reads; other inactive panels
-unmount. The console itself keeps the reports chosen for comparison and one
-submitted run registration with its outcome, so those survive a sibling view.
-Returning never automatically repeats a POST. A changed scope or
+command state but stop status polling and archive reads. Hidden Analytics also
+stops its report read and repeats only an unfinished one on return. Other
+inactive panels unmount. The console itself keeps the reports chosen for
+comparison and one submitted run registration with its outcome, so those survive
+a sibling view. Returning never automatically repeats a POST. A changed scope or
 authority still destroys obsolete state. No browser persistence or global store
 is needed for this navigation guarantee.
 

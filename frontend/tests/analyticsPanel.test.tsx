@@ -532,3 +532,55 @@ test("hidden analytics starts no source-run read until the operator returns", as
   await screen.findByRole("button", { name: /#101/ });
   expect(sources.reads).toEqual(["records", "records"]);
 });
+
+test.each([
+  ["the report", "/analytics", "Inspect source runs"],
+  ["source runs", "/records", /#101/],
+] as const)("leaving analytics aborts an unfinished read of %s", async (_, path, content) => {
+  serveSourceRuns();
+  const serve = fetch;
+  const held = Promise.withResolvers<void>();
+  const requests: Request[] = [];
+  vi.stubGlobal("fetch", async (request: Request) => {
+    if (!new URL(request.url).pathname.endsWith(path)) return serve(request);
+    requests.push(request);
+    if (requests.length === 1) await held.promise;
+    return serve(request);
+  });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime("2026-09-13T12:00:00Z");
+  const panel = (active: boolean) => (
+    <AnalyticsPanel scope={scope} onHistory={() => {}} active={active} />
+  );
+  const view = render(panel(true));
+  if (path === "/records")
+    await userEvent.click(await screen.findByRole("button", { name: "Inspect source runs" }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  view.rerender(panel(false));
+  await act(async () => held.resolve());
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.signal.aborted).toBe(true);
+  view.rerender(panel(true));
+  expect(await screen.findByRole("button", { name: content })).toBeVisible();
+  expect(requests).toHaveLength(2);
+});
+
+test("returning to a loaded report does not read it again", async () => {
+  serveSourceRuns();
+  const serve = fetch;
+  let reports = 0;
+  vi.stubGlobal("fetch", (request: Request) => {
+    if (new URL(request.url).pathname.endsWith("/analytics")) reports += 1;
+    return serve(request);
+  });
+  const panel = (active: boolean) => (
+    <AnalyticsPanel scope={scope} onHistory={() => {}} active={active} />
+  );
+  const view = render(panel(true));
+  await screen.findByRole("button", { name: "Inspect source runs" });
+  view.rerender(panel(false));
+  view.rerender(panel(true));
+  await act(async () => {});
+  expect(screen.getByRole("button", { name: "Inspect source runs" })).toBeVisible();
+  expect(reports).toBe(1);
+});
