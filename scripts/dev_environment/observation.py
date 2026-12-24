@@ -14,6 +14,13 @@ from scripts.dev_environment.diagnostics import FailedCommand, Reason
 from scripts.dev_environment.identity import InstanceIdentity
 
 _ENDPOINT_SERVICES = {"api": "backend", "ui": "frontend", "postgres": "postgres"}
+_INTERRUPTIONS = frozenset(
+    {
+        Reason.PROVIDER_COMMAND_FAILED.value,
+        Reason.PROVIDER_TIMEOUT.value,
+        Reason.PROVIDER_UNAVAILABLE.value,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,7 +32,7 @@ class Observation:
 
 @dataclass(frozen=True, slots=True)
 class _Collection:
-    """What one attempt read; a later provider failure must not discard it."""
+    """One service list and its endpoints; a later provider failure must not discard them."""
 
     statuses: tuple[ServiceStatus, ...]
     endpoints: dict[str, str]
@@ -50,27 +57,29 @@ def unavailable_observation(identity: InstanceIdentity, error: ComposeError) -> 
 
 def observe(identity: InstanceIdentity, project: ComposeProject) -> Observation:
     changed = ComposeError("services changed", reason=Reason.STALE_OBSERVATION)
+    newest: tuple[ServiceStatus, ...] | None = None
     collected: _Collection | None = None
     failure = changed
     with project.observation_budget():
         for _attempt in range(2):
-            statuses: tuple[ServiceStatus, ...] | None = None
             failure = changed
             try:
-                statuses = project.diagnostic_status()
-                before = project.observation_signature(statuses)
-                collected = _collect(project, statuses)
-                if before == project.observation_signature(project.diagnostic_status()):
+                newest = project.diagnostic_status()
+                before = project.observation_signature(newest)
+                current = _collect(project, newest)
+                collected = _retain(collected, current)
+                newest = project.diagnostic_status()
+                if before == project.observation_signature(newest):
                     return Observation(
-                        _payload(identity, collected, "stable"),
-                        Reason.PARTIAL_OBSERVATION if collected.reasons else None,
+                        _payload(identity, current, "stable"),
+                        Reason.PARTIAL_OBSERVATION if current.reasons else None,
                     )
             except ComposeError as error:
                 if error.reason == Reason.FOREIGN_STATE:
                     raise
                 failure = error
-                if collected is None and statuses is not None:
-                    collected = _collect(project, statuses)
+            if newest is not None and (collected is None or collected.statuses != newest):
+                collected = _retain(collected, _collect(project, newest))
         cause = _failure_cause(project, failure)
     if collected is None:
         return unavailable_observation(identity, cause)
@@ -96,6 +105,28 @@ def _collect(project: ComposeProject, statuses: tuple[ServiceStatus, ...]) -> _C
                 raise
             reasons.append({"service": service, "reason": error.reason.value})
     return _Collection(statuses, endpoints, reasons)
+
+
+def _retain(earlier: _Collection | None, current: _Collection) -> _Collection:
+    """Keep an endpoint of the same container when only its repeated query was interrupted."""
+    if earlier is None:
+        return current
+    containers = {(item.service, item.container_id) for item in earlier.statuses}
+    same = {
+        item.service for item in current.statuses if (item.service, item.container_id) in containers
+    }
+    interrupted = {item["service"] for item in current.reasons if item["reason"] in _INTERRUPTIONS}
+    retained = {
+        endpoint: url
+        for endpoint, url in earlier.endpoints.items()
+        if _ENDPOINT_SERVICES[endpoint] in same & interrupted
+    }
+    services = {_ENDPOINT_SERVICES[endpoint] for endpoint in retained}
+    return _Collection(
+        current.statuses,
+        current.endpoints | retained,
+        [item for item in current.reasons if item["service"] not in services],
+    )
 
 
 def _failure_cause(project: ComposeProject, failure: ComposeError) -> ComposeError:

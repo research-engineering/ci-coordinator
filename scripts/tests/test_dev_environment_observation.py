@@ -148,15 +148,22 @@ _CONTAINERS = {
     "postgres": ("d" * 64, "running", 0),
 }
 _PORTS = {"backend": 41001, "frontend": 41002, "postgres": 41003}
+type Containers = Mapping[str, tuple[str, str, int]]
 type Fault = Callable[[str, int], str | None]
 
 
 class DockerRunner:
-    """Answer provider commands; a fault sees the operation and the service lists read so far."""
+    """Answer provider commands; a fault sees the operation and the service lists read so far.
 
-    def __init__(self, identity: InstanceIdentity, fault: Fault) -> None:
+    Each service list comes from the next element of `lists`; the last one repeats.
+    """
+
+    def __init__(
+        self, identity: InstanceIdentity, fault: Fault, lists: Sequence[Containers] = (_CONTAINERS,)
+    ) -> None:
         self.identity = identity
         self.fault = fault
+        self.containers = lists
         self.lists = 0
 
     def __call__(
@@ -171,6 +178,8 @@ class DockerRunner:
         operation = (
             "resources"
             if "--filter" in args
+            else "running"
+            if "--quiet" in args
             else next(name for name in ("version", "inspect", "port", "ps") if name in args)
         )
         self.lists += operation == "ps"
@@ -193,16 +202,18 @@ class DockerRunner:
                     "Health": "",
                     "ExitCode": exit_code,
                 }
-                for service, (container_id, state, exit_code) in _CONTAINERS.items()
+                for service, (container_id, state, exit_code) in self.containers[
+                    min(self.lists, len(self.containers)) - 1
+                ].items()
             ]
             return CommandResult(0, json.dumps(records))
         return CommandResult(0)
 
 
 def _docker_project(
-    identity: InstanceIdentity, fault: Fault
+    identity: InstanceIdentity, fault: Fault, lists: Sequence[Containers] = (_CONTAINERS,)
 ) -> tuple[ComposeProject, DockerRunner]:
-    runner = DockerRunner(identity, fault)
+    runner = DockerRunner(identity, fault, lists)
     environment = {"CI_COORDINATOR_DEV_ROOT_DIGEST": identity.root_digest}
     return ComposeProject(identity, environment, runner=runner), runner
 
@@ -290,6 +301,127 @@ def test_provider_interruption_retains_the_services_already_observed(
     )
     assert "private-provider-output" not in json.dumps(payload)
     assert runner.lists == lists
+
+
+_MIGRATING: Containers = {**_CONTAINERS, "migrate": ("c" * 64, "running", 0)}
+_ENDPOINTS = {
+    "api": "http://127.0.0.1:41001",
+    "ui": "http://127.0.0.1:41002",
+    "postgres": "postgresql://127.0.0.1:41003",
+}
+
+
+@pytest.mark.parametrize(
+    "containers,fault,endpoints,reasons",
+    [
+        (
+            [
+                {name: _MIGRATING[name] for name in ("migrate", "postgres")},
+                {name: _CONTAINERS[name] for name in ("backend", "migrate", "postgres")},
+            ],
+            lambda operation, _lists: "failed" if operation == "inspect" else None,
+            {"api", "postgres"},
+            [
+                {"service": "frontend", "reason": "service_unavailable"},
+                {"reason": "stale_observation"},
+            ],
+        ),
+        (
+            [_MIGRATING, _CONTAINERS, _MIGRATING, _CONTAINERS],
+            lambda _operation, _lists: None,
+            {"api", "ui", "postgres"},
+            [{"reason": "stale_observation"}],
+        ),
+        (
+            [_MIGRATING, _CONTAINERS],
+            lambda operation, lists: "failed" if lists >= 2 and operation != "ps" else None,
+            {"api", "ui", "postgres"},
+            [{"reason": "provider_unavailable"}],
+        ),
+        (
+            [
+                _MIGRATING,
+                _MIGRATING,
+                {
+                    **_CONTAINERS,
+                    "backend": ("e" * 64, "running", 0),
+                    "frontend": ("b" * 64, "exited", 137),
+                },
+            ],
+            lambda operation, lists: (
+                "failed"
+                if (operation, lists) == ("inspect", 2) or (lists >= 3 and operation != "ps")
+                else None
+            ),
+            {"postgres"},
+            [
+                {"service": "backend", "reason": "provider_command_failed"},
+                {"service": "frontend", "reason": "service_unavailable"},
+                {"reason": "provider_unavailable"},
+            ],
+        ),
+        (
+            [_MIGRATING, _MIGRATING, _CONTAINERS],
+            lambda operation, lists: (
+                "failed"
+                if (operation == "inspect" and lists in {2, 4})
+                or (operation == "port" and lists >= 3)
+                else None
+            ),
+            set(),
+            [
+                {"service": "backend", "reason": "service_unavailable"},
+                {"service": "frontend", "reason": "service_unavailable"},
+                {"service": "postgres", "reason": "service_unavailable"},
+                {"reason": "stale_observation"},
+            ],
+        ),
+    ],
+    ids=[
+        "second-pass-interrupted-before-endpoints",
+        "changed-at-the-last-read",
+        "daemon-stops-after-a-newer-list",
+        "daemon-stops-after-replacement",
+        "services-stop-after-the-newest-list",
+    ],
+)
+def test_unsettled_observation_reports_the_newest_service_list(
+    identity: InstanceIdentity,
+    containers: Sequence[Containers],
+    fault: Fault,
+    endpoints: set[str],
+    reasons: list[dict[str, str]],
+) -> None:
+    project, _runner = _docker_project(identity, fault, containers)
+    payload = json.loads(json.dumps(observe(identity, project).payload))
+
+    assert {item["service"]: (item["state"], item["exitCode"]) for item in payload["services"]} == {
+        service: (state, exit_code)
+        for service, (_container_id, state, exit_code) in containers[-1].items()
+    }
+    assert payload["endpoints"] == {name: _ENDPOINTS[name] for name in endpoints}
+    assert payload["observation"]["consistency"] == "changing"
+    assert payload["observation"]["reasons"] == reasons
+
+
+def test_stable_observation_does_not_borrow_an_endpoint_from_a_changed_pass(
+    identity: InstanceIdentity,
+) -> None:
+    project, _runner = _docker_project(
+        identity,
+        lambda operation, lists: "timeout" if (operation, lists) == ("port", 3) else None,
+        [_MIGRATING, _CONTAINERS],
+    )
+    result = observe(identity, project)
+    payload = json.loads(json.dumps(result.payload))
+
+    assert result.reason == Reason.PARTIAL_OBSERVATION
+    assert payload["observation"]["consistency"] == "stable"
+    assert payload["endpoints"] == {}
+    assert payload["observation"]["reasons"] == [
+        {"service": service, "reason": "provider_timeout"}
+        for service in ("backend", "frontend", "postgres")
+    ]
 
 
 @pytest.mark.parametrize(

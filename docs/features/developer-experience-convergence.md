@@ -241,9 +241,11 @@ and `stable|changing|unavailable` consistency; this is not a transactional Docke
 snapshot. Bounded re-observation detects lifecycle overlap and container identity
 changes, with `changing` after the retry budget rather than invented stability.
 A container that disappears between listing and inspection is such a change, not a
-provider outage. A provider failure after services were read keeps the services,
-endpoints and exit codes already collected. A separate daemon query then decides
-whether the reason is a changed observation or an unavailable provider.
+provider outage. An observation that changed or was interrupted reports the newest
+service list that was read, with its states and exit codes. An endpoint read earlier
+stays only when the newest list still holds the same container and the provider
+interrupted the repeated query. A separate daemon query then decides whether the
+reason is a changed observation or an unavailable provider.
 
 The JSON status contract distinguishes observation completeness from readiness:
 
