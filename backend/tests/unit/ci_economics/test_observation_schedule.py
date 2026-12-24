@@ -99,6 +99,40 @@ def test_outage_recovery_records_loss_before_replacing_cycle(outage_days: int) -
     assert acquired[1].expected_revision == state.revision + 2
 
 
+@pytest.mark.parametrize("aged_seconds", [0, 1, 21_600])
+def test_partly_aged_window_resumes_its_exact_page_without_a_gap(aged_seconds: int) -> None:
+    snapshot = observation()
+    fresh = ObservationScanState(SCOPE, snapshot.revision, "backfill", 4, None, NOW)
+    started = prepare_observation_cycle(snapshot, fresh, last_completed_through=NOW, now=NOW)
+    assert started is not None and started.state.cursor is not None
+    window = started.state.cursor.window
+    assert window.created_from == NOW - timedelta(days=7)
+    assert window.created_through - window.created_from == timedelta(seconds=21_600)
+    state = replace(started.state, cursor=replace(started.state.cursor, page_number=2))
+    now = NOW + timedelta(seconds=aged_seconds)
+    outcome = prepare_observation_cycle(snapshot, state, last_completed_through=NOW, now=now)
+    assert outcome is not None and outcome.gap is None
+    assert outcome.state == state
+
+
+def test_wholly_aged_window_is_replaced_with_one_outage_gap() -> None:
+    snapshot = observation()
+    fresh = ObservationScanState(SCOPE, snapshot.revision, "backfill", 4, None, NOW)
+    started = prepare_observation_cycle(snapshot, fresh, last_completed_through=NOW, now=NOW)
+    assert started is not None and started.state.cursor is not None
+    window = started.state.cursor.window
+    now = NOW + timedelta(seconds=21_601)
+    outcome = prepare_observation_cycle(
+        snapshot, started.state, last_completed_through=NOW, now=now
+    )
+    assert outcome is not None and outcome.gap is not None and outcome.state.cursor is not None
+    assert outcome.gap.reason == "outage_window_lost"
+    assert outcome.gap.created_from == window.created_from
+    assert outcome.gap.created_through == now - timedelta(days=7)
+    assert outcome.state.cursor.interval.created_from == now - timedelta(days=7)
+    assert outcome.state.cursor.cycle_started_at == now
+
+
 def test_expired_lease_resume_preserves_every_old_cursor_operand_until_acquisition() -> None:
     snapshot, state, _claim = claimed_scan()
     now = NOW + timedelta(seconds=60)

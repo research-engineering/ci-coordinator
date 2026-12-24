@@ -3,10 +3,12 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy import func, select
 from tests.integration.persistence._ci_economics_support import database_now, provider_source
 from tests.integration.persistence._observation_support import (
     SCOPE,
     observation_command,
+    observation_scan,
     observation_store,
     observed_page,
     seed_configuration,
@@ -229,6 +231,62 @@ def test_endless_backlog_cannot_delay_another_repository(
             }
             for pair in (order[4:6], order[6:8]):
                 assert {scope for scope, _lane in pair} == {busy, quiet}
+        finally:
+            await admin.dispose()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("runs", [100, 101])
+def test_rescan_leaves_its_first_window_after_the_age_boundary_moves(
+    runtime_postgres_database_url: str, postgres_database_url: str, runs: int
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        adapter = observation_store(engine)
+        try:
+            configured_at = await database_now(admin) - timedelta(hours=6)
+            async with admin.begin() as connection:
+                await seed_configuration(connection, SCOPE, configured_at, backfill_days=0)
+            recent = await adapter.claim_observation(worker_id="a" * 64)
+            rescan = await adapter.claim_observation(worker_id="a" * 64)
+            assert recent is not None and recent.claim.lane == "recent"
+            assert rescan is not None and rescan.claim.lane == "backfill"
+            cursor = rescan.claim.cursor
+            assert cursor.window.created_from == cursor.cycle_started_at.replace(
+                microsecond=0
+            ) - timedelta(days=7)
+            sources = tuple(
+                provider_source(run, cursor.window.created_through) for run in range(1, 101)
+            )
+            page = observed_page(
+                rescan.claim, runs, sources, "exhausted" if runs == 100 else "next_page"
+            )
+            assert await adapter.record_observation_page(rescan.claim, page) == "applied"
+            async with admin.connect() as connection:
+                await connection.execute(
+                    select(
+                        func.pg_sleep_until(
+                            cursor.window.created_from + timedelta(days=7, seconds=1)
+                        )
+                    )
+                )
+            following = await adapter.claim_observation(worker_id="a" * 64)
+            assert following is not None and following.claim.lane == "backfill"
+            assert following.claim.cursor == (
+                cursor.advance_window() if runs == 100 else replace(cursor, page_number=2)
+            )
+            assert (await adapter.observation_gaps(SCOPE, after_cursor=None, limit=50)).gaps == ()
+            if runs == 101:
+                last = provider_source(101, cursor.window.created_from)
+                page = observed_page(following.claim, 101, (last,), "exhausted")
+                assert await adapter.record_observation_page(following.claim, page) == "applied"
+                scan = await observation_scan(adapter, "backfill")
+                assert scan.state.cursor == cursor.advance_window()
+                gaps = (await adapter.observation_gaps(SCOPE, after_cursor=None, limit=50)).gaps
+                assert [gap.reason for gap in gaps] == ["outside_source_window"]
         finally:
             await admin.dispose()
             await engine.dispose()
