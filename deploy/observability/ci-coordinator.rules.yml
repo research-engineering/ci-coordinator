@@ -53,6 +53,12 @@ groups:
           )
           or
           sum(increase(ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason=~"store_unavailable|worker_failed"}[5m])) > 0
+          or
+          sum(increase((
+            ci_coordinator_http_requests_total{job="ci-coordinator",method="POST",route="/webhooks/github",status_class="5xx"}
+            - ignoring(method, route, status_class, reason)
+            ci_coordinator_webhook_refusals_total{job="ci-coordinator",reason="busy"}
+          )[5m:30s])) > 0
         keep_firing_for: 5m
         labels:
           service: ci-coordinator
