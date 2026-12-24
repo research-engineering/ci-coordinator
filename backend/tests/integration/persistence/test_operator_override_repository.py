@@ -4,7 +4,8 @@ import asyncio
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import event, select, text, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ci_coordinator.audit_replay import AuditEventInput, prepare_audit_event
@@ -677,16 +678,36 @@ def test_state_insert_failure_rolls_back_the_preceding_audit_append(
         await _grant_runtime_columns(postgres_database_url, runtime_postgres_database_url)
         engine = create_postgres_engine(runtime_postgres_database_url)
         store = DurableOperatorOverrideStore(lambda: PostgresOperatorOverrideUnitOfWork(engine))
-        invalid_for_postgres = _override(operation_id="state\0failure")
+        override = _override(operation_id="state-failure")
+        writes: list[str] = []
+
+        def reject_state_insert(
+            _connection: object, _cursor: object, statement: str, *_args: object
+        ) -> None:
+            if statement.startswith("INSERT INTO ci_coordinator.audit_events "):
+                writes.append("event")
+            elif statement.startswith("INSERT INTO ci_coordinator.operator_overrides "):
+                writes.append("state")
+                raise SQLAlchemyError("injected override state failure")
+
         try:
-            outcome = await store.apply(
-                invalid_for_postgres,
-                OverrideAuditEvent.applied(invalid_for_postgres),
-            )
+            event.listen(engine.sync_engine, "before_cursor_execute", reject_state_insert)
+            try:
+                outcome = await store.apply(override, OverrideAuditEvent.applied(override))
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", reject_state_insert)
 
             assert isinstance(outcome, OverrideUnavailable)
+            assert writes == ["event", "state"]
             assert await _row_count(postgres_database_url, "operator_overrides") == 0
             assert await _row_count(postgres_database_url, "audit_events") == 0
+
+            assert isinstance(
+                await store.apply(override, OverrideAuditEvent.applied(override)),
+                OverrideApplied,
+            )
+            assert await _row_count(postgres_database_url, "operator_overrides") == 1
+            assert await _row_count(postgres_database_url, "audit_events") == 1
         finally:
             await engine.dispose()
             await _clear_override_state(postgres_database_url)
