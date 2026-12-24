@@ -263,9 +263,9 @@ def test_checkout_that_moves_while_the_range_is_read_is_rejected(
 
 
 def test_git_paths_are_exact_nul_terminated_text() -> None:
-    assert decode_git_path_output("line\nbreak.txt\0é.txt\0".encode()) == [
+    assert decode_git_path_output("line\nbreak.txt\0\u00e9.txt\0".encode()) == [
         "line\nbreak.txt",
-        "é.txt",
+        "\u00e9.txt",
     ]
     with pytest.raises(ValueError, match="not NUL terminated"):
         decode_git_path_output(b"first.txt\0second.txt")
