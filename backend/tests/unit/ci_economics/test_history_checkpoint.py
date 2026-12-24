@@ -167,3 +167,16 @@ def test_pending_work_rejects_new_page_and_out_of_order_attempt() -> None:
         initial.complete_attempt(SCOPE, 1, 1)
     with pytest.raises(ValueError):
         replace(initial, complete=True).accept_page(observed)
+
+
+def test_window_restart_changes_only_the_page_of_an_unread_later_page() -> None:
+    first = _checkpoint()
+    later = replace(first, cursor=replace(first.cursor, page_number=2))
+    assert later.restart_window() == first
+    for invalid in (
+        first,
+        first.accept_page(_page(first, (1,)))[0],
+        replace(first, complete=True),
+    ):
+        with pytest.raises(ValueError, match="restart"):
+            invalid.restart_window()

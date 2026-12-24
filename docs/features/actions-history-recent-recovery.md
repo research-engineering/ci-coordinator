@@ -102,8 +102,12 @@ must agree; `acquired_at <= K < expires_at` remains mandatory.
 ## Waiting And Fact Reuse
 
 A successful provider observation that a run is still nonterminal is not a
-failed I/O attempt. Keep its queue item, release its lease and schedule a bounded
-later read without consuming the failure/crash retry allowance. No attempt or
+failed I/O attempt. While at most three quarters of the queue limit are occupied,
+keep its queue item, release its lease and schedule a bounded later read without
+consuming the failure/crash retry allowance. Above that occupancy, replace the
+item with a durable retryable gap under the
+[queue occupancy rule](actions-history-population.md#scheduling-and-recovery),
+which also defines how the attempt is admitted again. No attempt or
 statistical contribution is invented. Conditional liveness requires the provider
 eventually to return a terminal or classified failure result; a bounded queue
 does not imply an unconditional termination guarantee for an external workflow.
@@ -178,9 +182,11 @@ remain part of the same owner change.
   update either lane or the other lane's state.
 - Preserve a frozen interval over restart and delays longer than seven days;
   reject foreign/malformed pages and retain all accessible saturated pages.
-- A run remains nonterminal for more than the failure-attempt count, then
-  completes without a webhook; it is still collected and no false failure gap
-  is used to retire its waiting state.
+- While at most three quarters of the queue limit are occupied, a run remains
+  nonterminal for more than the failure-attempt count, then completes without a
+  webhook; it is still collected and no false failure gap is used to retire its
+  waiting state. One queued run more, and the same observation releases the item
+  only together with a retryable `provider_deferred` gap.
 - Missing attempt 1 with complete attemptN, partial/conflicting data, mismatched
   head/workflow/creation identity and explicit rescan defeat inappropriate reuse.
   A valid cached fact avoids provider I/O without renewing its import time.

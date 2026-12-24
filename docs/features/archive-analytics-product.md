@@ -93,6 +93,17 @@ The verdict travels beside the snapshot and is not a published field. It does
 not suppress the slowdown signal: that signal compares means of observed jobs,
 which missing runs do not lower, while a forecast adds up the daily totals.
 
+A refused forecast still reports its support. `usableDays` counts the days that
+meet every condition above, including the daily minimum, and `durationSamples` is
+the number of measured selected jobs in the whole window. Neither is a
+placeholder: zero means that no day qualifies or that nothing was measured. The
+reason separates two different remedies.
+`incomplete_daily_coverage` means that some day lacks evidence or that the archive
+has recorded missing runs. Only when neither holds and some day has fewer samples
+than `minimumDailySamples` is the reason `insufficient_daily_samples`: collecting
+again cannot help, a smaller minimum or a wider selection can. This reason was
+added in `ci-history-analytics/v2`; the other fields keep their v1 shape.
+
 Chronological nonoverlapping horizon-sized folds follow an initial training
 prefix. Four calibration folds precede four evaluation folds. Each fold trains
 only on its preceding prefix. Each evaluated interval uses only earlier fold
@@ -167,7 +178,12 @@ Limits: 100000 scoped attempts, 1000000 jobs inspected before job filtering,
 366 returned buckets, 64 mapping entries, 1 MiB serialized response, 4096 query
 bytes, two admitted concurrent HTTP requests, 5-second SQL statement timeout
 and 20-second application deadline. Exceeding a row limit returns explicit
-unavailable, never silently sampled totals. Read-committed snapshots are accepted
+unavailable, never silently sampled totals. The row limits bound the work; they
+do not promise that every admitted selection finishes in five seconds. A
+selection that the statement timeout stops returns the same
+`query_budget_exceeded` reason, which asks for a shorter period or one workflow,
+and is not reported as an outage. The statement reads the selected attempts once
+and derives every aggregate from that one set. Read-committed snapshots are accepted
 only if the entire dataset value is unchanged before/after all scalar reads.
 Concurrent archive changes or generation/state changes fail closed.
 

@@ -13,6 +13,7 @@ from ci_coordinator.integrations.github._routes import (
     GitHubRepository,
     repository_id_path,
     workflow_run_attempt_jobs_path,
+    workflow_run_attempt_path,
 )
 from ci_coordinator.integrations.github.actions_client import ActionsClient
 from ci_coordinator.integrations.github.app_transport_profile import GITHUB_API_VERSION
@@ -22,6 +23,7 @@ from ci_coordinator.integrations.github.contracts import (
 )
 from ci_coordinator.integrations.github.reconciliation_observer_decoding import (
     ProviderJob,
+    decode_attempt_status,
     decode_job_page,
     decode_repository,
 )
@@ -51,6 +53,8 @@ class ObservationFailureReason(StrEnum):
     PROVIDER_BINDING_MISMATCH = "provider_binding_mismatch"
     REPOSITORY_MALFORMED = "repository_malformed"
     REPOSITORY_MISMATCH = "repository_mismatch"
+    ATTEMPT_MALFORMED = "attempt_malformed"
+    ATTEMPT_NOT_COMPLETED = "attempt_not_completed"
     JOBS_MALFORMED = "jobs_malformed"
     JOBS_TRUNCATED = "jobs_truncated"
 
@@ -127,7 +131,9 @@ class GitHubActionsReconciliationObserver:
         repository, consumed_bytes = await self._resolve_repository(client, subject.repository_id)
         return await self._load_jobs(client, subject, repository, consumed_bytes)
 
-    async def load_attempt_identity(self, attempt: AttemptIdentity) -> tuple[ProviderJob, ...]:
+    async def load_attempt_identity(
+        self, attempt: AttemptIdentity, *, require_completed: bool = False
+    ) -> tuple[ProviderJob, ...]:
         if type(attempt) is not AttemptIdentity:
             raise TypeError("GitHub attempt reader requires an exact attempt identity")
         transport = self._transport_factory.for_installation(
@@ -137,6 +143,8 @@ class GitHubActionsReconciliationObserver:
         repository, consumed_bytes = await self._resolve_repository(
             client, attempt.scope.repository_id
         )
+        if require_completed:
+            consumed_bytes += await self._require_completed(client, attempt, repository)
         return await self._load_jobs(client, attempt, repository, consumed_bytes)
 
     def project(
@@ -206,6 +214,48 @@ class GitHubActionsReconciliationObserver:
         if repository[0] != repository_id:
             _fail(ObservationFailureReason.REPOSITORY_MISMATCH)
         return repository[1], len(body)
+
+    async def _require_completed(
+        self,
+        client: ActionsClient,
+        attempt: AttemptIdentity,
+        repository: GitHubRepository,
+    ) -> int:
+        """Return the consumed bytes once the provider reports the attempt itself as completed."""
+        outcome = await client.get_workflow_run_attempt(
+            repository, attempt.workflow_run_id, attempt.run_attempt
+        )
+        if not isinstance(outcome, GitHubSuccess):
+            _fail(ObservationFailureReason.PROVIDER_UNAVAILABLE)
+        if not _request_matches(
+            outcome.request,
+            operation="actions.get_workflow_run_attempt",
+            path=workflow_run_attempt_path(
+                repository, attempt.workflow_run_id, attempt.run_attempt
+            ),
+            query=(),
+            api_version=self._api_version,
+        ):
+            _fail(ObservationFailureReason.PROVIDER_BINDING_MISMATCH)
+        body = outcome.response.body
+        if (
+            not terminal_pagination(outcome.response.pagination)
+            or type(body) is not bytes
+            or len(body) > self._limits.max_repository_response_bytes
+        ):
+            _fail(ObservationFailureReason.ATTEMPT_MALFORMED)
+        status = decode_attempt_status(
+            body,
+            expected_repository_id=attempt.scope.repository_id,
+            expected_run_id=attempt.workflow_run_id,
+            expected_run_attempt=attempt.run_attempt,
+            expected_head_sha=attempt.head_sha,
+        )
+        if status is None:
+            _fail(ObservationFailureReason.ATTEMPT_MALFORMED)
+        if status != "completed":
+            _fail(ObservationFailureReason.ATTEMPT_NOT_COMPLETED)
+        return len(body)
 
     async def _load_jobs(
         self,

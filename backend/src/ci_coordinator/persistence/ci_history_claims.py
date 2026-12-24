@@ -4,13 +4,10 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ci_coordinator.ci_economics._observation_values import digest
-from ci_coordinator.ci_economics.history_configuration import MAX_HISTORY_DATASETS, HistoryDataset
+from ci_coordinator.ci_economics.history_configuration import MAX_HISTORY_DATASETS
+from ci_coordinator.ci_economics.history_ports import ClaimedHistoryScan
 from ci_coordinator.ci_economics.history_recent import prepare_recent_history_cycle
-from ci_coordinator.ci_economics.history_scan import (
-    HistoryClaim,
-    HistoryScanLane,
-    acquire_history_claim,
-)
+from ci_coordinator.ci_economics.history_scan import HistoryScanLane, acquire_history_claim
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.persistence._schema_ci_history_control import (
     ci_history_datasets,
@@ -27,7 +24,7 @@ from ci_coordinator.persistence.ci_history_state_store import (
 
 async def claim_history(
     connection: AsyncConnection, worker_id: str, *, lane: HistoryScanLane = "backfill"
-) -> tuple[HistoryDataset, HistoryClaim] | None:
+) -> ClaimedHistoryScan:
     digest(worker_id)
     if lane not in {"backfill", "discovery"}:
         raise ValueError("history claiming requires an admitted lane")
@@ -62,15 +59,19 @@ async def claim_history(
     ).all()
     if len(candidates) > MAX_HISTORY_DATASETS:
         raise ValueError("history dataset population exceeds its admitted bound")
+    busy = False
     for installation_id, repository_id in candidates:
         scope = RepositoryScope(installation_id, repository_id)
         if not await lock_history_scope(connection, scope, try_only=True):
+            busy = True
             continue
         dataset = await load_history_dataset(connection, scope, locked=True, skip_locked=True)
         if dataset is None:
+            busy = True
             continue
         prior = await load_history_scan(connection, scope, lane=lane, locked=True, skip_locked=True)
         if prior is None:
+            busy = True
             continue
         now = await history_database_time(connection)
         prepared = (
@@ -92,4 +93,4 @@ async def claim_history(
         successor, claim = acquired
         await write_history_scan(connection, prior, successor)
         return dataset, claim
-    return None
+    return "busy" if busy else None

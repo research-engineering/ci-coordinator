@@ -1,26 +1,37 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from collections import Counter
 from dataclasses import replace
-from datetime import timedelta
-from typing import Literal
+from datetime import datetime, timedelta
+from typing import Literal, cast
 
 import pytest
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 from tests.integration.persistence._ci_economics_support import (
     database_now,
+    provider_source,
     snapshot,
     store,
     subject,
     terminalize_reconciliation,
 )
+from tests.integration.persistence._temporal_lock_support import (
+    wait_for_blocked_operation,
+    wait_for_database_deadline,
+)
 
+from ci_coordinator.app.ci_economics import CiEconomicsCollectionService
 from ci_coordinator.ci_economics import (
+    AttemptIdentity,
     CiEconomicsEvidenceConflict,
     CiEconomicsStoreUnavailable,
     CollectionClaim,
+    CollectionClaimAcquired,
     ProviderAttemptSnapshot,
+    acquire_collection_claim,
     initial_collection_state,
     load_bundled_ci_economics_profile,
 )
@@ -29,8 +40,21 @@ from ci_coordinator.ci_economics.sources import (
     ProviderRunCollectionSource,
     ReconciliationCollectionSource,
 )
+from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.integrations.github.ci_economics_provider import GitHubCiEconomicsProvider
+from ci_coordinator.integrations.github.reconciliation_observer import (
+    GitHubActionsReconciliationObserver,
+)
+from ci_coordinator.integrations.github.reconciliation_observer_decoding import (
+    ProviderJob,
+    decode_job_page,
+)
+from ci_coordinator.observability import RuntimeMetrics
 from ci_coordinator.persistence import PostgresCiEconomicsUnitOfWork
-from ci_coordinator.persistence.ci_economics_collection_codec import decode_collection_state
+from ci_coordinator.persistence.ci_economics_collection_codec import (
+    decode_collection_state,
+    encode_collection_record,
+)
 from ci_coordinator.persistence.ci_economics_collection_repository import (
     _PostgresCiEconomicsCollectionRepository,
 )
@@ -401,6 +425,154 @@ def test_public_snapshot_completion_rejects_commit_failure_without_assuming_roll
     asyncio.run(scenario())
 
 
+def test_overdue_sources_are_claimed_by_due_time_across_states(
+    runtime_postgres_database_url: str,
+) -> None:
+    policy = load_bundled_ci_economics_profile().collection_policy
+
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            now = await database_now(engine)
+
+            def ago(minutes: float) -> datetime:
+                return now - timedelta(minutes=minutes)
+
+            def pending(run: int, *, created: float, due: float) -> dict[str, object]:
+                source = provider_source(run, ago(created))
+                state = initial_collection_state(
+                    source.source_id, source.run_created_at, ago(due), policy
+                )
+                return encode_collection_record(state, source)
+
+            abandoned = provider_source(2, ago(120))
+            acquired = acquire_collection_claim(
+                initial_collection_state(
+                    abandoned.source_id, abandoned.run_created_at, ago(40), policy
+                ),
+                abandoned,
+                worker_id="f" * 64,
+                now=ago(15) - timedelta(seconds=policy.lease_seconds),
+                policy=policy,
+            )
+            assert isinstance(acquired, CollectionClaimAcquired)
+            records = [
+                pending(1, created=30, due=20),
+                encode_collection_record(acquired.state, abandoned),
+                pending(3, created=300, due=10),
+                pending(4, created=60, due=10),
+                pending(5, created=400, due=-30),
+            ]
+            async with engine.begin() as connection:
+                await connection.execute(insert(ci_workflow_attempt_collections), records[::-1])
+
+            order = []
+            while (claim := await store(engine).claim_next(worker_id="1" * 64)) is not None:
+                order.append(claim.source.attempt.workflow_run_id)
+            assert order == [1, 2, 3, 4]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_waiting_for_an_open_run_persists_without_spending_attempts(
+    postgres_database_url: str, runtime_postgres_database_url: str
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        table = ci_workflow_attempt_collections
+        try:
+            now = await database_now(engine)
+            provider = snapshot(subject(331), now)
+            source = ProviderRunCollectionSource(provider.attempt, now, "2026-03-10", "a" * 64)
+            evidence = replace(provider, subject_id=source.source_id)
+            collection = store(engine)
+            assert await collection.register_provider_source(source) == "registered"
+            waiting: Literal["provider_not_terminal"] = "provider_not_terminal"
+            stored = []
+            previous: CollectionClaim | None = None
+            for _ in range(3):
+                claim = await collection.claim_next(worker_id="1" * 64)
+                assert claim is not None
+                if previous is not None:
+                    assert await collection.defer_claim(previous, waiting) == "claim_lost"
+                assert await collection.defer_claim(claim, waiting) == "applied"
+                previous = claim
+                async with admin.begin() as connection:
+                    row = (await connection.execute(select(table))).mappings().one()
+                    stored.append((row["attempt_count"], row["claim_generation"], row["revision"]))
+                    await connection.execute(update(table).values(next_attempt_at=now))
+            assert stored == [(1, 1, 2), (1, 1, 4), (1, 1, 6)]
+            final = await collection.claim_next(worker_id="1" * 64)
+            assert final is not None
+            assert await collection.record_snapshot(final, evidence) == "captured"
+        finally:
+            await admin.dispose()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("operation", ("capture", "defer"))
+def test_lease_that_ends_during_a_row_lock_wait_cannot_commit_its_transition(
+    postgres_database_url: str, runtime_postgres_database_url: str, operation: HolderOperation
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        try:
+            now = await database_now(engine)
+            target = subject(323)
+            evidence = snapshot(target, now)
+            collection = store(engine)
+            await terminalize_reconciliation(engine, target, now)
+            assert await collection.register_eligible(limit=1) == 1
+            initial = await collection.claim_next(worker_id="1" * 64)
+            assert initial is not None
+            remaining = initial.lease_expires_at - await database_now(engine)
+            claim = await _translate_claim(admin, initial, remaining - timedelta(seconds=3))
+            waiter_pid: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+
+            async def late_holder() -> str:
+                async with PostgresCiEconomicsUnitOfWork(engine) as holder:
+                    repository = holder.ci_economics_collection
+                    pid = await repository._connection.scalar(select(func.pg_backend_pid()))
+                    assert type(pid) is int
+                    waiter_pid.set_result(pid)
+                    return await _holder_transition(repository, claim, evidence, operation)
+
+            async with (
+                asyncio.timeout(20),
+                asyncio.TaskGroup() as group,
+                admin.connect() as blocker,
+            ):
+                row = select(ci_workflow_attempt_collections).where(
+                    ci_workflow_attempt_collections.c.subject_id == claim.source.source_id
+                )
+                locked = (await blocker.execute(row.with_for_update())).mappings().one()
+                pid = await blocker.scalar(select(func.pg_backend_pid()))
+                assert type(pid) is int
+                transition = group.create_task(late_holder())
+                await wait_for_blocked_operation(
+                    admin, pid, transition, waiter_pid=await waiter_pid
+                )
+                await wait_for_database_deadline(admin, claim.lease_expires_at)
+                await blocker.rollback()
+            assert transition.result() == "claim_lost"
+            assert await _retained_rows(engine) == ((), ())
+            async with engine.connect() as connection:
+                assert (await connection.execute(row)).mappings().one() == locked
+            successor = await collection.claim_next(worker_id="2" * 64)
+            assert successor is not None and successor.generation == claim.generation + 1
+        finally:
+            await admin.dispose()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("first_owner", ("expired_holder", "reclaimer"))
 @pytest.mark.parametrize("operation", ("capture", "defer", "reject"))
 def test_expired_claim_is_fenced_in_both_database_lock_orders(
@@ -513,7 +685,16 @@ async def _wait_for_database_blocking(
 async def _translate_claim_to_expired_epoch(
     engine: AsyncEngine, claim: CollectionClaim
 ) -> CollectionClaim:
-    shift = claim.lease_expires_at - claim.claimed_at + timedelta(seconds=30)
+    expired = await _translate_claim(
+        engine, claim, claim.lease_expires_at - claim.claimed_at + timedelta(seconds=30)
+    )
+    assert expired.lease_expires_at < await database_now(engine)
+    return expired
+
+
+async def _translate_claim(
+    engine: AsyncEngine, claim: CollectionClaim, shift: timedelta
+) -> CollectionClaim:
     groups = (
         (
             reconciliation_subjects,
@@ -587,7 +768,7 @@ async def _translate_claim_to_expired_epoch(
         expired.claimed_at,
         expired.lease_expires_at,
     )
-    assert expired.lease_expires_at < await database_now(engine) < state.deadline_at
+    assert await database_now(engine) < state.deadline_at
     return expired
 
 
@@ -608,3 +789,93 @@ async def _retained_rows(
             .all()
         )
     return headers, jobs
+
+
+class _DecodedJobs:
+    """Real provider decoding of one job; repository 900 uses unusual but decodable text."""
+
+    def __init__(self, labels: list[str], name: str) -> None:
+        self.labels, self.name = labels, name
+
+    async def load_attempt_identity(
+        self, attempt: AttemptIdentity, *, require_completed: bool = False
+    ) -> tuple[ProviderJob, ...]:
+        unusual = attempt.scope.repository_id == 900
+        body = json.dumps(
+            {
+                "total_count": 1,
+                "jobs": [
+                    {
+                        "id": attempt.workflow_run_id,
+                        "run_id": attempt.workflow_run_id,
+                        "head_sha": attempt.head_sha,
+                        "status": "completed",
+                        "conclusion": "success",
+                        "name": self.name if unusual else "unit tests",
+                        "started_at": None,
+                        "completed_at": "2026-12-22T10:00:00Z",
+                        "labels": self.labels if unusual else ["linux"],
+                    }
+                ],
+            }
+        ).encode()
+        page = decode_job_page(
+            body, expected_run_id=attempt.workflow_run_id, expected_head_sha=attempt.head_sha
+        )
+        assert page is not None
+        return page.jobs
+
+
+@pytest.mark.parametrize(
+    ("labels", "name", "storable"),
+    [
+        ([f"{index:02}" + "\u00e9" * 126 for index in range(32)], "job", False),
+        (["linux"], "a\0b", False),
+        ([f"{index:02}" + "x" * 126 for index in range(32)], "job", True),
+    ],
+    ids=["oversize", "null-character", "ascii-bound"],
+)
+def test_unstorable_job_is_deferred_without_stopping_other_repositories(
+    runtime_postgres_database_url: str, labels: list[str], name: str, storable: bool
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            now = await database_now(engine)
+            collection = store(engine)
+            for repository, run in ((900, 1), *((800, run) for run in range(2, 11))):
+                source = ProviderRunCollectionSource(
+                    AttemptIdentity(RepositoryScope(7, repository), run, 1, f"{run:040x}"),
+                    now,
+                    "2026-03-10",
+                    f"{run:064x}",
+                )
+                assert await collection.register_provider_source(source) == "registered"
+            service = CiEconomicsCollectionService(
+                collection,
+                GitHubCiEconomicsProvider(
+                    cast(GitHubActionsReconciliationObserver, _DecodedJobs(labels, name))
+                ),
+                load_bundled_ci_economics_profile(),
+                runtime_metrics=RuntimeMetrics(),
+                worker_id="e" * 64,
+            )
+            outcomes = Counter((await service.run(asyncio.Event())).outcomes)
+            assert outcomes == ({"captured": 10} if storable else {"captured": 9, "deferred": 1})
+            table = ci_workflow_attempt_collections
+            async with engine.connect() as connection:
+                rows = (
+                    await connection.execute(
+                        select(
+                            table.c.repository_id, table.c.status, table.c.last_failure_reason
+                        ).order_by(table.c.workflow_run_id)
+                    )
+                ).all()
+            assert [tuple(row) for row in rows] == [
+                (900, "captured", None) if storable else (900, "deferred", "provider_malformed"),
+                *[(800, "captured", None)] * 9,
+            ]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

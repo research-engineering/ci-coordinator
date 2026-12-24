@@ -21,15 +21,11 @@ from ci_economics.factories import ATTEMPT, NOW, job, provider_snapshot, recorde
 def test_retained_measurements_bind_both_source_kinds(independent: bool) -> None:
     result = recorded_measurements(independent=independent)
     assert result.attempt == ATTEMPT
-    assert result.measurements.queue.quality == "unknown"
-    assert result.measurements.queue.known_value_ms is None
-    assert result.measurements.queue.known_job_count == 0
-    assert result.measurements.queue.total_job_count == 1
-    assert result.measurements.queue.reason_code == "workflow_job_queue_evidence_incomplete"
-    assert result.measurements.runner_occupancy.known_value_ms == 120_000
-    assert result.measurements.attempt_wall.quality == "unknown"
-    assert result.measurements.attempt_wall.known_value_ms is None
-    assert result.measurements.attempt_wall.reason_code == "attempt_wall_evidence_incomplete"
+    measured = result.measurements
+    aggregates = (measured.queue, measured.runner_occupancy, measured.attempt_wall)
+    assert [item.quality for item in aggregates] == ["exact"] * 3
+    assert [item.known_value_ms for item in aggregates] == [60_000, 120_000, 180_000]
+    assert [item.total_job_count for item in aggregates] == [1, 1, 1]
 
 
 @pytest.mark.parametrize(

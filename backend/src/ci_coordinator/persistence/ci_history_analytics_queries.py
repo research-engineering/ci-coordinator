@@ -17,7 +17,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql.elements import ColumnElement
-from sqlalchemy.sql.selectable import Select, Subquery
+from sqlalchemy.sql.selectable import CTE, Select, Subquery
 
 from ci_coordinator.ci_economics.archive_analytics_models import (
     MAX_ANALYTICS_ATTEMPTS,
@@ -38,7 +38,8 @@ from ci_coordinator.persistence._schema_ci_history_control import (
 from ci_coordinator.persistence.ci_history_state_store import history_scope_predicate
 
 
-def analytics_attempts(query: AnalyticsQuery) -> Subquery:
+def analytics_attempts(query: AnalyticsQuery) -> CTE:
+    """Select the attempts of one query; every aggregate of a statement shares this one scan."""
     table = ci_history_attempts
     header = _canonical_json(table.c.header_canonical)
     statement = select(
@@ -68,12 +69,11 @@ def analytics_attempts(query: AnalyticsQuery) -> Subquery:
     return (
         statement.order_by(table.c.run_created_at, table.c.workflow_run_id, table.c.run_attempt)
         .limit(MAX_ANALYTICS_ATTEMPTS + 1)
-        .subquery("analytics_attempts")
+        .cte("analytics_attempts")
     )
 
 
-def analytics_population(query: AnalyticsQuery) -> Select[tuple[int, int, int, int, int, int]]:
-    attempts = analytics_attempts(query)
+def analytics_population(attempts: CTE) -> Select[tuple[int, int, int, int, int, int]]:
     return select(
         func.count().label("attempts"),
         func.count(func.distinct(attempts.c.workflow_run_id)).label("runs"),
@@ -86,12 +86,11 @@ def analytics_population(query: AnalyticsQuery) -> Select[tuple[int, int, int, i
     ).select_from(attempts)
 
 
-def analytics_definitions(query: AnalyticsQuery) -> Select[tuple[int, int]]:
+def analytics_definitions(query: AnalyticsQuery, attempts: CTE) -> Select[tuple[int, int]]:
     """Count workflows with several definitions and those whose definition changed in the period.
 
     Several triggers that occur in both halves of the period are one steady workload, not a change.
     """
-    attempts = analytics_attempts(query)
     middle = query.created_from + (query.created_until - query.created_from) / 2
     versions = func.count(func.distinct(attempts.c.workflow_blob_sha))
     events = func.count(func.distinct(attempts.c.event))
@@ -195,10 +194,9 @@ def analytics_collection_incomplete(query: AnalyticsQuery) -> ColumnElement[bool
 
 
 def analytics_daily(
-    query: AnalyticsQuery, mapping: PurposeMapping | None
+    query: AnalyticsQuery, mapping: PurposeMapping | None, attempts: CTE
 ) -> Select[tuple[object, ...]]:
-    attempts = analytics_attempts(query)
-    totals = analytics_job_aggregates(query, mapping).subquery("job_totals")
+    totals = analytics_job_aggregates(query, mapping, attempts).subquery("job_totals")
     population = attempts.c.population
     admitted = population != "conflict"
     day = func.date_trunc("day", attempts.c.run_created_at, "UTC")
@@ -251,8 +249,7 @@ def analytics_daily(
     )
 
 
-def analytics_job_count(query: AnalyticsQuery) -> Select[tuple[int]]:
-    attempts = analytics_attempts(query)
+def analytics_job_count(attempts: CTE) -> Select[tuple[int]]:
     jobs = ci_history_jobs
     bounded = (
         select(jobs.c.provider_job_id)
@@ -264,9 +261,8 @@ def analytics_job_count(query: AnalyticsQuery) -> Select[tuple[int]]:
 
 
 def analytics_job_aggregates(
-    query: AnalyticsQuery, mapping: PurposeMapping | None
+    query: AnalyticsQuery, mapping: PurposeMapping | None, attempts: CTE
 ) -> Select[tuple[object, ...]]:
-    attempts = analytics_attempts(query)
     raw_jobs = ci_history_jobs
     jobs = (
         select(
@@ -371,7 +367,7 @@ def _recorded(
     )
 
 
-def _job_join(attempts: Subquery) -> ColumnElement[bool]:
+def _job_join(attempts: CTE) -> ColumnElement[bool]:
     return and_(
         *(
             ci_history_jobs.c[name] == attempts.c[name]

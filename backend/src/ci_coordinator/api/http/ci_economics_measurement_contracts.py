@@ -41,7 +41,7 @@ class EconomicsMeasurementsResponse(ResponseModel):
     recorded_at: datetime
     retain_until: datetime
     snapshot_digest: Digest
-    definition_version: Literal["ci-economics-measurement/v1"]
+    definition_version: Literal["ci-economics-measurement/v2"]
     observation_set_hash: Digest
     queue: CiEconomicsDurationResponse
     runner_occupancy: CiEconomicsDurationResponse

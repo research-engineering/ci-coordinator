@@ -30,7 +30,7 @@ from ci_coordinator.persistence.ci_history_unit_of_work import PostgresHistoryUn
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.schema import audit_events
 
-from ._history_support import history_command, history_store
+from ._history_support import archive_another_run, history_command, history_store
 from .test_history_detail_cleanup import _seed_details
 
 pytestmark = pytest.mark.persistence
@@ -132,7 +132,9 @@ def test_preview_and_explicit_erasure_preserve_statistics_and_replay_exact_recei
                     current.usage.canonical_bytes
                     == original.usage.canonical_bytes - preview.released_bytes
                 )
-            assert await store.preview_retention(selection) is None
+            repeated = await store.preview_retention(selection)
+            assert repeated is not None and repeated.deleted_details == 0
+            assert repeated.review_digest != preview.review_digest
         finally:
             await runtime.dispose()
             await admin.dispose()
@@ -282,6 +284,50 @@ def test_retention_failures_rollback_even_when_caught_inside_transaction(
     asyncio.run(scenario())
 
 
+def test_import_of_another_run_does_not_invalidate_a_reviewed_erasure(
+    postgres_database_url: str, runtime_postgres_database_url: str
+) -> None:
+    async def scenario() -> None:
+        admin = create_postgres_engine(postgres_database_url)
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            original = await _seed_details(admin, runtime, due=False)
+            store = TransactionalHistoryReadStore(lambda: PostgresHistoryUnitOfWork(runtime))
+            async with admin.connect() as connection:
+                cutoff = (await history_database_time(connection)).isoformat()
+            selection = _selection(original, cutoff)
+            await archive_another_run(runtime, original.scope, 306)
+            preview = await store.preview_retention(selection)
+            assert preview is not None and preview.deleted_details == 2
+            await archive_another_run(runtime, original.scope, 307)
+            command = ApplyHistoryRetention(
+                selection=selection,
+                reviewedDigest=preview.review_digest,
+                operationId="erase-during-import",
+                actor="operator",
+            )
+            receipt = await store.apply_retention(command)
+            assert receipt.outcome == "committed" and receipt.preview == preview
+            assert receipt.data_revision == original.data_revision + 3
+            await archive_another_run(runtime, original.scope, 308)
+            replay = await store.apply_retention(command)
+            assert replay.outcome == "replayed"
+            assert replay.data_revision == receipt.data_revision
+            async with admin.connect() as connection:
+                assert (
+                    await connection.execute(select(details.c.workflow_run_id))
+                ).scalars().all() == [305]
+                current = await load_history_dataset(connection, original.scope)
+                assert current is not None and current.usage.attempts == 6
+            ahead = _selection(original, cutoff, dataRevision=current.data_revision + 1)
+            assert await store.preview_retention(ahead) is None
+        finally:
+            await runtime.dispose()
+            await admin.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_cutoff_and_competing_cleanup_cannot_broaden_a_preview(
     postgres_database_url: str,
     runtime_postgres_database_url: str,
@@ -323,7 +369,7 @@ def test_cutoff_and_competing_cleanup_cannot_broaden_a_preview(
                     actor="operator",
                 )
             )
-            assert result.outcome == "revision_conflict" and result.preview is None
+            assert result.outcome == "review_conflict" and result.preview is None
         finally:
             await runtime.dispose()
             await admin.dispose()

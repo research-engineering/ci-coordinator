@@ -1,12 +1,11 @@
 from __future__ import annotations
 
+from typing import Final
+
 from ci_coordinator.ci_economics.ports import ProviderAttemptDeferred
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.integrations.github._routes import GitHubRepository, repository_id_path
 from ci_coordinator.integrations.github.actions_client import ActionsClient
-from ci_coordinator.integrations.github.app_transport_profile import (
-    GITHUB_MAXIMUM_RESPONSE_BODY_BYTES,
-)
 from ci_coordinator.integrations.github.contracts import (
     GitHubIncomplete,
     GitHubOutcome,
@@ -17,6 +16,8 @@ from ci_coordinator.integrations.github.reconciliation_observer_decoding import 
 from ci_coordinator.integrations.github.reconciliation_observer_pagination import (
     terminal_pagination,
 )
+
+MAX_ECONOMICS_RESPONSE_BYTES: Final = 1_048_576
 
 
 async def load_economics_repository(
@@ -46,6 +47,7 @@ def bound_economics_response(
     api_version: str,
     query: tuple[GitHubQueryParameter, ...] = (),
     paginated: bool = False,
+    maximum_bytes: int = MAX_ECONOMICS_RESPONSE_BYTES,
 ) -> bytes | ProviderAttemptDeferred:
     if not isinstance(outcome, GitHubSuccess) and not (
         paginated and isinstance(outcome, GitHubIncomplete)
@@ -63,11 +65,6 @@ def bound_economics_response(
     ):
         return ProviderAttemptDeferred("provider_binding_mismatch")
     body = outcome.response.body
-    maximum_bytes = (
-        GITHUB_MAXIMUM_RESPONSE_BODY_BYTES
-        if operation == "actions.list_repository_workflow_runs"
-        else 1_048_576
-    )
     if (
         (not paginated and not terminal_pagination(outcome.response.pagination))
         or outcome.response.status != 200

@@ -327,6 +327,32 @@ test("retention preview and exact replay preserve reviewed effects", async () =>
 });
 
 test.each([
+  [6, "ready"],
+  [9, "ready"],
+  [5, "invalid-response"],
+  [null, "invalid-response"],
+] as const)("a retention receipt at data revision %s is %s", async (dataRevision, kind) => {
+  const reviewed = retentionPreview();
+  const command = {
+    selection: reviewed.preview.selection,
+    reviewedDigest: reviewed.reviewedDigest,
+    operationId: "operation",
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        outcome: "committed",
+        operationId: "operation",
+        preview: reviewed.preview,
+        dataRevision,
+      }),
+    ),
+  );
+  expect((await applyArchiveRetention(command, reviewed, "c".repeat(43))).kind).toBe(kind);
+});
+
+test.each([
   { releasedBytes: 1 },
   { deletedDetails: 1 },
   { statisticsPreserved: false },

@@ -129,6 +129,10 @@ Each source is revalidated before transferring its hint. Source fingerprint,
 independent query columns, canonical body and retained lifetime must agree.
 No SQL transaction spans provider I/O.
 
+The joined source table belongs to the economics evidence capability, not to
+the archive. Before a transfer reads it, the same fenced transaction must also
+admit that capability. Archive reads and other history work do not require it.
+
 Use generation-based pending indexes, with separate scope and scope/workflow
 access paths. An initial pending generation is zero; transferred generation
 is a positive exact dataset generation. Query only pending generations below
@@ -301,8 +305,10 @@ separate volatile clock calls would lose the single-instant predicate.
 Configuration revision changes on policy/state commands; data revision changes
 on statistical, detail or gap mutations. Scan revision changes on progress and
 lease transitions. Previewing existing-data policy application or erasure binds
-generation and both dataset revisions. Do not use unchanged configuration
-revision as evidence that the affected record population is unchanged.
+generation, the exact configuration revision and a digest of every selected
+record; the data revision is only a lower bound. Do not use unchanged
+configuration revision as evidence that the affected record population is
+unchanged.
 
 Changing quotas, detail policy or pause state preserves the current historical
 checkpoint, while clearing its old lease and rebinding the new configuration
@@ -317,8 +323,9 @@ The closed configuration command requires an initial lower bound exactly when
 the expected revision is zero. A rescan applies only to an existing dataset.
 This relation is a data-boundary invariant; Pydantic rejects inconsistent
 requests before persistence. An otherwise valid initial lower bound later
-than trusted database time returns `invalid_population`, without an audit or
-configuration write. Neither invalid case is a storage-availability failure.
+than trusted database time, or an initial or extended bound earlier than
+2018-01-01, returns `invalid_population`, without an audit or configuration
+write. Neither invalid case is a storage-availability failure.
 
 ### Historical Repair Handoff
 

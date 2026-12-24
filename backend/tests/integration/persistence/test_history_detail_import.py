@@ -92,10 +92,10 @@ async def _claim_attempt(
     configured = await store.configure_history(command)
     assert isinstance(configured, HistoryConfigured)
     page_claim = await store.claim_history(worker_id="a" * 64)
-    assert page_claim is not None
+    assert isinstance(page_claim, tuple)
     assert await store.record_history_page(page_claim[1], history_page(page_claim[1])) == "applied"
     attempt_claim = await store.claim_history(worker_id="a" * 64)
-    assert attempt_claim is not None
+    assert isinstance(attempt_claim, tuple)
     return attempt_claim
 
 
@@ -312,13 +312,13 @@ def test_detail_import_rolls_back_before_expired_terminal_lease_cas(
                     )
                 )
             page_claim = await store.claim_history(worker_id="a" * 64)
-            assert page_claim is not None
+            assert isinstance(page_claim, tuple)
             assert (
                 await store.record_history_page(page_claim[1], history_page(page_claim[1]))
                 == "applied"
             )
             claimed = await store.claim_history(worker_id="a" * 64)
-            assert claimed is not None and claimed[1].state.lease is not None
+            assert isinstance(claimed, tuple) and claimed[1].state.lease is not None
             lease = claimed[1].state.lease
             async with admin.connect() as clock:
                 shift = lease.expires_at - await history_database_time(clock) - timedelta(seconds=4)

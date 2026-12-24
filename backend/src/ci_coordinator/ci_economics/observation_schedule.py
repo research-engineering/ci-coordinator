@@ -96,7 +96,9 @@ def prepare_observation_cycle(
         return None
     end = now.replace(microsecond=0)
     lower = end - timedelta(seconds=MAX_DISCOVERY_WINDOW_SECONDS)
-    if state.cursor is not None and state.cursor.window.created_from >= lower:
+    # A rescan starts exactly at the moving age boundary, so a window stays readable
+    # until all of it has aged out; registration rejects each source that aged out.
+    if state.cursor is not None and state.cursor.window.created_through >= lower:
         return ObservationCyclePreparation(state, None)
     if state.cursor is not None:
         start = state.cursor.window.created_from

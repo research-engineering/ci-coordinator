@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.engine import RowMapping
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ci_coordinator.ci_economics.analytics_configuration import PurposeSettingsQuery
@@ -30,6 +30,8 @@ from ci_coordinator.persistence.ci_history_control_codec import decode_history_d
 from ci_coordinator.persistence.ci_history_state_store import load_history_dataset
 from ci_coordinator.persistence.ci_history_unit_of_work import PostgresPurposeUnitOfWork
 from ci_coordinator.persistence.errors import PersistenceError
+
+_QUERY_CANCELED = "57014"
 
 
 class TransactionalHistoryAnalyticsStore:
@@ -69,7 +71,13 @@ async def _read_snapshot(
     mapping = settings.mapping
     if mapping is None and query.purpose not in {None, "unknown"}:
         return AnalyticsUnavailable(reason="purpose_mapping_unavailable")
-    rows = (await connection.execute(analytics_snapshot_rows(query, mapping))).mappings().all()
+    try:
+        rows = (await connection.execute(analytics_snapshot_rows(query, mapping))).mappings().all()
+    except DBAPIError as error:
+        # Only the statement timeout cancels this query: the selection is too large, not lost.
+        if getattr(error.orig, "sqlstate", None) != _QUERY_CANCELED:
+            raise
+        return AnalyticsUnavailable(reason="query_budget_exceeded")
     if not rows:
         return AnalyticsUnavailable(reason="dataset_unavailable")
     if len(rows) > 366:

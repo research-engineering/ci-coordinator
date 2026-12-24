@@ -127,7 +127,7 @@ def test_schedule_inside_a_repeated_local_hour_is_claimed(
                     .where(ci_history_scans.c.lane == state.lane)
                     .values(**encode_history_scan(replace(state, next_attempt_at=_REPEATED_HOUR)))
                 )
-            assert await store.claim_history(worker_id="a" * 64) is not None
+            assert isinstance(await store.claim_history(worker_id="a" * 64), tuple)
         finally:
             await engine.dispose()
             await owner.dispose()

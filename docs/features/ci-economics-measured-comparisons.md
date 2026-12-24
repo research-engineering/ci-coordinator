@@ -388,7 +388,7 @@ command line, environment, token or arbitrary metric label is stored.
 |-------------------------|-----------------------------------------------------------------|----------------------------------------------------------------------|
 | Attempt wall time       | Exact provider timestamps for the declared attempt boundary     | Elapsed time, including only the declared boundary                   |
 | Job queue delay         | Provider/webhook timestamps with consistent identity and clocks | Unknown if the creation timestamp is unavailable                     |
-| Runner occupancy        | Sum of admitted job execution intervals                         | Not CPU utilization or billing                                       |
+| Runner occupancy        | Sum of job execution intervals that belong to this attempt      | Partial if jobs repeat an earlier attempt; not CPU or billing        |
 | Allocated-core time     | Occupancy and declared constant resource allocation             | Capacity estimate, never consumed CPU                                |
 | Command CPU             | Instrumented waited child-process accounting                    | Excludes unaccounted descendants, services and other steps           |
 | Isolated cgroup CPU     | Before/after counters for the same exclusive cgroup             | Requires unchanged counter domain and reset detection                |
@@ -639,9 +639,9 @@ evidence is 503. The existing shared read bulkhead, absolute deadline and
 no-store policy apply. The current query port and read service are sufficient;
 a second pass-through service would not establish a new boundary.
 
-Queue, occupancy and wall duration depend on exact provider jobs and webhook
-observations, not a reconciliation contract. Both source types therefore use
-one derivation returning `AttemptMeasurements`: the existing definition, three
+Queue, occupancy and wall duration depend on exact provider jobs and optional
+webhook observations, not a reconciliation contract. Both source types therefore
+use one derivation returning `AttemptMeasurements`: the existing definition, three
 aggregates, equal job cardinality, all-or-none conflict and observation digest.
 The v1 facade still requires its exact legacy snapshot and returns unchanged
 fields. Independent provider evidence can use the shared calculation without

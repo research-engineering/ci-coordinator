@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import pytest
 
 from ci_coordinator.ci_economics.discovery import (
+    DiscoveryPageBeyondPopulation,
     ProviderObservationPage,
     ProviderRunDiscoveryPage,
     RunDiscoveryWindow,
@@ -23,7 +24,13 @@ def _discover(
     page: GitHubResponse,
     *,
     observation: bool = True,
-) -> tuple[ProviderRunDiscoveryPage | ProviderObservationPage | ProviderAttemptDeferred, Provider]:
+) -> tuple[
+    ProviderRunDiscoveryPage
+    | ProviderObservationPage
+    | DiscoveryPageBeyondPopulation
+    | ProviderAttemptDeferred,
+    Provider,
+]:
     provider = Provider([response(repository()), page])
     adapter = GitHubCiEconomicsSources(provider)
     result = asyncio.run(

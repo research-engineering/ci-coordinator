@@ -50,7 +50,7 @@ export function ObservationWorkflowPicker({
                     />
                     <span>
                       <strong>{workflow.name}</strong>
-                      <code>{workflow.path}</code>
+                      {workflow.path.trim() ? <code>{workflow.path}</code> : <small>No path</small>}
                       <small>
                         #{workflow.workflowId} / {workflow.state}
                       </small>

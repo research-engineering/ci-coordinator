@@ -225,14 +225,16 @@ def test_queries_are_closed_and_bounded(path: str, code: int) -> None:
     assert response.status_code == code and not use_case.mock_calls
 
 
-@pytest.mark.parametrize("page", [1, 2])
-def test_workflow_catalogue_projects_exact_provider_id_and_page_without_mutation(page: int) -> None:
+@pytest.mark.parametrize(("page", "path"), [(1, "dynamic/build"), (2, "dynamic/build"), (1, "")])
+def test_workflow_catalogue_projects_exact_provider_id_and_page_without_mutation(
+    page: int, path: str
+) -> None:
     use_case = AsyncMock(spec=CiObservationUseCase)
     use_case.workflows.return_value = ObservationWorkflowPage(
         SCOPE,
         page,
         (page - 1) * 100 + 1,
-        (ObservationWorkflowChoice(300, "Full Check", "dynamic/build", "active"),),
+        (ObservationWorkflowChoice(300, "Full Check", path, "active"),),
         "exhausted",
     )
     with TestClient(_app(use_case, integrity=False)) as client:
@@ -245,9 +247,7 @@ def test_workflow_catalogue_projects_exact_provider_id_and_page_without_mutation
         "pageNumber": page,
         "providerTotal": (page - 1) * 100 + 1,
         "termination": "exhausted",
-        "items": [
-            {"workflowId": 300, "name": "Full Check", "path": "dynamic/build", "state": "active"}
-        ],
+        "items": [{"workflowId": 300, "name": "Full Check", "path": path, "state": "active"}],
     }
     use_case.workflows.assert_awaited_once_with(
         actor=human_principal().actor_id, scope=SCOPE, page_number=page

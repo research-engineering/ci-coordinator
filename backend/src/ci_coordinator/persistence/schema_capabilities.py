@@ -690,6 +690,12 @@ def ci_history_requirements(profile: CompatibilityProfile) -> tuple[CapabilityDe
     )
 
 
+def ci_history_delivery_source_requirements(
+    profile: CompatibilityProfile,
+) -> tuple[CapabilityDeclaration, ...]:
+    return required_capabilities(profile, (CI_ECONOMICS_EVIDENCE_V4.declaration(),))
+
+
 def webhook_ingestion_requirements(
     profile: CompatibilityProfile,
 ) -> tuple[CapabilityDeclaration, ...]:
@@ -754,6 +760,7 @@ def connected_runtime_requirements(
         *production_cutover_requirements(profile),
         *ci_observation_requirements(profile),
         *ci_history_requirements(profile),
+        *ci_history_delivery_source_requirements(profile),
         ANALYTICS_PURPOSE_SETTINGS.declaration(),
         *workbench_read_requirements(profile),
     }

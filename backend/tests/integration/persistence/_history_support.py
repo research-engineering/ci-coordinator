@@ -5,7 +5,14 @@ from ci_coordinator.ci_economics.discovery import ProviderObservationPage, Provi
 from ci_coordinator.ci_economics.history_commands import ConfigureHistory
 from ci_coordinator.ci_economics.history_scan import HistoryClaim
 from ci_coordinator.ci_economics.sources import ProviderRunCollectionSource
+from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.persistence.ci_history_adapters import TransactionalHistoryStore
+from ci_coordinator.persistence.ci_history_state_store import (
+    history_database_time,
+    load_history_dataset,
+    lock_history_scope,
+)
+from ci_coordinator.persistence.ci_history_statistics_store import store_history_statistics
 from ci_coordinator.persistence.ci_history_unit_of_work import PostgresHistoryUnitOfWork
 
 
@@ -45,3 +52,18 @@ def history_page(claim: HistoryClaim) -> ProviderObservationPage:
         ),
         (statistics.workflow_id,),
     )
+
+
+async def archive_another_run(engine: AsyncEngine, scope: RepositoryScope, run_id: int) -> None:
+    """Archive one more completed run, as an import does between two administrator requests."""
+    source = archived_statistics()
+    source = source.model_copy(
+        update={"attempt": source.attempt.model_copy(update={"workflow_run_id": run_id})}
+    )
+    async with engine.begin() as connection:
+        await lock_history_scope(connection, scope)
+        dataset = await load_history_dataset(connection, scope, locked=True)
+        assert dataset is not None
+        now = await history_database_time(connection)
+        _, outcome = await store_history_statistics(connection, dataset, source, now=now)
+        assert outcome == "recorded"

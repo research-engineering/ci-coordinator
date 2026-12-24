@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import cast
 
@@ -283,6 +284,42 @@ def test_profile_rejects_duplicate_json_keys(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="duplicate key: schemaVersion"):
         load_control_plane_profile(tmp_path, Path("profile.json"))
+
+
+_OPTIONAL_EVENTS = {"workflow_job"}
+_EVENT_DOCUMENTS = (
+    ("docs/how-to/deploy-container.md", "Subscribe only to ", "Leave `workflow_job` unsubscribed."),
+    (
+        "docs/architecture/cross-cutting/organization-control-plane.md",
+        "event set is exactly ",
+        "`workflow_job` is deliberately absent",
+    ),
+)
+
+
+def test_app_event_subscription_covers_every_required_ingestion_family() -> None:
+    ingestion = json.loads(
+        (
+            REPO_ROOT / "docs/specs/ci-coordinator-runtime/webhook-ingestion-profile.v2.json"
+        ).read_bytes()
+    )
+
+    assert _subscribed_events() == set(ingestion["eventActions"]) - {"ping"} - _OPTIONAL_EVENTS
+
+
+@pytest.mark.parametrize(("path", "opening", "optional"), _EVENT_DOCUMENTS)
+def test_documented_app_events_match_the_profile(path: str, opening: str, optional: str) -> None:
+    text = " ".join((REPO_ROOT / path).read_text(encoding="utf-8").split())
+    listed = text.split(opening, 1)[1].split(".", 1)[0]
+
+    assert set(re.findall(r"`([a-z_]+)`", listed)) == _subscribed_events()
+    assert optional in text
+
+
+def _subscribed_events() -> set[str]:
+    github_app = cast(dict[str, object], _profile_document()["githubApp"])
+    current = cast(dict[str, object], github_app["currentPermissionProfile"])
+    return set(cast(list[str], current["events"]))
 
 
 def _profile_document() -> dict[str, object]:

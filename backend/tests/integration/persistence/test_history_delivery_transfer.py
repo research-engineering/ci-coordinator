@@ -5,7 +5,7 @@ from typing import Literal
 
 import pytest
 from ci_economics.archive_factories import ARCHIVE_TIME, archived_statistics
-from sqlalchemy import DateTime, delete, event, func, insert, literal, select, update
+from sqlalchemy import DateTime, delete, event, func, insert, literal, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from ci_coordinator.ci_economics.history_attempts import HistoryAttemptCursor
@@ -21,6 +21,7 @@ from ci_coordinator.github_ingestion import DeliveryClaimed, DeliveryDuplicate
 from ci_coordinator.persistence import ci_history_delivery_transfer as transfer
 from ci_coordinator.persistence.ci_history_recheck_codec import encode_history_recheck
 from ci_coordinator.persistence.connection import create_postgres_engine
+from ci_coordinator.persistence.errors import DatabaseCapabilityUnavailable
 from ci_coordinator.persistence.schema import (
     ci_history_attempts,
     ci_history_delivery_inbox,
@@ -312,6 +313,42 @@ def test_busy_delivery_is_skipped_and_transfer_respects_its_bound(
                     == 3
                 )
         finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_transfer_requires_the_admitted_schema_of_its_webhook_sources(
+    runtime_postgres_database_url: str, postgres_database_url: str
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        store = history_store(engine)
+        command = history_command()
+        table = "ALTER TABLE ci_coordinator.ci_workflow_observations"
+        try:
+            configured = await store.configure_history(command)
+            assert isinstance(configured, HistoryConfigured)
+            assert isinstance(
+                await ingest_workflow_observation(
+                    engine, workflow_observation("pending", await database_now(engine))
+                ),
+                DeliveryClaimed,
+            )
+            async with admin.begin() as connection:
+                await connection.execute(text(f"{table} ADD COLUMN drift_probe integer"))
+            try:
+                with pytest.raises(CiEconomicsStoreUnavailable) as failure:
+                    await store.transfer_deliveries(command.scope)
+                assert isinstance(failure.value.__cause__, DatabaseCapabilityUnavailable)
+                assert (await store.history_status(command.scope)).dataset == configured.snapshot
+            finally:
+                async with admin.begin() as connection:
+                    await connection.execute(text(f"{table} DROP COLUMN drift_probe"))
+            assert (await store.transfer_deliveries(command.scope)).transferred_count == 1
+        finally:
+            await admin.dispose()
             await engine.dispose()
 
     asyncio.run(scenario())

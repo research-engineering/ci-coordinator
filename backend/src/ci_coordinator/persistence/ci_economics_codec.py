@@ -14,9 +14,11 @@ from ci_coordinator.ci_economics import (
 )
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.github_ingestion.events import (
+    MAX_WORKFLOW_OBSERVATION_BYTES,
     DurableWorkflowObservation,
     NormalizedWorkflowJobEvent,
     NormalizedWorkflowRunEvent,
+    workflow_observation_mapping,
 )
 from ci_coordinator.kernel import hash_object
 from ci_coordinator.persistence.canonical_row import (
@@ -25,8 +27,6 @@ from ci_coordinator.persistence.canonical_row import (
     require_digest,
     require_exact_keys,
 )
-
-_MAX_OBSERVATION_CANONICAL_BYTES = 16_384
 
 
 class CiEconomicsCodecError(ValueError):
@@ -39,16 +39,15 @@ def encode_workflow_observation(
     delivery_id: str,
 ) -> dict[str, object]:
     if type(event) is NormalizedWorkflowJobEvent:
-        mapping = _job_event_mapping(event)
         provider_job_id: int | None = event.workflow_job_id
     elif type(event) is NormalizedWorkflowRunEvent and event.action == "completed":
-        mapping = _run_event_mapping(event)
         provider_job_id = None
     else:
         raise CiEconomicsCodecError("only completed workflow observations are durable")
+    mapping = workflow_observation_mapping(event)
     canonical = encode_canonical_object(
         mapping,
-        maximum_bytes=_MAX_OBSERVATION_CANONICAL_BYTES,
+        maximum_bytes=MAX_WORKFLOW_OBSERVATION_BYTES,
         context="CI workflow observation",
     )
     semantic_mapping = (
@@ -73,7 +72,7 @@ def decode_workflow_job_observation(row: dict[str, object]) -> WorkflowJobFact:
         raise CiEconomicsCodecError("stored observation is not a workflow job")
     mapping = decode_canonical_object(
         row.get("observation_canonical_json"),
-        maximum_bytes=_MAX_OBSERVATION_CANONICAL_BYTES,
+        maximum_bytes=MAX_WORKFLOW_OBSERVATION_BYTES,
         context="CI workflow observation",
     )
     require_exact_keys(
@@ -151,35 +150,6 @@ def decode_workflow_job_observation(row: dict[str, object]) -> WorkflowJobFact:
     return fact
 
 
-def _job_event_mapping(event: NormalizedWorkflowJobEvent) -> dict[str, object]:
-    return {
-        "schemaVersion": "ci-workflow-job-observation/v1",
-        "installationId": event.repository.installation_id,
-        "repositoryId": event.repository.repository_id,
-        "workflowRunId": event.workflow_run_id,
-        "runAttempt": event.run_attempt,
-        "headSha": event.head_sha,
-        "providerJobId": event.workflow_job_id,
-        "name": event.job_name,
-        "status": event.status,
-        "conclusion": event.conclusion,
-        "createdAt": _format_instant(event.created_at),
-        "startedAt": _format_instant(event.started_at),
-        "completedAt": _format_instant(event.completed_at),
-        "labels": list(event.labels),
-        "runner": (
-            None
-            if event.runner is None
-            else {
-                "runnerId": event.runner.runner_id,
-                "runnerName": event.runner.runner_name,
-                "runnerGroupId": event.runner.runner_group_id,
-                "runnerGroupName": event.runner.runner_group_name,
-            }
-        ),
-    }
-
-
 def _job_fact_mapping(event: NormalizedWorkflowJobEvent) -> dict[str, object]:
     return {
         "attempt": {
@@ -208,29 +178,6 @@ def _job_fact_mapping(event: NormalizedWorkflowJobEvent) -> dict[str, object]:
                 event.runner.runner_group_name,
             ).canonical_mapping()
         ),
-    }
-
-
-def _run_event_mapping(event: NormalizedWorkflowRunEvent) -> dict[str, object]:
-    if event.created_at is None or event.run_started_at is None or event.updated_at is None:
-        raise CiEconomicsCodecError("completed workflow run requires complete timestamps")
-    return {
-        "schemaVersion": "ci-workflow-run-observation/v1",
-        "installationId": event.repository.installation_id,
-        "repositoryId": event.repository.repository_id,
-        "workflowRunId": event.workflow_run_id,
-        "runAttempt": event.run_attempt,
-        "workflowId": event.workflow_id,
-        "workflowFile": event.workflow_file,
-        "workflowName": event.workflow_name,
-        "headBranch": event.head_branch,
-        "headSha": event.head_sha,
-        "workflowEvent": event.workflow_event,
-        "status": event.status,
-        "conclusion": event.conclusion,
-        "createdAt": _format_instant(event.created_at),
-        "runStartedAt": _format_instant(event.run_started_at),
-        "updatedAt": _format_instant(event.updated_at),
     }
 
 

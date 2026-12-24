@@ -38,13 +38,13 @@ def test_partial_import_refines_without_resetting_clocks_or_double_charging(
             first_import = None
             for cycle, statistics in enumerate((partial, complete)):
                 page_claim = await adapter.claim_history(worker_id="a" * 64)
-                assert page_claim is not None
+                assert isinstance(page_claim, tuple)
                 assert (
                     await adapter.record_history_page(page_claim[1], history_page(page_claim[1]))
                     == "applied"
                 )
                 attempt_claim = await adapter.claim_history(worker_id="a" * 64)
-                assert attempt_claim is not None
+                assert isinstance(attempt_claim, tuple)
                 assert (
                     await adapter.record_history_statistics(attempt_claim[1], statistics)
                     == "applied"
@@ -119,13 +119,15 @@ def test_historical_import_and_rescan_preserve_one_contribution_and_its_first_im
             first_usage = None
             for cycle in range(2):
                 page_claim = await adapter.claim_history(worker_id="a" * 64)
-                assert page_claim is not None and page_claim[1].state.checkpoint.pending is None
+                assert (
+                    isinstance(page_claim, tuple) and page_claim[1].state.checkpoint.pending is None
+                )
                 assert (
                     await adapter.record_history_page(page_claim[1], history_page(page_claim[1]))
                     == "applied"
                 )
                 attempt_claim = await adapter.claim_history(worker_id="a" * 64)
-                assert attempt_claim is not None
+                assert isinstance(attempt_claim, tuple)
                 assert (
                     await adapter.record_history_statistics(attempt_claim[1], statistics)
                     == "applied"
@@ -197,13 +199,13 @@ def test_byte_capacity_blocks_atomic_contribution_until_a_quota_change_resumes_t
         try:
             assert isinstance(await adapter.configure_history(low_quota), HistoryConfigured)
             page_claim = await adapter.claim_history(worker_id="a" * 64)
-            assert page_claim is not None
+            assert isinstance(page_claim, tuple)
             assert (
                 await adapter.record_history_page(page_claim[1], history_page(page_claim[1]))
                 == "applied"
             )
             attempt_claim = await adapter.claim_history(worker_id="a" * 64)
-            assert attempt_claim is not None
+            assert isinstance(attempt_claim, tuple)
             assert (
                 await adapter.record_history_statistics(attempt_claim[1], archived_statistics())
                 == "capacity_reached"
@@ -232,7 +234,7 @@ def test_byte_capacity_blocks_atomic_contribution_until_a_quota_change_resumes_t
             assert isinstance(await adapter.configure_history(raised), HistoryConfigured)
             resumed = await adapter.claim_history(worker_id="a" * 64)
             assert (
-                resumed is not None
+                isinstance(resumed, tuple)
                 and resumed[1].state.checkpoint == attempt_claim[1].state.checkpoint
             )
             assert (

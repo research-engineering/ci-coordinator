@@ -117,6 +117,39 @@ test("server refusal is visible without an empty success chart", async () => {
   expect(screen.queryByRole("figure", { name: "Retained runner usage" })).not.toBeInTheDocument();
 });
 
+test("a forecast refused for sparse days names the minimum and the days that reach it", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/history")) return Response.json(historyStatus());
+      if (url.pathname.endsWith("/analytics/settings"))
+        return Response.json({
+          outcome: "available",
+          snapshot: purposeSnapshot(),
+          unavailable: null,
+        });
+      const query = analyticsQuerySchema.parse({
+        installationId: 1,
+        repositoryId: 1,
+        generation: 1,
+        createdFrom: url.searchParams.get("createdFrom"),
+        createdUntil: url.searchParams.get("createdUntil"),
+      });
+      const report = analyticsReport(query);
+      report.forecast.reason = "insufficient_daily_samples";
+      report.forecast.usableDays = report.buckets.length - 1;
+      return Response.json({ outcome: "available", report, unavailable: null });
+    }),
+  );
+  render(<AnalyticsPanel scope={scope} onHistory={vi.fn()} />);
+  const forecast = await screen.findByRole("region", { name: "Usage forecast" });
+  expect(forecast).toHaveTextContent(
+    /needs at least 3 measured jobs on every day; (\d+) of (\d+) days have them/,
+  );
+  expect(forecast).not.toHaveTextContent(/measurements are incomplete/);
+});
+
 test.each(["snapshot_changed", "network-failure"])(
   "header refresh retries the report after %s without changing filters",
   async (failure) => {

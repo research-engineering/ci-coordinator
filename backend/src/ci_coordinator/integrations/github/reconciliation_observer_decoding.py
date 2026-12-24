@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Final, cast
 
@@ -52,6 +52,7 @@ class ProviderJob:
     completed_at: datetime | None
     labels: tuple[str, ...]
     runner: RunnerIdentity
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +84,35 @@ def decode_repository(body: bytes) -> tuple[int, GitHubRepository] | None:
         return None
 
 
+def decode_attempt_status(
+    body: bytes,
+    *,
+    expected_repository_id: int,
+    expected_run_id: int,
+    expected_run_attempt: int,
+    expected_head_sha: str,
+) -> str | None:
+    """Decode the provider status of one exact run attempt."""
+    value = _json_object(body)
+    repository = _object(value.get("repository")) if value is not None else None
+    if value is None or repository is None:
+        return None
+    identity = (
+        _positive_safe_integer(repository.get("id")),
+        _positive_safe_integer(value.get("id")),
+        _positive_safe_integer(value.get("run_attempt")),
+        value.get("head_sha"),
+    )
+    if identity != (
+        expected_repository_id,
+        expected_run_id,
+        expected_run_attempt,
+        expected_head_sha,
+    ):
+        return None
+    return _non_empty_string(value.get("status"))
+
+
 def decode_job_page(
     body: bytes,
     *,
@@ -93,14 +123,22 @@ def decode_job_page(
     page = decode_job_page_facts(
         body, expected_run_id=expected_run_id, expected_head_sha=expected_head_sha
     )
-    if page is None or any(
-        job.started_at is not None
-        and job.completed_at is not None
-        and job.started_at > job.completed_at
-        for job in page.jobs
-    ):
+    if page is None:
         return None
-    return page
+    return JobPage(page.total_count, tuple(_withhold_foreign_interval(job) for job in page.jobs))
+
+
+def _withhold_foreign_interval(job: ProviderJob) -> ProviderJob:
+    """Keep only the creation time of a job whose reported times contradict each other.
+
+    A partial rerun repeats earlier jobs with their old interval and a later creation time.
+    A job that never started may report an end before its start. Neither interval belongs to
+    work of this attempt, and neither may hide the other jobs of the page.
+    """
+    known = [
+        value for value in (job.created_at, job.started_at, job.completed_at) if value is not None
+    ]
+    return job if known == sorted(known) else replace(job, started_at=None, completed_at=None)
 
 
 def decode_job_page_facts(
@@ -143,6 +181,7 @@ def _decode_job(
     name = _bounded_string(job.get("name"), MAX_JOB_NAME_CODE_POINTS)
     head_sha = _sha1(job.get("head_sha"))
     state = _decode_job_state(job.get("status"), job.get("conclusion"))
+    created_at = _timestamp_or_none(job.get("created_at"))
     started_at = _timestamp_or_none(job.get("started_at"))
     completed_at = _timestamp_or_none(job.get("completed_at"))
     labels = _labels(job.get("labels"))
@@ -153,6 +192,7 @@ def _decode_job(
         or name is None
         or head_sha != expected_head_sha
         or state is None
+        or created_at is _INVALID
         or started_at is _INVALID
         or completed_at is _INVALID
         or labels is None
@@ -171,6 +211,7 @@ def _decode_job(
         completed_at=admitted_completed_at,
         labels=labels,
         runner=runner,
+        created_at=cast(datetime | None, created_at),
     )
 
 
@@ -256,7 +297,7 @@ def _runner(job: dict[str, object]) -> RunnerIdentity | None:
         return None
     if runner_id == 0:
         runner_id, runner_name = None, None
-    if runner_group_id == 0:
+    if runner_group_id is None or runner_group_id == 0:
         runner_group_id, runner_group_name = None, None
     try:
         return RunnerIdentity(

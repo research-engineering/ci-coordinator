@@ -285,6 +285,7 @@ _HISTORY_ITEM_OUTCOMES: Final = frozenset(
         "claim_lost",
         "capacity_reached",
         "aborted",
+        "busy",
         "none_due",
         "recovered",
         "store_unavailable",
@@ -294,6 +295,7 @@ _HISTORY_ITEM_OUTCOMES: Final = frozenset(
 _HISTORY_PROVIDER_OUTCOMES: Final = frozenset(
     {
         "page",
+        "population_shrunk",
         "complete",
         "partial",
         "unavailable",

@@ -25,7 +25,11 @@ One scan never enumerates an unbounded Python list. One provider request uses
 the existing seven-day maximum and 100-row page. Bisect an overflowing window
 to handle the provider's 1,000-result search cap. Overall history has no age-based cutoff;
 its lower bound comes from repository creation metadata or an explicit bounded
-administrator request, not from the active-evidence registration window.
+administrator request, not from the active-evidence registration window. The
+earliest admitted bound is 2018-01-01T00:00:00Z. GitHub Actions has no runs from
+before that date, so the floor excludes no real history and stops a mistyped year
+from scheduling many thousands of empty weeks that could not be cancelled later.
+An existing dataset with an earlier bound keeps working.
 
 The [installation repository catalog](https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-app-installation)
 may expose an admitted repository creation timestamp as a
@@ -68,6 +72,17 @@ pages 2-10. The discovery adapter admits this 100-row response under the existin
 The [recovery supplement](actions-history-recovery-hardening.md) supplies the
 counterexamples, limits and native acceptance plan.
 
+The provider population is not fixed: GitHub retention and explicit deletion can
+remove runs between two page reads. A terminal empty page whose offset is already
+past the smaller declared total is neither malformed nor exhausted. It restarts
+the same window at page one, after the ordinary retry delay, for backfill and
+recent discovery alike. Each restart needs a total below the pages already read,
+so a window that only loses runs restarts at most nine times. A restart reads the
+consumed pages again and, for backfill, spends provider requests on their attempts
+again; durable attempt identity prevents a second contribution. Runs removed
+before their page was read stay unobserved. The stored outcome is
+`provider_unavailable`; the provider-result counter reports `population_shrunk`.
+
 The cursor is a value, not write authority. Durable integration must additionally
 check current authorization, configuration/dataset generation, lease and CAS
 revision after the database lock. Pause or erasure invalidates old writers.
@@ -80,7 +95,8 @@ provider-discovered creation date or an implicit effect of ordinary rescan.
 It requires the exact current configuration revision, a new operation ID, the
 same authorization and audit transaction, and a bound strictly earlier than
 the current backfill cursor's `created_from`. Moving the bound forward or
-reusing the operation ID for different bytes is rejected. Expansion and the
+reusing the operation ID for different bytes is rejected. The floor of the initial
+bound also applies here. Expansion and the
 ordinary rescan flag are mutually exclusive; expansion itself starts a new
 backfill cycle from the earlier bound through the current database time. The
 submitted selection, enablement, retention and quotas must equal the current
@@ -147,7 +163,11 @@ it. Missing job data retains the valid attempt header with unknown population.
 
 Reuse the existing job-page decoder and pagination admission. Retain at most
 2,000 terminal jobs, in 100-row pages, with a 1MiB response bound. A cap produces
-a partial population, never an exact aggregate. Reject duplicate job IDs,
+a partial population, never an exact aggregate. A page above the byte bound is
+such a cap once its request, response and API version match: the reader does not
+decode it or any later page, keeps the header and the jobs of earlier pages, and
+records the population as partial, or as unknown when no page was decoded. It is
+not reported as malformed provider data. Reject duplicate job IDs,
 foreign run/head or a contradictory optional `run_attempt`, malformed pagination
 and changing totals. Unknown job creation time stays null; never substitute a
 run timestamp. Strip raw actors, runner names, logs and arbitrary provider keys
@@ -255,6 +275,24 @@ reserve. A recent hint may promote an existing repair entry without resetting
 its attempts or deadline. Reserve is admission policy, not a promise to absorb
 unbounded provider traffic. Full admission records visible degradation and
 never reports successful collection.
+
+A run that is not finished, for example one that waits for an approval, keeps
+its queue entry while at most 192 runs are pending; a repair-only run
+additionally needs at most 96 pending repair runs. Both counts include every
+queued run, also those that were not read yet, because the queue does not record
+which runs are unfinished. Above that occupancy the next read that finds the run
+unfinished, even its first one, records a durable `provider_deferred` gap for the
+exact attempt and releases the entry in the same transaction. The last quarter of
+each limit therefore stays available to runs that can be read, so waiting runs
+cannot stop the import or the discovery of the repository. If the gap quota is
+exhausted, the run keeps waiting.
+
+A completion event or an administrator retry of the recorded gap admits the
+released attempt again. Recent discovery does so only while the run's creation
+time is inside its [300-second overlap](actions-history-recent-recovery.md#population-and-recurrence).
+A run that waited longer and whose completion event was lost needs that retry or
+an explicit rescan. Until its complete facts are retained, the gap stays
+unresolved.
 
 Historical traversal and recheck collection receive separate bounded turns
 within the existing maintenance service. Its runtime callback drains each lane

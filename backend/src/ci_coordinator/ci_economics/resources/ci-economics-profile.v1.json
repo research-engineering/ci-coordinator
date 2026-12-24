@@ -1,7 +1,7 @@
 {
   "schemaVersion": "ci-economics-profile/v1",
   "profileId": "ci-coordinator.ci-economics/v1",
-  "measurementDefinitionVersion": "ci-economics-measurement/v1",
+  "measurementDefinitionVersion": "ci-economics-measurement/v2",
   "provider": "github",
   "collection": {
     "windowSeconds": 604800,

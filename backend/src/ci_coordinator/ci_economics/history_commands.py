@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Final, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
@@ -15,6 +15,8 @@ from ci_coordinator.kernel import hash_object
 from ci_coordinator.kernel.canonical_json import MAX_SAFE_JSON_INTEGER
 
 HISTORY_CONFIGURED_EVENT_TYPE: Final = "ci-economics-history-configured/v1"
+# GitHub Actions has no runs from before 2018, so an earlier bound can only be a typing error.
+EARLIEST_HISTORY_BOUND: Final = datetime(2018, 1, 1, tzinfo=UTC)
 
 
 class HistoryConfigurationRequest(EconomicsPayloadModel):

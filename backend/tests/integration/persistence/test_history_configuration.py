@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from ci_economics.archive_factories import (
@@ -37,13 +37,16 @@ from ._history_support import history_command, history_page, history_store
 pytestmark = pytest.mark.persistence
 
 
-def test_future_initial_population_is_invalid_without_persisting_audit_or_configuration(
-    runtime_postgres_database_url: str,
+@pytest.mark.parametrize(
+    "bound", ["9999-01-01T00:00:00Z", "0202-06-01T00:00:00Z", "2017-12-31T23:59:59Z"]
+)
+def test_impossible_initial_population_is_invalid_without_persisting_audit_or_configuration(
+    runtime_postgres_database_url: str, bound: str
 ) -> None:
     async def scenario() -> None:
         engine = create_postgres_engine(runtime_postgres_database_url)
         command = ConfigureHistory.model_validate(
-            {**history_command().model_dump(), "initialCreatedFrom": "9999-01-01T00:00:00Z"}
+            {**history_command().model_dump(), "initialCreatedFrom": bound}
         )
         try:
             assert (
@@ -53,6 +56,44 @@ def test_future_initial_population_is_invalid_without_persisting_audit_or_config
             async with engine.connect() as connection:
                 for table in (audit_events, ci_history_datasets, ci_history_scans):
                     assert await connection.scalar(select(func.count()).select_from(table)) == 0
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_import_starts_no_earlier_than_the_first_possible_actions_run(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        store = history_store(engine)
+        command = history_command()
+
+        def expansion(bound: str) -> ConfigureHistory:
+            return ConfigureHistory.model_validate(
+                {
+                    **command.model_dump(),
+                    "expectedRevision": 1,
+                    "initialCreatedFrom": None,
+                    "expandCreatedFrom": bound,
+                    "operationId": "expand",
+                }
+            )
+
+        try:
+            assert isinstance(await store.configure_history(command), HistoryConfigured)
+            assert (
+                await store.configure_history(expansion("2017-12-31T23:59:59Z"))
+                == HistoryConfigurationInvalid()
+            )
+            unchanged = (await store.history_status(command.scope)).dataset
+            assert unchanged is not None and unchanged.configuration_revision == 1
+            floor = expansion("2018-01-01T00:00:00Z")
+            assert isinstance(await store.configure_history(floor), HistoryConfigured)
+            status = await store.history_status(command.scope)
+            assert status.scan is not None
+            assert status.scan.checkpoint.cursor.created_from == datetime(2018, 1, 1, tzinfo=UTC)
         finally:
             await engine.dispose()
 
@@ -70,7 +111,7 @@ def test_configuration_replay_cannot_rewind_a_pause_or_restore_the_old_claim(
             first = await adapter.configure_history(original)
             assert isinstance(first, HistoryConfigured) and not first.replayed
             acquired = await adapter.claim_history(worker_id="a" * 64)
-            assert acquired is not None
+            assert isinstance(acquired, tuple)
             pause = ConfigureHistory.model_validate(
                 {
                     **original.model_dump(),
@@ -148,7 +189,7 @@ def test_expansion_waits_for_pending_work_and_preserves_existing_contributions(
                 == HistoryConfigurationInvalid()
             )
             page = await store.claim_history(worker_id="a" * 64)
-            assert page is not None
+            assert isinstance(page, tuple)
             assert await store.record_history_page(page[1], history_page(page[1])) == "applied"
             assert await store.configure_history(expansion) == HistoryConfigurationConflict(
                 "pending_work"
@@ -159,13 +200,13 @@ def test_expansion_waits_for_pending_work_and_preserves_existing_contributions(
                 assert await connection.scalar(select(func.count()).select_from(audit_events)) == 1
 
             attempt = await store.claim_history(worker_id="a" * 64)
-            assert attempt is not None
+            assert isinstance(attempt, tuple)
             assert (
                 await store.record_history_statistics(attempt[1], archived_statistics())
                 == "applied"
             )
             old_claim = await store.claim_history(worker_id="a" * 64)
-            assert old_claim is not None
+            assert isinstance(old_claim, tuple)
             async with engine.connect() as connection:
                 recent_before = await load_history_scan(connection, initial.scope, lane="discovery")
                 first_import = await connection.scalar(

@@ -7,19 +7,21 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from ci_coordinator.ci_economics.archive_detail import ArchivedAttemptDetail
 from ci_coordinator.ci_economics.archive_statistics import ArchivedAttemptStatistics
 from ci_coordinator.ci_economics.history_configuration import HistoryDataset
-from ci_coordinator.ci_economics.history_gap import HistoryRecheckGap
+from ci_coordinator.ci_economics.history_gap import HistoryRecheckGap, HistoryRecheckGapReason
 from ci_coordinator.ci_economics.history_rechecks import (
     MAX_HISTORY_RECHECK_JITTER_SECONDS,
     HistoryRecheckClaim,
     HistoryRecheckState,
     current_history_recheck,
     finish_history_recheck,
+    recheck_waiting_admitted,
     recover_exhausted_history_recheck,
 )
 from ci_coordinator.persistence.ci_history_detail_store import store_history_detail
 from ci_coordinator.persistence.ci_history_gap_store import store_history_gap
 from ci_coordinator.persistence.ci_history_recheck_rows import (
     load_history_recheck,
+    recheck_occupancy,
     write_history_recheck,
 )
 from ci_coordinator.persistence.ci_history_state_store import (
@@ -31,9 +33,6 @@ from ci_coordinator.persistence.ci_history_state_store import (
 from ci_coordinator.persistence.ci_history_statistics_store import store_history_statistics
 
 type RecheckCompletion = Literal["applied", "claim_lost", "capacity_reached"]
-type RecheckGapReason = Literal[
-    "provider_not_found", "retry_exhausted", "job_population_incomplete", "incomparable"
-]
 
 
 async def complete_recheck_statistics(
@@ -66,7 +65,7 @@ async def complete_recheck_statistics(
     original = dataset
     async with connection.begin_nested() as contribution:
         dataset, outcome = await store_history_statistics(connection, dataset, statistics, now=now)
-        gap_reason: RecheckGapReason | None = (
+        gap_reason: HistoryRecheckGapReason | None = (
             "incomparable"
             if outcome == "incomparable"
             else "job_population_incomplete"
@@ -154,12 +153,20 @@ async def wait_for_history_attempt(
     locked = await _lock_claim(connection, claim)
     if locked is None:
         return "claim_lost"
-    dataset, prior, _ = locked
+    dataset, prior, now = locked
+    total, repair_only = await recheck_occupancy(connection, dataset.scope)
+    if not recheck_waiting_admitted(total, repair_only, prior.hint.source):
+        # Unfinished runs must not hold the queue that import and discovery need to advance.
+        dataset, outcome = await store_history_gap(
+            connection, dataset, recheck_gap(dataset, prior, "provider_deferred"), now=now
+        )
+        if outcome != "capacity_reached":
+            return await _finish(connection, dataset, prior, claim, "unavailable")
     return await _finish(connection, dataset, prior, claim, "waiting")
 
 
 def recheck_gap(
-    dataset: HistoryDataset, state: HistoryRecheckState, reason: RecheckGapReason
+    dataset: HistoryDataset, state: HistoryRecheckState, reason: HistoryRecheckGapReason
 ) -> HistoryRecheckGap:
     hint = state.hint
     return HistoryRecheckGap(

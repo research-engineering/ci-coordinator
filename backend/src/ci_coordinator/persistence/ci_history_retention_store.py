@@ -84,7 +84,8 @@ async def apply_history_retention(
                 or receipt.preview is None
                 or receipt.preview.selection != selection
                 or receipt.preview.review_digest != command.reviewed_digest
-                or receipt.data_revision != selection.data_revision + 1
+                or receipt.data_revision is None
+                or receipt.data_revision <= selection.data_revision
                 or current is None
                 or current.data_revision < receipt.data_revision
             ):
@@ -190,12 +191,13 @@ async def _lock_dataset(
 
 
 def _matches(dataset: HistoryDataset, selection: HistoryRetentionSelection) -> bool:
+    # Unrelated rows may arrive after the selection; the reviewed digest binds the selected ones.
     return (
         dataset.scope == selection.scope
         and dataset.state in {"active", "paused"}
         and dataset.generation == selection.generation
         and dataset.configuration_revision == selection.configuration_revision
-        and dataset.data_revision == selection.data_revision
+        and dataset.data_revision >= selection.data_revision
     )
 
 

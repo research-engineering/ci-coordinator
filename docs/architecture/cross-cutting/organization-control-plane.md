@@ -313,6 +313,10 @@ Repository selection defaults to selected repositories. An
 all-repositories installation requires an explicit installation-owner
 decision; it is never inferred from App ownership.
 
+`workflow_job` is deliberately absent from the event set: webhook ingestion
+admits it as an optional cross-check, but no published measurement needs it, and
+its volume per job would compete with the events that do.
+
 App JWTs are accepted only for App-level identity and installation operations.
 Repository operations require an installation token for the same admitted
 installation. Token requests are narrowed to the required repository ids and

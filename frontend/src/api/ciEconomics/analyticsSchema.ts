@@ -153,6 +153,7 @@ const forecast = z
     status: z.enum(["available", "unavailable"]),
     reason: z.enum([
       "incomplete_daily_coverage",
+      "insufficient_daily_samples",
       "insufficient_backtest",
       "poor_calibration",
       "incompatible_cohort",
@@ -240,7 +241,7 @@ const degradation = z.strictObject({
 
 export const analyticsReportSchema = z
   .strictObject({
-    schemaVersion: z.literal("ci-history-analytics/v1"),
+    schemaVersion: z.literal("ci-history-analytics/v2"),
     query: analyticsQuerySchema,
     observedAt: instant,
     dataRevision: id,

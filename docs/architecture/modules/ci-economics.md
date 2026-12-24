@@ -129,7 +129,8 @@ the independently owned application and metric inventories.
 
 ## 4. Evidence Semantics
 
-A REST snapshot is complete only after two equal bounded terminal reads. Its
+A REST snapshot is complete only after the provider reports the attempt itself as
+completed and two equal bounded terminal reads of its jobs follow. Its
 identity excludes process-local observation time. A retained snapshot contains
 provider-only facts; webhook delivery identity remains in the independently
 owned observation relation.
@@ -137,8 +138,10 @@ owned observation relation.
 Before any cross-source exact value is emitted, every field visible in both
 sources must agree. One contradictory webhook fact or webhook job identity not
 present in the complete provider snapshot makes all attempt aggregates
-conflict. Missing webhook evidence makes only the values requiring webhook
-creation time partial or unknown. Any duration aggregate outside the exact
+conflict. The jobs endpoint supplies the creation time, so webhook evidence is
+optional. A job repeated from an earlier attempt keeps an unknown interval: the
+attempt then reports partial or unknown durations instead of counting that work
+again. Any duration aggregate outside the exact
 JSON-safe integer range is unavailable rather than rounded at the HTTP/client
 boundary.
 

@@ -20,8 +20,8 @@ The capability separates four facts that are often incorrectly conflated:
 | Estimate            | Owner-admitted estimator | A non-exact value with explicit assumptions and uncertainty               |
 
 The separation is mandatory because a webhook does not prove inventory
-completeness, a REST job response does not expose job creation time, and runner
-labels do not prove hardware resources.
+completeness, a REST job list of a later attempt repeats jobs that ran in an
+earlier one, and runner labels do not prove hardware resources.
 
 ## 2. Product Scope
 
@@ -103,12 +103,27 @@ An acknowledged workflow observation therefore cannot exist without its
 delivery claim, and an acknowledged delivery cannot lose its required
 observation.
 
+Field limits count code points, while a stored observation is limited to 16384
+canonical UTF-8 bytes. Normalization therefore also checks that total: a completed
+job or run event above it is an unsupported delivery with the existing
+`incomplete_workflow_job` or `incomplete_workflow_run` reason. Its delivery claim
+commits without an observation instead of failing inside the store.
+
 ## 5. Complete Attempt Snapshot
 
 The GitHub REST adapter already traverses the attempt-specific jobs endpoint
 with finite page, byte, and cardinality limits. It additionally emits a
-content-addressed snapshot only when every decoded job is terminal and two
-consecutive bounded reads have the same canonical digest.
+content-addressed snapshot only when the provider reports the attempt itself as
+completed, every decoded job is terminal and two consecutive bounded reads have
+the same canonical digest.
+
+The attempt state is read first, bound to the exact repository, run, attempt and
+head SHA. Finished jobs do not prove a finished attempt: the provider creates a
+dependent job only after the jobs it needs have finished, so in that gap every
+listed job is terminal and two equal reads can miss the rest. A completed attempt
+gets no new jobs, hence one check before both job reads is sufficient. An open
+attempt is `provider_not_terminal` and its jobs are not read. This costs one more
+request for each collected attempt.
 
 ```text
 CompleteSnapshot(P(A))
@@ -118,6 +133,7 @@ CompleteSnapshot(P(A))
   and unique provider job ids
   and observed count = provider total_count
   and terminal pagination
+  and attempt status = completed, observed before FirstRead
   and every job status = completed
   and Hash(FirstRead.canonicalJobs) = Hash(SecondRead.canonicalJobs)
   and SnapshotDigest = Hash(CanonicalJobs)
@@ -127,6 +143,30 @@ Snapshot recording is idempotent. An equal identity with equal canonical bytes
 is a replay; an equal identity with different bytes is a conflict. Provider
 mutation after a terminal snapshot is treated as evidence conflict rather than
 silently rewriting history.
+
+A job can satisfy every decoder limit and still not fit its stored row, which
+holds at most 8192 canonical bytes per job and PostgreSQL text without a null
+character. The adapter checks both after the stable read, against the same byte
+bound as storage, and defers the attempt as `provider_malformed`. One such job
+therefore keeps its own bounded retry history and cannot abort the collection
+round of other repositories. A storage failure is not handled per item: it still
+fails the round.
+
+Contradictory job times do not hide the rest of a complete page. GitHub lists
+every job again in a partial rerun: a repeated job keeps its old interval and
+gets a new creation time. A job that never started can report an end one second
+before its start. For either shape the adapter retains the job, its conclusion
+and `createdAt`, and records `startedAt` and `completedAt` as unknown:
+
+```text
+Known(J) = the reported times of J that are present
+RetainedInterval(J)
+  = (startedAt, completedAt)  if createdAt <= startedAt <= completedAt over Known(J)
+  = (unknown, unknown)        otherwise
+```
+
+A malformed timestamp still rejects the page. Snapshots retained before
+`createdAt` was read keep it unknown; they are not rewritten.
 
 Process-local observation time is not part of provider evidence identity. The
 database assigns the durable capture time after the stable read. Consequently,
@@ -139,7 +179,10 @@ from masquerading as a complete inventory.
 
 ## 6. Measurement Algebra
 
-The initial definition is `ci-economics-measurement/v1`.
+The current definition is `ci-economics-measurement/v2`. It is derived on every
+read, so it also applies to snapshots retained under v1. Version 1 took the
+creation time only from webhooks and counted every listed interval, which
+reported repeated work as exact occupancy of a partial rerun.
 
 For a job with matching webhook evidence and a job in `P(A)`, define the common
 projection over every fact exposed by both sources:
@@ -148,38 +191,63 @@ projection over every fact exposed by both sources:
 Shared(J) :=
   identity + name + conclusion + startedAt + completedAt + labels + runner
 
-SourcesAgree(J) := Shared(W(J)) = Shared(P(J))
+SourcesAgree(J)
+  := Shared(W(J)) = Shared(P(J))
+     and (P(J).createdAt unknown or P(J).createdAt = W(J).createdAt)
 ```
 
-Only then are cross-source measurements admitted:
+The operands of one job are:
 
 ```text
-QueueMs(J) = milliseconds(W(J).startedAt - W(J).createdAt)
-OccupancyMs(J) = milliseconds(P(J).completedAt - P(J).startedAt)
+CreatedAt(J) = P(J).createdAt if known, else W(J).createdAt if W(J) exists
+NeverStarted(J) = no runner and conclusion in {skipped, cancelled}
+ExecutedHere(J) = runAttempt = 1 or CreatedAt(J) is known
+
+QueueMs(J)
+  = 0 if NeverStarted(J)
+  = milliseconds(P(J).startedAt - CreatedAt(J)) if both are known
+  = unknown otherwise
+
+OccupancyMs(J)
+  = 0 if NeverStarted(J)
+  = milliseconds(P(J).completedAt - P(J).startedAt)
+      if both are known and ExecutedHere(J)
+  = unknown otherwise
+
+EndedAt(J)
+  = P(J).completedAt if known
+  = CreatedAt(J) if NeverStarted(J)
+  = unknown otherwise
 ```
+
+GitHub assigns a runner before a job starts, so a skipped or cancelled job
+without one did no work, whatever interval it reports. `ExecutedHere` matters
+only when no creation time is available: a later attempt could then repeat an
+earlier job, and its interval cannot be attributed to this attempt.
 
 For a complete attempt:
 
 ```text
-AttemptWallMs(A)
-  = milliseconds(max(P.jobs.completedAt) - min(W.jobs.createdAt))
-
+QueueMs(A) = sum(QueueMs(J) for J in P.jobs)
 RunnerOccupancyMs(A) = sum(OccupancyMs(J) for J in P.jobs)
+AttemptWallMs(A)
+  = milliseconds(max(EndedAt(J)) - min(CreatedAt(J))) over all J in P.jobs
 
-QueueCoverage(A)
-  = count(P.jobs with exact matching W) / count(P.jobs)
+Coverage(M, A) = count(P.jobs with known M) / count(P.jobs)
 ```
 
 Every value carries its unit, definition version, source identities, and
-accuracy class. Queue is `exact` only when every required job webhook exists;
-a non-empty proper subset yields a `partial` sum with explicit coverage, and an
-empty set yields `unknown`. Attempt wall is `exact` only with complete webhook
-coverage because a partial interval is not an attempt bound. If a webhook
-exists but any common field contradicts the REST snapshot, every aggregate for
-that attempt is `conflict`; no source is silently preferred. Occupancy remains
-exact from a complete REST snapshot only when webhook evidence is absent or all
-present webhook evidence agrees. A millisecond aggregate outside the exact
-JSON/JavaScript integer range is `unknown` with
+accuracy class. Queue and occupancy are `exact` only when the value of every
+job is known; a non-empty proper subset yields a `partial` sum with explicit
+coverage, and an empty set yields `unknown`. Attempt wall is `exact` only when
+both bounds of every job are known because a partial interval is not an attempt
+bound. A partial rerun therefore reports the occupancy of the jobs it executed
+as `partial`, never the repeated work as `exact`. The jobs endpoint supplies
+every operand; a `workflow_job` webhook is an optional second source. If a
+webhook exists but any common field contradicts the REST snapshot, every
+aggregate for that attempt is `conflict`; no source is silently preferred. A
+millisecond aggregate outside the exact JSON/JavaScript integer range is
+`unknown` with
 `duration_sum_out_of_range`; it is never published as a rounded exact value.
 
 Actual CPU time is not derivable from GitHub timestamps:
@@ -279,6 +347,14 @@ increments attempt, generation, and revision. A retry writes a bounded reason,
 advances `nextAttemptAt` with capped backoff, and releases the lease. A deadline
 or attempt limit produces `terminal_unavailable`; unknown failure classes are
 fail-closed into an admitted bounded reason rather than silently disappearing.
+
+A read that finds the run unfinished (`provider_not_terminal`) is waiting, not a
+failure. It returns its attempt, so a run that waits for approval is still
+collected after it finishes; the capped backoff and the source deadline bound
+the wait. The first claim stays counted because a deferred state records at
+least one. The revision still advances, so a returned generation never restores
+an old claim.
+
 The state algebra also preserves causal history: captured evidence requires at
 least one claim, `attempts_exhausted` requires the exact admitted attempt limit,
 and `evidence_conflict` appears as both failure and terminal reason only on its
@@ -486,7 +562,10 @@ The design is false if an assigned witness permits:
 
 - acknowledging a workflow observation without its delivery claim or vice versa;
 - replaying one delivery with different normalized facts;
-- accepting a job with inconsistent run, attempt, head SHA, or timestamps;
+- accepting a job with an inconsistent run, attempt or head SHA;
+- measuring an interval whose timestamps contradict each other, or rejecting a
+  complete page because of one such job;
+- reporting work of an earlier attempt as exact occupancy of a later one;
 - treating a partial REST page as a complete snapshot;
 - promoting terminal jobs when two consecutive complete reads differ;
 - overwriting a terminal snapshot with different provider facts;
@@ -497,7 +576,7 @@ The design is false if an assigned witness permits:
 - applying a current collection policy to state registered under another
   policy digest;
 - selecting the same unchanged failing prefix forever while later due work exists;
-- reporting queue or attempt wall with incomplete webhook coverage;
+- reporting an exact queue or attempt wall while a creation time is unknown;
 - reporting actual CPU utilization from duration or labels;
 - comparing attempts with unequal planning or measurement epochs;
 - treating a planned route as proof that its returned plan was consumed;

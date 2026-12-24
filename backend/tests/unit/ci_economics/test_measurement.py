@@ -16,7 +16,11 @@ from ci_coordinator.ci_economics.measurement import (
     derive_attempt_economics,
     derive_attempt_measurements,
 )
-from ci_coordinator.ci_economics.model import AttemptMeasurements, DurationAggregate
+from ci_coordinator.ci_economics.model import (
+    AttemptMeasurements,
+    DurationAggregate,
+    WorkflowConclusion,
+)
 from ci_coordinator.kernel import hash_object
 
 from .factories import ATTEMPT, NOW, job, retained_snapshot
@@ -26,7 +30,7 @@ from .factories import ATTEMPT, NOW, job, retained_snapshot
     "observations,qualities,values",
     [
         ((job(),), ("exact", "exact", "exact"), (60_000, 120_000, 180_000)),
-        ((), ("unknown", "exact", "unknown"), (None, 120_000, None)),
+        ((), ("unknown", "unknown", "unknown"), (None, None, None)),
         ((job(name="other"),), ("conflict", "conflict", "conflict"), (None, None, None)),
         ((job(provider_job_id=405),), ("conflict", "conflict", "conflict"), (None, None, None)),
     ],
@@ -131,6 +135,20 @@ def test_mutating_any_shared_source_fact_invalidates_every_exact_aggregate(
 
 
 @pytest.mark.parametrize(
+    ("observed_at", "quality"), [(NOW, "exact"), (NOW - timedelta(seconds=1), "conflict")]
+)
+def test_creation_time_known_to_both_sources_must_agree(
+    observed_at: datetime, quality: str
+) -> None:
+    economics = derive_attempt_economics(
+        retained_snapshot(job(delivery_id=None)), (job(created_at=observed_at),)
+    )
+
+    aggregates = (economics.queue, economics.runner_occupancy, economics.attempt_wall)
+    assert [item.quality for item in aggregates] == [quality] * 3
+
+
+@pytest.mark.parametrize(
     "observations",
     [
         (job(), job(created_at=NOW - timedelta(seconds=1), delivery_id="delivery-2")),
@@ -149,15 +167,98 @@ def test_contradictory_or_unknown_webhook_evidence_is_fail_closed(
     assert economics.queue.known_value_ms is None
 
 
-def test_absent_webhook_evidence_does_not_weaken_exact_provider_occupancy() -> None:
-    economics = derive_attempt_economics(
-        retained_snapshot(job(created_at=None, delivery_id=None)),
-        (),
+def test_provider_creation_time_alone_makes_every_duration_exact() -> None:
+    economics = derive_attempt_economics(retained_snapshot(job(delivery_id=None)), ())
+
+    aggregates = (economics.queue, economics.runner_occupancy, economics.attempt_wall)
+    assert [item.quality for item in aggregates] == ["exact"] * 3
+    assert [item.known_value_ms for item in aggregates] == [60_000, 120_000, 180_000]
+
+
+@pytest.mark.parametrize(("run_attempt", "occupancy"), [(1, 120_000), (2, None)])
+def test_unknown_creation_time_leaves_a_later_attempt_unattributed(
+    run_attempt: int, occupancy: int | None
+) -> None:
+    attempt = replace(ATTEMPT, run_attempt=run_attempt)
+    fact = job(attempt=attempt, created_at=None, delivery_id=None)
+    digest = hash_object(
+        {"attempt": attempt.canonical_mapping(), "jobs": [fact.canonical_mapping()]}
+    )
+    measured = derive_attempt_measurements(
+        ProviderAttemptSnapshot("f" * 64, attempt, digest, (fact,)), ()
     )
 
-    assert economics.queue.quality == "unknown"
-    assert economics.runner_occupancy.quality == "exact"
-    assert economics.attempt_wall.quality == "unknown"
+    assert measured.runner_occupancy.known_value_ms == occupancy
+    assert measured.runner_occupancy.quality == ("unknown" if occupancy is None else "exact")
+    assert (measured.queue.quality, measured.attempt_wall.quality) == ("unknown", "unknown")
+
+
+def test_job_repeated_from_an_earlier_attempt_never_makes_a_duration_exact() -> None:
+    executed = job(delivery_id=None)
+    repeated = job(provider_job_id=405, started_at=None, completed_at=None, delivery_id=None)
+
+    economics = derive_attempt_economics(retained_snapshot(executed, repeated), ())
+
+    assert economics.runner_occupancy == DurationAggregate(
+        "partial", 120_000, 1, 2, "provider_job_occupancy_evidence_incomplete"
+    )
+    assert economics.queue == DurationAggregate(
+        "partial", 60_000, 1, 2, "workflow_job_queue_evidence_incomplete"
+    )
+    assert economics.attempt_wall == DurationAggregate(
+        "unknown", None, 1, 2, "attempt_wall_evidence_incomplete"
+    )
+
+
+@pytest.mark.parametrize("conclusion", ["skipped", "cancelled"])
+@pytest.mark.parametrize(
+    ("completed_at", "wall_ms"),
+    [(None, 240_000), (NOW + timedelta(minutes=5), 300_000)],
+    ids=["withheld", "cancelled-in-queue"],
+)
+def test_job_that_never_got_a_runner_adds_no_work_but_bounds_the_attempt(
+    conclusion: WorkflowConclusion, completed_at: datetime | None, wall_ms: int
+) -> None:
+    created_at = NOW + timedelta(minutes=4)
+    unstarted = job(
+        provider_job_id=405,
+        conclusion=conclusion,
+        created_at=created_at,
+        started_at=None if completed_at is None else created_at,
+        completed_at=completed_at,
+        runner=RunnerIdentity(None, None, None, None),
+        delivery_id=None,
+    )
+
+    economics = derive_attempt_economics(retained_snapshot(job(delivery_id=None), unstarted), ())
+
+    assert economics.queue == DurationAggregate("exact", 60_000, 2, 2, None)
+    assert economics.runner_occupancy == DurationAggregate("exact", 120_000, 2, 2, None)
+    assert economics.attempt_wall == DurationAggregate("exact", wall_ms, 2, 2, None)
+
+
+@pytest.mark.parametrize(
+    ("conclusion", "runner"),
+    [
+        ("success", RunnerIdentity(None, None, None, None)),
+        ("cancelled", RunnerIdentity(11, "runner-a", None, None)),
+    ],
+)
+def test_only_a_skipped_or_cancelled_job_without_a_runner_counts_as_unstarted(
+    conclusion: WorkflowConclusion, runner: RunnerIdentity
+) -> None:
+    unknown = job(
+        conclusion=conclusion,
+        started_at=None,
+        completed_at=None,
+        runner=runner,
+        delivery_id=None,
+    )
+
+    economics = derive_attempt_economics(retained_snapshot(unknown), ())
+
+    aggregates = (economics.queue, economics.runner_occupancy, economics.attempt_wall)
+    assert [item.quality for item in aggregates] == ["unknown"] * 3
 
 
 def test_provider_only_fact_cannot_masquerade_as_webhook_evidence() -> None:

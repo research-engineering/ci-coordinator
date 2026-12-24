@@ -23,6 +23,7 @@ from ci_coordinator.ci_economics.archive_encoding import (
     encode_archive_job,
 )
 from ci_coordinator.ci_economics.archive_statistics import ArchivedAttemptStatistics
+from ci_coordinator.ci_economics.collection import ProviderCollectionFailureReason
 from ci_coordinator.ci_economics.history_attempts import HistoryAttemptCursor
 from ci_coordinator.ci_economics.history_ports import (
     HistoryAttemptNotFound,
@@ -40,7 +41,7 @@ from ci_coordinator.integrations.github.ci_history_detail_decoding import (
     decode_history_detail_page,
 )
 from ci_coordinator.integrations.github.ci_history_provider import GitHubHistoryProvider
-from ci_coordinator.integrations.github.contracts import GitHubTransportFailure
+from ci_coordinator.integrations.github.contracts import GitHubResponse, GitHubTransportFailure
 
 from ._economics_source_support import PATH, SCOPE, Provider, repository, response
 from ._history_provider_support import (
@@ -198,6 +199,62 @@ def test_invalid_optional_detail_keeps_independently_valid_statistics(
     result = _load(provider)
     assert isinstance(result, ArchivedAttemptStatistics)
     assert result.population == "complete"
+
+
+def _padded(page: GitHubResponse, size: int) -> GitHubResponse:
+    assert len(page.body) < size
+    return replace(page, body=page.body.ljust(size))
+
+
+@pytest.mark.parametrize("decoded_pages", [0, 1])
+def test_an_oversized_job_page_caps_the_population_and_keeps_the_header(decoded_pages: int) -> None:
+    jobs = [{**history_job(job_id), "steps": [_detail_step()]} for job_id in range(1, 102)]
+    pages = [job_page(jobs[:100], total=101), job_page(jobs[100:], total=101, number=2)]
+    pages[decoded_pages] = _padded(pages[decoded_pages], 1_048_577)
+    provider = Provider(
+        [
+            response(repository()),
+            response(history_run()),
+            *pages[: decoded_pages + 1],
+            response(history_run()),
+        ]
+    )
+    result = _load(provider)
+    assert isinstance(result, ArchivedAttemptStatistics)
+    assert result.workflow_id == 404 and result.conclusion == "failure"
+    assert result.population == ("partial" if decoded_pages else "unavailable")
+    assert result.provider_job_total == (101 if decoded_pages else None)
+    assert len(result.jobs) == 100 * decoded_pages
+    assert not provider.responses
+
+
+def test_a_job_page_at_the_byte_bound_is_still_decoded_completely() -> None:
+    page = _padded(job_page([{**history_job(), "steps": [_detail_step()]}]), 1_048_576)
+    provider = Provider(
+        [response(repository()), response(history_run()), page, response(history_run())]
+    )
+    result = _load(provider)
+    assert isinstance(result, HistoryAttemptObservation)
+    assert result.statistics.population == "complete"
+
+
+@pytest.mark.parametrize("operand", ["version", "syntax", "header"])
+def test_the_byte_cap_admits_neither_foreign_malformed_nor_unstable_evidence(operand: str) -> None:
+    page = job_page([history_job()])
+    second = history_run()
+    reason: ProviderCollectionFailureReason
+    if operand == "version":
+        page, reason = (
+            replace(_padded(page, 1_048_577), api_version="2022-11-28"),
+            "provider_unavailable",
+        )
+    elif operand == "syntax":
+        page, reason = replace(page, body=page.body[:-1]), "provider_malformed"
+    else:
+        page, reason = _padded(page, 1_048_577), "provider_unstable"
+        second = {**second, "conclusion": "success"}
+    provider = Provider([response(repository()), response(history_run()), page, response(second)])
+    assert _load(provider) == ProviderAttemptDeferred(reason)
 
 
 def test_partial_job_population_never_returns_detail_sidecar() -> None:

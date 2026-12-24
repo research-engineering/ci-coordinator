@@ -106,6 +106,7 @@ from ci_coordinator.persistence.proposal_review_unit_of_work import (
     PostgresProposalReviewUnitOfWork,
 )
 from ci_coordinator.persistence.schema_capabilities import (
+    ci_history_delivery_source_requirements,
     control_plane_identity_state_requirements,
     workbench_read_requirements,
 )
@@ -475,6 +476,7 @@ def test_readiness_requires_every_capability_of_the_wired_operations(
         *(
             capability.capability_id
             for requirements in (
+                ci_history_delivery_source_requirements,
                 control_plane_identity_state_requirements,
                 operator_override_state_requirements,
                 workbench_read_requirements,
