@@ -166,12 +166,10 @@ def test_report_read_rebinds_every_source_and_slot_operand(operand: str) -> None
     else:
         changed = stored_report(replace(report, attempt=changes[operand]))
     service = MeasurementReportReadService(authorizer=_Authorizer([]), query=_Query([changed]))
-    assert isinstance(
+    with pytest.raises(RuntimeError, match="undeclared or foreign report"):
         asyncio.run(
             service.load_report(actor="actor", scope=ATTEMPT.scope, report_id=report.report_id)
-        ),
-        CiEconomicsReadUnavailable,
-    )
+        )
 
 
 @pytest.mark.parametrize("report_id", ("", "a" * 63, "A" * 64, "a" * 65, "../"))

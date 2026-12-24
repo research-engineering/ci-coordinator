@@ -92,13 +92,17 @@ async def test_source_catalog_rejects_mismatched_results(operand: str) -> None:
     query.list_provider_sources.return_value = None if operand == "type" else page
     if operand == "unavailable":
         query.list_provider_sources.side_effect = CiEconomicsStoreUnavailable("offline")
-    result = await CiEconomicsReadService(authorizer=authorizer, query=query).list_provider_sources(
+    read = CiEconomicsReadService(authorizer=authorizer, query=query).list_provider_sources(
         actor="actor",
         scope=ATTEMPT.scope,
         after_cursor=cursor,
         limit=1,
     )
-    assert isinstance(result, CiEconomicsReadUnavailable)
+    if operand == "unavailable":
+        assert isinstance(await read, CiEconomicsReadUnavailable)
+        return
+    with pytest.raises(RuntimeError, match="foreign source page"):
+        await read
 
 
 @pytest.mark.parametrize(
@@ -127,13 +131,18 @@ async def test_report_catalog_rejects_mismatched_results(operand: str) -> None:
     )
     if operand == "unavailable":
         query.list_measurement_reports.side_effect = CiEconomicsStoreUnavailable("offline")
-    result = await MeasurementReportReadService(authorizer=authorizer, query=query).list_reports(
+    read = MeasurementReportReadService(authorizer=authorizer, query=query).list_reports(
         actor="actor",
         scope=ATTEMPT.scope,
         source_id=source.source_id,
         after_cursor=cursor,
         limit=1,
     )
-    assert isinstance(
-        result, CiEconomicsReadNotFound if operand == "missing" else CiEconomicsReadUnavailable
-    )
+    if operand in {"missing", "unavailable"}:
+        assert isinstance(
+            await read,
+            CiEconomicsReadNotFound if operand == "missing" else CiEconomicsReadUnavailable,
+        )
+        return
+    with pytest.raises(RuntimeError, match="undeclared or foreign page"):
+        await read

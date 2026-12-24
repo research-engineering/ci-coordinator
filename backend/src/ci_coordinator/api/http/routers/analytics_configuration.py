@@ -11,6 +11,7 @@ from ci_coordinator.api.http.analytics_configuration_contracts import (
     settings_query,
 )
 from ci_coordinator.api.http.body_limits import BodyLimitPolicy
+from ci_coordinator.api.http.ci_economics_access import declared_access_failure
 from ci_coordinator.api.http.ci_economics_source_contracts import EconomicsSourceErrorResponse
 from ci_coordinator.api.http.contracts import InvalidRequestBody
 from ci_coordinator.api.http.control_plane_authentication import control_plane_admission
@@ -25,7 +26,6 @@ from ci_coordinator.api.http.security import (
     WWW_AUTHENTICATE_OPENAPI,
 )
 from ci_coordinator.api.http.strict_json_route import strict_json_route
-from ci_coordinator.app.ci_economics import CiEconomicsReadForbidden
 from ci_coordinator.ci_economics.analytics_configuration import (
     MAX_PURPOSE_BYTES,
     PurposeSettingsConflict,
@@ -124,7 +124,7 @@ def build_purpose_settings_router(dependencies: PurposeSettingsRouteDependencies
         result = await dependencies.use_case.read(actor=admission.principal.actor_id, query=query)
         if isinstance(result, PurposeSettingsSnapshot):
             if (result.scope, result.generation) != (query.scope, query.generation):
-                return _error(503, "unavailable")
+                raise RuntimeError("purpose settings cross their requested scope")
             response = PurposeSettingsReadResponse(
                 outcome="available", snapshot=result, unavailable=None
             )
@@ -133,11 +133,7 @@ def build_purpose_settings_router(dependencies: PurposeSettingsRouteDependencies
                 outcome="unavailable", snapshot=None, unavailable=result
             )
         else:
-            return (
-                _error(403, "forbidden")
-                if isinstance(result, CiEconomicsReadForbidden)
-                else _error(503, "unavailable")
-            )
+            return _error(*declared_access_failure(result))
         return _bounded(response.to_wire_mapping())
 
     @router.put(
@@ -171,7 +167,7 @@ def build_purpose_settings_router(dependencies: PurposeSettingsRouteDependencies
         result = await dependencies.use_case.configure(command)
         if isinstance(result, PurposeSettingsSaved):
             if result.snapshot != command.successor() or type(result.replayed) is not bool:
-                return _error(503, "unavailable")
+                raise RuntimeError("purpose settings receipt crosses its command")
             response = PurposeSettingsWriteResponse(
                 operation_id=body.operation_id,
                 outcome="replayed" if result.replayed else "committed",
@@ -183,11 +179,7 @@ def build_purpose_settings_router(dependencies: PurposeSettingsRouteDependencies
                 operation_id=body.operation_id, outcome=result.reason, snapshot=None
             )
             return _bounded(response.to_wire_mapping(), 409)
-        return (
-            _error(403, "forbidden")
-            if isinstance(result, CiEconomicsReadForbidden)
-            else _error(503, "unavailable")
-        )
+        return _error(*declared_access_failure(result))
 
     return router
 

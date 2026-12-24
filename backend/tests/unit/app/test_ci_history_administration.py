@@ -10,6 +10,7 @@ from ci_economics.archive_factories import (
     history_scan,
 )
 from ci_economics.gap_recovery_factories import gap_command
+from pydantic import ValidationError
 
 from ci_coordinator.app import ci_history_administration
 from ci_coordinator.app.ci_economics import CiEconomicsReadForbidden, CiEconomicsReadUnavailable
@@ -145,12 +146,10 @@ async def test_exact_current_authority_precedes_every_storage_effect(
 
 
 @pytest.mark.parametrize("operation", ["configure", "status", "repair"])
-@pytest.mark.parametrize("failure", [CiEconomicsStoreUnavailable(), TimeoutError()])
 async def test_storage_unavailability_is_not_reported_as_success_or_rollback(
     operation: Operation,
-    failure: BaseException,
 ) -> None:
-    boundary = Boundary(store_error=failure)
+    boundary = Boundary(store_error=CiEconomicsStoreUnavailable())
     assert await invoke(boundary, operation) == CiEconomicsReadUnavailable()
     assert len(boundary.calls) == 2
 
@@ -175,7 +174,8 @@ async def test_storage_unavailability_is_not_reported_as_success_or_rollback(
 async def test_configuration_rejects_each_foreign_success_operand(
     receipt: HistoryConfigurationResult,
 ) -> None:
-    assert await invoke(Boundary(receipt=receipt), "configure") == CiEconomicsReadUnavailable()
+    with pytest.raises(RuntimeError, match="foreign configuration outcome"):
+        await invoke(Boundary(receipt=receipt), "configure")
 
 
 @pytest.mark.parametrize(
@@ -208,7 +208,8 @@ async def test_status_rejects_a_foreign_scope_or_malformed_result(foreign: bool)
         if foreign
         else cast(HistoryStatus, {})
     )
-    assert await invoke(Boundary(snapshot=result), "status") == CiEconomicsReadUnavailable()
+    with pytest.raises(RuntimeError, match="foreign status"):
+        await invoke(Boundary(snapshot=result), "status")
 
 
 @pytest.mark.parametrize("operation", ["configure", "status", "repair"])
@@ -285,4 +286,8 @@ async def test_gap_repair_rejects_foreign_or_malformed_result(variant: str) -> N
             }
         )
     )
-    assert await invoke(Boundary(gap_receipt=result), "repair") == CiEconomicsReadUnavailable()
+    with pytest.raises(
+        ValidationError if variant == "malformed" else RuntimeError,
+        match="HistoryGapRepairResult" if variant == "malformed" else "crosses command scope",
+    ):
+        await invoke(Boundary(gap_receipt=result), "repair")

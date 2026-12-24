@@ -177,7 +177,7 @@ class CiEconomicsReadService:
             or len(page.items) > limit
             or (cursor is not None and any(item.key >= cursor for item in page.items))
         ):
-            return CiEconomicsReadUnavailable()
+            raise RuntimeError("CI economics query returned an undeclared or foreign source page")
         return page
 
     async def load_measurements(
@@ -194,7 +194,7 @@ class CiEconomicsReadService:
         if result is None:
             return CiEconomicsReadNotFound()
         if type(result) is not RecordedAttemptEconomics or result.attempt != attempt:
-            return CiEconomicsReadUnavailable()
+            raise RuntimeError("CI economics query returned undeclared or foreign measurements")
         return result
 
     async def list_attempts(
@@ -218,7 +218,7 @@ class CiEconomicsReadService:
         except CiEconomicsStoreUnavailable:
             return CiEconomicsReadUnavailable()
         if any(item.attempt.scope != scope for item in page.items):
-            return CiEconomicsReadUnavailable()
+            raise RuntimeError("CI economics query returned a foreign attempt page")
         return AttemptSummariesAvailable(page)
 
     async def load_attempt_jobs(
@@ -243,7 +243,7 @@ class CiEconomicsReadService:
         if economics is None:
             return CiEconomicsReadNotFound()
         if economics.snapshot.attempt != attempt:
-            return CiEconomicsReadUnavailable()
+            raise RuntimeError("CI economics query returned a foreign attempt")
         candidates = tuple(
             job
             for job in economics.snapshot.jobs

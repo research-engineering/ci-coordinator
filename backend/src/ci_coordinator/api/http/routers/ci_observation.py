@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 
 from ci_coordinator.api.http.body_limits import BodyLimitPolicy
+from ci_coordinator.api.http.ci_economics_access import declared_access_failure
 from ci_coordinator.api.http.ci_economics_source_contracts import EconomicsSourceErrorResponse
 from ci_coordinator.api.http.ci_observation_contracts import (
     ConfigureObservationBody,
@@ -30,7 +31,6 @@ from ci_coordinator.api.http.security import (
     WWW_AUTHENTICATE_OPENAPI,
 )
 from ci_coordinator.api.http.strict_json_route import strict_json_route
-from ci_coordinator.app.ci_economics import CiEconomicsReadForbidden
 from ci_coordinator.app.ci_observation import ObservationCursorRejected
 from ci_coordinator.ci_economics.observation_commands import (
     ObservationCommitted,
@@ -135,7 +135,7 @@ def build_ci_observation_router(dependencies: CiObservationRouteDependencies) ->
                 operation_id=body.operation_id, outcome=result.reason, snapshot=None
             )
             return JSONResponse(response.to_wire_mapping(), status_code=409, headers=_NO_STORE)
-        return _access_error(result)
+        return _error(*declared_access_failure(result))
 
     @router.get(
         OBSERVATION_STATUS_PATH,
@@ -163,7 +163,7 @@ def build_ci_observation_router(dependencies: CiObservationRouteDependencies) ->
             return JSONResponse(
                 observation_status_response(result).to_wire_mapping(), headers=_NO_STORE
             )
-        return _access_error(result)
+        return _error(*declared_access_failure(result))
 
     @router.get(
         OBSERVATION_GAPS_PATH,
@@ -198,7 +198,7 @@ def build_ci_observation_router(dependencies: CiObservationRouteDependencies) ->
             )
         if isinstance(result, ObservationCursorRejected):
             return _error(400, "invalid_request")
-        return _access_error(result)
+        return _error(*declared_access_failure(result))
 
     @router.get(
         OBSERVATION_WORKFLOWS_PATH,
@@ -231,17 +231,9 @@ def build_ci_observation_router(dependencies: CiObservationRouteDependencies) ->
             return JSONResponse(
                 observation_workflows_response(result).to_wire_mapping(), headers=_NO_STORE
             )
-        return _access_error(result)
+        return _error(*declared_access_failure(result))
 
     return router
-
-
-def _access_error(result: object) -> JSONResponse:
-    return (
-        _error(403, "forbidden")
-        if isinstance(result, CiEconomicsReadForbidden)
-        else _error(503, "unavailable")
-    )
 
 
 def _error(code: int, error: ObservationError) -> JSONResponse:

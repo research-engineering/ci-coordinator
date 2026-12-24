@@ -3,7 +3,9 @@ from ci_coordinator.ci_economics.archive_analytics_forecast import forecast_occu
 from ci_coordinator.ci_economics.archive_analytics_models import AnalyticsReport, AnalyticsSnapshot
 
 
-def summarize_archive(snapshot: AnalyticsSnapshot) -> AnalyticsReport:
+def summarize_archive(
+    snapshot: AnalyticsSnapshot, *, collection_incomplete: bool = False
+) -> AnalyticsReport:
     snapshot = AnalyticsSnapshot.model_validate(snapshot)
     return AnalyticsReport(
         query=snapshot.query,
@@ -17,6 +19,11 @@ def summarize_archive(snapshot: AnalyticsSnapshot) -> AnalyticsReport:
         attempts=snapshot.attempts,
         cohort=snapshot.cohort,
         buckets=snapshot.buckets,
-        forecast=forecast_occupancy(snapshot.query, snapshot.buckets, snapshot.cohort),
+        forecast=forecast_occupancy(
+            snapshot.query,
+            snapshot.buckets,
+            snapshot.cohort,
+            collection_incomplete=collection_incomplete,
+        ),
         degradation=assess_degradation(snapshot.query, snapshot.buckets, snapshot.mapping),
     )

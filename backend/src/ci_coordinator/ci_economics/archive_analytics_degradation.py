@@ -46,7 +46,7 @@ def assess_degradation(
         absolute_threshold = query.degradation_absolute_ms * daily_samples * samples
         relative_threshold = query.degradation_relative_bps * baseline_total * daily_samples
         high = difference >= absolute_threshold and difference * 10000 >= relative_threshold
-        low = difference * 2 < absolute_threshold and difference * 20000 < relative_threshold
+        low = difference * 2 < absolute_threshold or difference * 20000 < relative_threshold
         high_streak = high_streak + 1 if high else 0
         low_streak = low_streak + 1 if low else 0
         changed = False

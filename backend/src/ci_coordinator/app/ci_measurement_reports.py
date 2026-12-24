@@ -109,7 +109,7 @@ class MeasurementReportReadService:
                 and any(item.report_id <= after_cursor for item in page.items)
             )
         ):
-            return CiEconomicsReadUnavailable()
+            raise RuntimeError("report query returned an undeclared or foreign page")
         return page
 
     async def evaluate_budget(
@@ -163,7 +163,7 @@ class MeasurementReportReadService:
             or report.report.attempt.scope != scope
             or report.report.report_id != report_id
         ):
-            return CiEconomicsReadUnavailable()
+            raise RuntimeError("report query returned an undeclared or foreign report")
         return report
 
 

@@ -28,6 +28,15 @@ describe the workflow/time scope before job filtering; matching-attempt counts
 describe the observed selected jobs. An absent job in a partial attempt cannot
 prove that the requested job did not execute.
 
+Selected jobs are the jobs that executed in their attempt. The provider also
+lists jobs that did not: a skipped job never ran, and a partial rerun repeats the
+earlier jobs with their old times, so they complete before the new attempt
+creates them. Neither is a selected job, a duration or queue sample, a failure or
+a timing inconsistency. A job with an unknown creation or completion time stays
+selected, and an executed job with equal start and end is a valid zero-length
+sample. The accepted cost: a day on which one selected conditional job was only
+skipped has no samples, so it cannot support a forecast or prove recovery.
+
 Daily buckets contain archived runs, attempts, complete/partial/unavailable/
 conflict attempts, known missing jobs, unknown job-population attempts, selected
 jobs, failures (failure/timed_out/startup_failure), cancellations, valid duration
@@ -60,6 +69,30 @@ is 1..30 days. A whole-day series must have complete nonconflicting attempts,
 at least the configured selected job samples per day and no excluded duration
 samples. Empty/partial days suppress the forecast. No missing values are filled.
 
+A day built only from imported attempts can look complete while the archive
+itself has recorded that runs are missing. The same statement therefore also
+reads that record, and the forecast is refused with `incomplete_daily_coverage`
+while any of these holds for the requested period and workflow:
+
+- the backfill started after the period begins or has not read past its end;
+- recent discovery has not reached the end of the period;
+- a gap is unresolved: its exact attempt is not retained complete;
+- a run created in the period still waits for its recheck.
+
+Gap rows are never deleted, so a recovered attempt resolves its gap. A gap from
+the original import names only its provider window, so until its exact attempt is
+retained it counts for every workflow and every period that window touches. An
+attempt retained partial, unavailable or conflicting states its own workflow and
+creation time, so its gap then counts only for a query that includes that run.
+A truncated window names no attempt and stays unresolved: a period that includes
+it has no forecast. A wider selection or a rescan restarts the backfill, so
+forecasts return only after it passes the period again. All four refuse a
+forecast rather than understate it.
+
+The verdict travels beside the snapshot and is not a published field. It does
+not suppress the slowdown signal: that signal compares means of observed jobs,
+which missing runs do not lower, while a forecast adds up the daily totals.
+
 Chronological nonoverlapping horizon-sized folds follow an initial training
 prefix. Four calibration folds precede four evaluation folds. Each fold trains
 only on its preceding prefix. Each evaluated interval uses only earlier fold
@@ -73,7 +106,13 @@ mean absolute error, cutoff and sample support. Minimum empirical coverage is
 This is an empirical band, not a claimed probabilistic guarantee. Backtests
 reconstruct chronology from the current archive; refinement/import availability
 at the historical cutoff is not reconstructible and is explicitly not claimed.
-Observed within-workflow definition/event changes suppress a forecast.
+Observed within-workflow definition/event changes suppress a forecast. A change
+is more than one known workflow blob SHA, or a workflow with several events of
+which at least one occurs in only one half of the requested period. A steady mix,
+such as `push` and `pull_request` in both halves, is one workload. One isolated
+manual or scheduled run beside other events still counts as a change: telling it
+from a new trigger needs an event filter or a share threshold, which this slice
+does not have. `cohort.compatible` keeps its stricter one-event rule.
 Missing definition provenance does not itself suppress a descriptive conditional
 forecast; structural change outside stored facts remains unknown. The current
 provider decoder explicitly writes `workflowBlobSha=None`, so demanding a known
@@ -102,9 +141,13 @@ not code regression or causal runner degradation.
 
 Compare the first seven complete daily buckets' job-weighted mean with each
 subsequent supported day's mean. Default entry requires both 20 percent and
-1000 ms increase for three consecutive days. Recovery requires three consecutive
-days below half the entry thresholds; the middle band holds state. Thresholds,
-minimum daily samples and persistence days are bounded request parameters.
+1000 ms increase for three consecutive days, so the larger of the two is the
+effective entry threshold. Recovery requires three consecutive days below half
+of that effective threshold; the band from half to full holds state. A
+600-second job therefore enters at +120 seconds and recovers below +60 seconds:
+half of the smaller threshold would demand a return to within 0.5 seconds,
+which ordinary daily variation defeats. Thresholds, minimum daily samples and
+persistence days are bounded request parameters.
 Unknown days reset streaks; they cannot prove recovery. Recompute from the fixed
 baseline on every read; stable event keys deduplicate repeated identical reads.
 No durable notification, alert registry or CI authority is introduced.
@@ -168,8 +211,10 @@ requires `generation`, `createdFrom`, `createdUntil`; optional `workflowId`,
 OpenAPI bounds. Use exact UTC-midnight ISO timestamps. Authentication is audit
 session/bearer plus current repository authorization. Unknown/duplicate inputs
 return 400; authentication/access/dependency errors retain 401/403/503 and
-no-store. A supported read returns `{outcome: available, report, unavailable:
-null}`; a typed budget/generation/data limitation returns HTTP 200 with
+no-store. A foreign store result or a failed calculation is a redacted 500 with
+one private diagnostic, not a temporary 503. A supported read returns
+`{outcome: available, report, unavailable: null}`; a typed
+budget/generation/data limitation returns HTTP 200 with
 `{outcome: unavailable, report: null, unavailable: {reason}}`. Forecast and
 degradation statuses are independent inside the report. All keys are camelCase;
 units/population/query/map/revisions/cutoff accompany the values.
@@ -177,7 +222,7 @@ units/population/query/map/revisions/cutoff accompany the values.
 | Writer owner | Independent operands and intended delta                                                                                                                 | Protected/derived surfaces                    | Falsifier and whole-chain gate                                                                                             |
 |--------------|---------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------|----------------------------------------------------------------------------------------------------------------------------|
 | Domain       | Scope/window/map, all attempt populations, job sample counts/sums, known definition/event, forecast prefix/errors, slowdown baseline/thresholds/streaks | Existing economics/planning; new typed output | Change each operand independently; sparse, partial, conflict, time leakage, mixed classification and recovery native cases |
-| Persistence  | Current dataset, bounded headers, scalar job timestamps/conclusions and complete key joins                                                              | Existing schema/retention; domain input       | Foreign generation/repository, cap overflow, reversed timing, revision race, no job blobs; native PostgreSQL cases         |
+| Persistence  | Current dataset, bounded headers, scalar job timestamps/conclusions, scan/gap/recheck records and complete key joins                                    | Existing schema/retention; domain input       | Foreign generation/repository, cap overflow, reversed timing, revision race, no job blobs; native PostgreSQL cases         |
 | Application  | Exact actor/scope authorization, store result binding and deadline                                                                                      | Existing role/access policy; HTTP result      | Denied/unknown authorization performs no read; foreign result rejected; native service cases                               |
 | HTTP         | Existing session/bearer audit admission, closed query names, request/response budget                                                                    | New OpenAPI route only                        | Unknown/duplicate query, invalid window, denied identity, safe errors/no-store; native route cases                         |
 

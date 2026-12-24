@@ -56,9 +56,8 @@ async def test_store_cannot_return_another_repository_or_forged_cursor() -> None
         store=store,
         cursors=HistoryCursorCodec(b"test-only-archive-cursor-key-value"),
     )
-    assert isinstance(
-        await service.read(actor="operator", query=_query()), CiEconomicsReadUnavailable
-    )
+    with pytest.raises(RuntimeError, match="crosses query scope"):
+        await service.read(actor="operator", query=_query())
     store.reset_mock()
     assert await service.read(
         actor="operator", query=_query(), cursor="forged"

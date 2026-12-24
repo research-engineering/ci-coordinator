@@ -46,22 +46,20 @@ def test_current_authorization_is_rechecked_before_duplicate_and_foreign_snapsho
     store.configure_settings.assert_awaited_once()
     authorizer.allows_scope.return_value = True
     store.read_settings.return_value = purpose_command(repository_id=999).successor()
-    assert isinstance(
-        asyncio.run(service.read(actor=command.actor, query=purpose_query())),
-        CiEconomicsReadUnavailable,
-    )
+    with pytest.raises(RuntimeError, match="crosses query scope"):
+        asyncio.run(service.read(actor=command.actor, query=purpose_query()))
     store.configure_settings.return_value = PurposeSettingsSaved(
         purpose_command(entries=()).successor(), False
     )
-    assert isinstance(asyncio.run(service.configure(command)), CiEconomicsReadUnavailable)
+    with pytest.raises(RuntimeError, match="crosses command scope"):
+        asyncio.run(service.configure(command))
 
 
-@pytest.mark.parametrize("error", [TimeoutError(), CiEconomicsStoreUnavailable("private failure")])
-def test_store_timeout_or_unknown_commit_is_not_success(error: Exception) -> None:
+def test_unknown_commit_is_not_success() -> None:
     authorizer = AsyncMock(spec=ScopeAuthorizer)
     authorizer.allows_scope.return_value = True
     store = AsyncMock(spec=PurposeSettingsStore)
-    store.configure_settings.side_effect = error
+    store.configure_settings.side_effect = CiEconomicsStoreUnavailable("private failure")
     assert isinstance(
         asyncio.run(
             PurposeSettingsService(authorizer=authorizer, store=store).configure(purpose_command())

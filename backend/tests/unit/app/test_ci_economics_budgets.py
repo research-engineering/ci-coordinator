@@ -104,10 +104,8 @@ def test_adapter_output_is_rebound_to_the_requested_scope(operation: str, operan
             "list_signals": BudgetSignalPage((signal,), None),
         }[operation]
         getattr(store, operation).return_value = {} if operand == "type" else result
-        assert isinstance(
-            await _invoke(CiEconomicsBudgetService(authorizer=authorizer, store=store), operation),
-            CiEconomicsReadUnavailable,
-        )
+        with pytest.raises(RuntimeError, match="budget store returned"):
+            await _invoke(CiEconomicsBudgetService(authorizer=authorizer, store=store), operation)
 
     asyncio.run(scenario())
 
@@ -138,15 +136,15 @@ def test_signal_query_cannot_receive_an_unrequested_page(operand: str) -> None:
             else (signal,)
         )
         store.list_signals.return_value = BudgetSignalPage(items, None)
-        result = await CiEconomicsBudgetService(authorizer=authorizer, store=store).list_signals(
-            actor=command.actor,
-            scope=command.scope,
-            after_cursor=signal.signal_id if operand == "cursor" else None,
-            limit=1,
-            policy_key="other" if operand == "key" else command.policy_key,
-            revision=2 if operand == "revision" else None,
-            outcome="breached" if operand == "outcome" else None,
-        )
-        assert isinstance(result, CiEconomicsReadUnavailable)
+        with pytest.raises(RuntimeError, match="foreign signal page"):
+            await CiEconomicsBudgetService(authorizer=authorizer, store=store).list_signals(
+                actor=command.actor,
+                scope=command.scope,
+                after_cursor=signal.signal_id if operand == "cursor" else None,
+                limit=1,
+                policy_key="other" if operand == "key" else command.policy_key,
+                revision=2 if operand == "revision" else None,
+                outcome="breached" if operand == "outcome" else None,
+            )
 
     asyncio.run(scenario())

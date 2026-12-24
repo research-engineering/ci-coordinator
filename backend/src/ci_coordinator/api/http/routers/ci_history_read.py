@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 
 from ci_coordinator.api.http.body_limits import BodyLimitPolicy
+from ci_coordinator.api.http.ci_economics_access import declared_access_failure
 from ci_coordinator.api.http.ci_history_read_contracts import (
     HistoryAttemptDetailResponse,
     HistoryReadErrorResponse,
@@ -24,7 +25,6 @@ from ci_coordinator.api.http.dependencies import (
 from ci_coordinator.api.http.request_admission import RequestAdmissionPolicy
 from ci_coordinator.api.http.routers.ci_history import Bearer, ScopeId, Session
 from ci_coordinator.api.http.security import WWW_AUTHENTICATE_HEADER, WWW_AUTHENTICATE_OPENAPI
-from ci_coordinator.app.ci_economics import CiEconomicsReadForbidden
 from ci_coordinator.app.ci_history_read import HistoryReadResult
 from ci_coordinator.ci_economics.history_read import (
     HistoryReadKind,
@@ -204,11 +204,10 @@ def build_ci_history_read_router(dependencies: CiHistoryReadRouteDependencies) -
             actor=admission.principal.actor_id, query=query, cursor=None
         )
         if isinstance(result, HistoryReadResult):
-            try:
-                response = HistoryAttemptDetailResponse.from_result(result)
-            except ValueError:
-                return _error(503, "unavailable")
-            return JSONResponse(response.to_wire_mapping(), headers=_NO_STORE)
+            return JSONResponse(
+                HistoryAttemptDetailResponse.from_result(result).to_wire_mapping(),
+                headers=_NO_STORE,
+            )
         return _failure(result)
 
     @router.get(
@@ -343,11 +342,7 @@ def _failure(result: object) -> JSONResponse:
             else 409
         )
         return _error(code, result.reason)
-    return (
-        _error(403, "forbidden")
-        if isinstance(result, CiEconomicsReadForbidden)
-        else _error(503, "unavailable")
-    )
+    return _error(*declared_access_failure(result))
 
 
 def _error(code: int, error: str) -> JSONResponse:

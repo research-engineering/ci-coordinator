@@ -139,7 +139,9 @@ Revision, operation, capacity and fenced-dataset conflicts are409 without a
 snapshot. A well-formed impossible initial interval is 400 `invalid_population`;
 malformed representation is 400/422 according to the byte/model boundary.
 Unauthenticated is 401 with `WWW-Authenticate`, denied is 403, unavailable or
-overloaded is 503, and the body bound is 413. Errors disclose no internal cause.
+overloaded is 503, and the body bound is 413. A store result outside the declared
+outcomes or bound to another command is a redacted 500 with one private
+diagnostic. Errors disclose no internal cause.
 
 Status includes the technical defaults, separately resolved effective policy,
 optional dataset and scan, bounded pending count and observation time. Scan

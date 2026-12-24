@@ -214,7 +214,6 @@ def test_measurement_read_preserves_exact_source(independent: bool) -> None:
         (False, None, CiEconomicsReadForbidden),
         (True, None, CiEconomicsReadNotFound),
         (True, CiEconomicsStoreUnavailable("offline"), CiEconomicsReadUnavailable),
-        (True, cast(RecordedAttemptEconomics, object()), CiEconomicsReadUnavailable),
     ],
 )
 def test_measurement_read_failure_algebra_and_authority_order(
@@ -243,13 +242,21 @@ def test_measurement_read_failure_algebra_and_authority_order(
     ],
 )
 def test_measurement_read_rebinds_every_response_operand(attempt: AttemptIdentity) -> None:
-    query = _Query(_page(ATTEMPT), None, measurements=recorded_measurements(attempt=attempt))
-    result = asyncio.run(
-        CiEconomicsReadService(authorizer=_Authorizer(True), query=query).load_measurements(
-            actor="actor", attempt=ATTEMPT
+    _assert_foreign_measurements_are_a_defect(recorded_measurements(attempt=attempt))
+
+
+def test_measurement_read_reports_an_undeclared_response_as_a_defect() -> None:
+    _assert_foreign_measurements_are_a_defect(cast(RecordedAttemptEconomics, object()))
+
+
+def _assert_foreign_measurements_are_a_defect(stored: RecordedAttemptEconomics) -> None:
+    query = _Query(_page(ATTEMPT), None, measurements=stored)
+    with pytest.raises(RuntimeError, match="undeclared or foreign measurements"):
+        asyncio.run(
+            CiEconomicsReadService(authorizer=_Authorizer(True), query=query).load_measurements(
+                actor="actor", attempt=ATTEMPT
+            )
         )
-    )
-    assert isinstance(result, CiEconomicsReadUnavailable)
 
 
 @pytest.mark.parametrize("error", (asyncio.CancelledError(), RuntimeError("programmer error")))
@@ -290,16 +297,15 @@ def test_ci_economics_read_rejects_cross_scope_repository_results() -> None:
         query=_Query(_page(foreign), _economics()),
     )
 
-    result = asyncio.run(
-        service.list_attempts(
-            actor="actor",
-            scope=ATTEMPT.scope,
-            after_cursor=None,
-            limit=10,
+    with pytest.raises(RuntimeError, match="foreign attempt page"):
+        asyncio.run(
+            service.list_attempts(
+                actor="actor",
+                scope=ATTEMPT.scope,
+                after_cursor=None,
+                limit=10,
+            )
         )
-    )
-
-    assert isinstance(result, CiEconomicsReadUnavailable)
 
 
 def test_ci_economics_job_read_returns_a_stable_bounded_page() -> None:
@@ -366,16 +372,15 @@ def test_ci_economics_job_read_rejects_cross_attempt_results() -> None:
         query=_Query(_page(ATTEMPT), _economics()),
     )
 
-    result = asyncio.run(
-        service.load_attempt_jobs(
-            actor="actor",
-            attempt=foreign,
-            after_job_id=None,
-            limit=10,
+    with pytest.raises(RuntimeError, match="returned a foreign attempt"):
+        asyncio.run(
+            service.load_attempt_jobs(
+                actor="actor",
+                attempt=foreign,
+                after_job_id=None,
+                limit=10,
+            )
         )
-    )
-
-    assert isinstance(result, CiEconomicsReadUnavailable)
 
 
 @pytest.mark.parametrize("cursor", [0, True, "1"])

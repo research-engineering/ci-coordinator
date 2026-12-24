@@ -456,6 +456,18 @@ failure or retry safety and therefore remains the generic redacted `500`. OIDC
 rejection reasons are admitted by exact finite sets; any other reason is an
 internal classifier defect and cannot enter the availability algebra.
 
+CI economics, history, analytics, observation, budget and source routes map only
+the refusals that their use case declares. Behind them only a declared access or
+storage failure, unknown repository authority and the service's own expired
+deadline are unavailability. A foreign or undeclared store result, a calculation
+that fails outside storage and a downstream `TimeoutError` stay defects.
+History, analytics and purpose-settings storage reports a stored row that cannot
+be decoded as unavailable and does not translate a `TypeError` raised elsewhere
+in a request transaction. A `ValueError` raised anywhere in that transaction,
+including a model validation error, is still unavailable, because storage also
+uses it for contradictory evidence found outside the row decoders. A defect that
+surfaces there as a `ValueError` is therefore a `503` without a private diagnostic.
+
 Routes cannot convert domain rejection into selected validation.
 
 ## 6. Audit And Replay Facts
