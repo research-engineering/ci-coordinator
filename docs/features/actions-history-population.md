@@ -277,15 +277,22 @@ unbounded provider traffic. Full admission records visible degradation and
 never reports successful collection.
 
 A run that is not finished, for example one that waits for an approval, keeps
-its queue entry while at most 192 runs are pending, and a repair-only run while
-at most 96 repair runs are. Above that occupancy the next read that still finds
-it unfinished records a durable `provider_deferred` gap for the exact attempt
-and releases the entry in the same transaction. The last quarter of each limit
-therefore stays available to runs that can be read, so waiting runs cannot stop
-the import or the discovery of the repository. If the gap quota is exhausted,
-the run keeps waiting. A completion event, recent discovery or an administrator
-retry of the recorded gap admits the attempt again; until its complete facts are
-retained, the gap stays unresolved.
+its queue entry while at most 192 runs are pending; a repair-only run
+additionally needs at most 96 pending repair runs. Both counts include every
+queued run, also those that were not read yet, because the queue does not record
+which runs are unfinished. Above that occupancy the next read that finds the run
+unfinished, even its first one, records a durable `provider_deferred` gap for the
+exact attempt and releases the entry in the same transaction. The last quarter of
+each limit therefore stays available to runs that can be read, so waiting runs
+cannot stop the import or the discovery of the repository. If the gap quota is
+exhausted, the run keeps waiting.
+
+A completion event or an administrator retry of the recorded gap admits the
+released attempt again. Recent discovery does so only while the run's creation
+time is inside its [300-second overlap](actions-history-recent-recovery.md#population-and-recurrence).
+A run that waited longer and whose completion event was lost needs that retry or
+an explicit rescan. Until its complete facts are retained, the gap stays
+unresolved.
 
 Historical traversal and recheck collection receive separate bounded turns
 within the existing maintenance service. Its runtime callback drains each lane

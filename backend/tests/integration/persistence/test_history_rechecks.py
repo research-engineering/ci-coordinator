@@ -11,7 +11,7 @@ from ci_economics.archive_factories import (
     history_dataset,
 )
 from sqlalchemy import func, insert, select, update
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from tests.integration.persistence._ci_economics_support import database_now
 from tests.integration.persistence._temporal_lock_support import wait_for_database_deadline
 
@@ -341,20 +341,7 @@ def test_unfinished_runs_release_a_full_queue_with_a_durable_retryable_gap(
         try:
             configured = await store.configure_history(command)
             assert isinstance(configured, HistoryConfigured)
-            now = await database_now(engine)
-            states = (
-                initial_history_recheck(
-                    configured.snapshot,
-                    replace(_hint(source), cursor=replace(_hint().cursor, workflow_run_id=run_id)),
-                    now,
-                )
-                for run_id in range(1000, 1000 + limit)
-            )
-            async with engine.begin() as connection:
-                await connection.execute(
-                    insert(ci_history_rechecks),
-                    [encode_history_recheck(state) for state in states if state is not None],
-                )
+            await _queue_unread_runs(engine, configured, source, limit)
             assert await store.enqueue_recheck(_hint(source)) == "capacity_reached"
 
             released = await wait_for_unfinished_run()
@@ -375,6 +362,39 @@ def test_unfinished_runs_release_a_full_queue_with_a_durable_retryable_gap(
                 state = await load_history_recheck(connection, original.scope, 1, kept)
                 assert state is not None and state.lease is None and state.acquisition_count == 0
                 assert await _counts(connection) == (0, 0, 1, limit)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("source", "occupancy", "released"),
+    [("recent", 192, False), ("recent", 193, True), ("repair", 96, False), ("repair", 97, True)],
+)
+def test_first_unfinished_read_is_released_by_total_occupancy_including_unread_runs(
+    runtime_postgres_database_url: str,
+    source: HistoryRecheckSource,
+    occupancy: int,
+    released: bool,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        store = history_store(engine)
+        try:
+            configured = await store.configure_history(history_command())
+            assert isinstance(configured, HistoryConfigured)
+            await _queue_unread_runs(engine, configured, source, occupancy)
+            claim = await store.claim_recheck(worker_id="a" * 64, source=source)
+            assert isinstance(claim, HistoryRecheckClaim)
+            assert await store.wait_for_history_attempt(claim) == "applied"
+            async with engine.connect() as connection:
+                hint = claim.state.hint
+                state = await load_history_recheck(
+                    connection, hint.cursor.scope, 1, hint.cursor.workflow_run_id
+                )
+                assert (state is None) is released
+                assert await _counts(connection) == (0, 0, int(released), occupancy - released)
         finally:
             await engine.dispose()
 
@@ -488,6 +508,25 @@ def test_queue_terminal_sql_expiry_rolls_back_every_contribution(
             await admin.dispose()
 
     asyncio.run(scenario())
+
+
+async def _queue_unread_runs(
+    engine: AsyncEngine, configured: HistoryConfigured, source: HistoryRecheckSource, count: int
+) -> None:
+    now = await database_now(engine)
+    states = (
+        initial_history_recheck(
+            configured.snapshot,
+            replace(_hint(source), cursor=replace(_hint().cursor, workflow_run_id=run_id)),
+            now,
+        )
+        for run_id in range(1000, 1000 + count)
+    )
+    async with engine.begin() as connection:
+        await connection.execute(
+            insert(ci_history_rechecks),
+            [encode_history_recheck(state) for state in states if state is not None],
+        )
 
 
 async def _counts(connection: AsyncConnection) -> tuple[int, ...]:
