@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
+from scripts import python_package_witness as witness
+from scripts.bounded_process import CommandResult
 from scripts.python_package_witness import PackageWitnessError, _inspection_payload
 
 _VALID_INSPECTION = {
@@ -21,8 +24,42 @@ _VALID_INSPECTION = {
 
 
 def test_package_inspection_accepts_complete_exact_resource_inventory() -> None:
-    assert _inspection_payload(json.dumps(_VALID_INSPECTION)) == {
-        "sitePackages": "/isolated/site-packages"
+    counts = {key: value for key, value in _VALID_INSPECTION.items() if key != "sitePackages"}
+    assert _inspection_payload(json.dumps(_VALID_INSPECTION)) == (
+        "/isolated/site-packages",
+        counts,
+    )
+
+
+def test_package_report_repeats_the_inspected_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "backend").mkdir()
+    responses = {
+        "package_resource_inspection.py": _VALID_INSPECTION,
+        "package_public_api_inspection.py": {"publicSymbolCount": 17},
+    }
+
+    def run(arguments: tuple[str, ...], **_options: object) -> CommandResult:
+        if arguments[0] == "uv":
+            for name in ("package.whl", "package.tar.gz"):
+                (Path(arguments[-1]) / name).touch()
+        for name, response in responses.items():
+            if any(argument.endswith(name) for argument in arguments):
+                return CommandResult(0, json.dumps(response), "")
+        return CommandResult(0, str(tmp_path), "")
+
+    monkeypatch.setattr(witness, "_run", run)
+    arguments = ["witness", str(tmp_path), str(tmp_path / "backend"), str(tmp_path / "python")]
+    monkeypatch.setattr("sys.argv", arguments)
+
+    assert witness.main() == 0
+
+    counts = {key: value for key, value in _VALID_INSPECTION.items() if key != "sitePackages"}
+    assert json.loads(capsys.readouterr().out) == {
+        "artifact": "package.whl",
+        "publicSymbolCount": 17,
+        **counts,
     }
 
 

@@ -25,16 +25,7 @@ _NESTED_PACKAGE_DATA_CONTENT = b"export const packageDataWitness = true;\n"
 class PackageWitnessResult:
     artifact: str
     public_symbol_count: int
-    capacity_qualification_resource_count: int
-    ci_economics_resource_count: int
-    consumer_contract_lab_resource_count: int
-    resource_count: int
-    persistence_resource_count: int
-    production_admission_resource_count: int
-    github_ingestion_resource_count: int
-    operator_ui_nested_asset_count: int
-    runtime_settings_resource_count: int
-    target_artifacts_resource_count: int
+    resource_counts: dict[str, int]
 
 
 def inspect_package(repo_root: Path, backend_root: Path, venv_python: Path) -> PackageWitnessResult:
@@ -119,13 +110,13 @@ def inspect_package(repo_root: Path, backend_root: Path, venv_python: Path) -> P
             ),
             cwd=dist_root,
         )
-        payload = _inspection_payload(inspection.stdout)
+        site_packages, resource_counts = _inspection_payload(inspection.stdout)
         public_api = _run(
             (
                 str(venv_python),
                 "-I",
                 str(repo_root / "scripts" / "package_public_api_inspection.py"),
-                payload["sitePackages"],
+                site_packages,
             ),
             cwd=dist_root,
         )
@@ -138,20 +129,11 @@ def inspect_package(repo_root: Path, backend_root: Path, venv_python: Path) -> P
         return PackageWitnessResult(
             artifact=wheels[0].name,
             public_symbol_count=public_symbol_count,
-            capacity_qualification_resource_count=1,
-            ci_economics_resource_count=1,
-            consumer_contract_lab_resource_count=2,
-            resource_count=8,
-            persistence_resource_count=3,
-            production_admission_resource_count=1,
-            github_ingestion_resource_count=1,
-            operator_ui_nested_asset_count=1,
-            runtime_settings_resource_count=4,
-            target_artifacts_resource_count=6,
+            resource_counts=resource_counts,
         )
 
 
-def _inspection_payload(source: str) -> dict[str, str]:
+def _inspection_payload(source: str) -> tuple[str, dict[str, int]]:
     value: object = json.loads(source)
     expected_counts = {
         "capacityQualificationResourceCount": 1,
@@ -174,7 +156,7 @@ def _inspection_payload(source: str) -> dict[str, str]:
     site_packages = value.get("sitePackages")
     if not isinstance(site_packages, str):
         raise PackageWitnessError("wheel inspection returned an invalid result")
-    return {"sitePackages": site_packages}
+    return site_packages, expected_counts
 
 
 def _run(
@@ -236,19 +218,8 @@ def main() -> int:
         json.dumps(
             {
                 "artifact": result.artifact,
-                "capacityQualificationResourceCount": (
-                    result.capacity_qualification_resource_count
-                ),
-                "ciEconomicsResourceCount": result.ci_economics_resource_count,
-                "consumerContractLabResourceCount": (result.consumer_contract_lab_resource_count),
                 "publicSymbolCount": result.public_symbol_count,
-                "resourceCount": result.resource_count,
-                "persistenceResourceCount": result.persistence_resource_count,
-                "productionAdmissionResourceCount": result.production_admission_resource_count,
-                "githubIngestionResourceCount": result.github_ingestion_resource_count,
-                "operatorUiNestedAssetCount": result.operator_ui_nested_asset_count,
-                "runtimeSettingsResourceCount": result.runtime_settings_resource_count,
-                "targetArtifactsResourceCount": result.target_artifacts_resource_count,
+                **result.resource_counts,
             }
         )
     )
