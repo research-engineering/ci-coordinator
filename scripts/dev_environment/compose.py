@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Final, Protocol
 
 from scripts.bounded_process import spawn
-from scripts.dev_environment.diagnostics import Reason
+from scripts.dev_environment.diagnostics import FailedCommand, Reason
 from scripts.dev_environment.identity import InstanceIdentity
 
 _ROOT_DIGEST_LABEL: Final = "io.ci-coordinator.root-digest"
@@ -70,17 +70,38 @@ _FILE_PRESENCE_COMMAND: Final = (
 class ComposeError(RuntimeError):
     """A stable failure that never embeds provider output or secrets."""
 
-    def __init__(self, message: str, *, reason: Reason = Reason.PROVIDER_UNAVAILABLE) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: Reason = Reason.INVALID_PROVIDER_RESPONSE,
+        failed_command: FailedCommand | None = None,
+    ) -> None:
         super().__init__(message)
         self.reason = reason
+        self.failed_command = failed_command
 
 
 class ServiceAbsent(ComposeError):
     """A successful identity query found no running container, not a missing file."""
 
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason=Reason.SERVICE_UNAVAILABLE)
+
 
 class ProviderCommandFailed(ComposeError):
-    """A failed command has no admitted observation; bounded waits may retry it."""
+    """A failed command has no admitted observation; bounded waits may retry it.
+
+    A stopped daemon fails the same commands, so an owner that reports the reason
+    asks `assert_provider_responds` first.
+    """
+
+    def __init__(self, command: str, status: int) -> None:
+        super().__init__(
+            f"{command} failed with status {status}",
+            reason=Reason.PROVIDER_COMMAND_FAILED,
+            failed_command=FailedCommand(command, status),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -450,10 +471,15 @@ class ComposeProject:
         except KeyboardInterrupt:
             return
         if result.status != 0:
-            raise ComposeError(failure)
+            raise ComposeError(failure, reason=Reason.PROVIDER_COMMAND_FAILED)
 
     def _published_port(self, service: str, container_port: int) -> int:
-        result = self._checked((*self._compose_prefix(), "port", service, str(container_port)))
+        try:
+            result = self._checked((*self._compose_prefix(), "port", service, str(container_port)))
+        except ProviderCommandFailed:
+            # Compose fails this query for a stopped service; name that cause.
+            self._service_container_id(service)
+            raise
         match = _PORT_OUTPUT.fullmatch(result.stdout.strip())
         if match is None:
             raise ComposeError(f"Compose did not report the {service} endpoint")
@@ -563,8 +589,7 @@ class ComposeProject:
             timeout_seconds=timeout_seconds,
         )
         if result.status != 0:
-            operation = _provider_operation(argv)
-            raise ProviderCommandFailed(f"{operation} failed with status {result.status}")
+            raise ProviderCommandFailed(_provider_operation(argv), result.status)
         return result
 
 
@@ -588,9 +613,15 @@ def _run(
             timeout_seconds=timeout_seconds,
         )
         if result.error is not None:
-            reason = Reason.PROVIDER_TIMEOUT if result.timed_out else Reason.PROVIDER_UNAVAILABLE
+            message = "Docker Compose is unavailable, unbounded, or timed out"
+            if result.timed_out:
+                raise ComposeError(message, reason=Reason.PROVIDER_TIMEOUT)
+            if result.failure_kind == "spawn":
+                raise ComposeError(message, reason=Reason.PROVIDER_UNAVAILABLE)
             raise ComposeError(
-                "Docker Compose is unavailable, unbounded, or timed out", reason=reason
+                message,
+                reason=Reason.PROVIDER_COMMAND_FAILED,
+                failed_command=FailedCommand(_provider_operation(argv)),
             )
         return CommandResult(-1 if result.status is None else result.status, result.stdout)
     try:
@@ -602,7 +633,9 @@ def _run(
             timeout=timeout_seconds,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise ComposeError("Docker Compose is unavailable or timed out") from error
+        raise ComposeError(
+            "Docker Compose is unavailable or timed out", reason=Reason.PROVIDER_UNAVAILABLE
+        ) from error
     return CommandResult(completed.returncode)
 
 

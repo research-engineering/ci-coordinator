@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
@@ -17,6 +18,7 @@ class Reason(StrEnum):
     FOREIGN_STATE = "foreign_state"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     PROVIDER_TIMEOUT = "provider_timeout"
+    PROVIDER_COMMAND_FAILED = "provider_command_failed"
     INVALID_PROVIDER_RESPONSE = "invalid_provider_response"
     PARTIAL_OBSERVATION = "partial_observation"
     STALE_OBSERVATION = "stale_observation"
@@ -68,6 +70,12 @@ _REMEDIES: dict[Reason, tuple[str, str, bool]] = {
         "Inspect Docker availability and retry the bounded operation.",
         True,
     ),
+    Reason.PROVIDER_COMMAND_FAILED: (
+        "inspect_command",
+        "The command ran but did not succeed. Correct its cause, for example an invalid "
+        "compose.yaml, a failed image build or an unhealthy service, then retry.",
+        False,
+    ),
     Reason.INVALID_PROVIDER_RESPONSE: (
         "inspect_provider_version",
         "Check the supported Docker/Compose version and instance configuration.",
@@ -112,11 +120,37 @@ _REMEDIES: dict[Reason, tuple[str, str, bool]] = {
 
 
 @dataclass(frozen=True, slots=True)
+class FailedCommand:
+    """A command named by its owner; its arguments and output stay private."""
+
+    name: str
+    exit_status: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Diagnostic:
     reason: Reason
     operation: str
     phase: str = "admission"
     service: str | None = None
+    failed_command: FailedCommand | None = None
+
+    @classmethod
+    def from_projection(
+        cls, value: Mapping[str, object], operation: str, phase: str = "admission"
+    ) -> Diagnostic:
+        """Report another owner's projection as the failure of this operation."""
+        failed = value.get("failedCommand")
+        return cls(
+            Reason(str(value["reason"])),
+            operation,
+            phase,
+            failed_command=(
+                FailedCommand(str(failed["name"]), failed["exitStatus"])
+                if isinstance(failed, dict)
+                else None
+            ),
+        )
 
     def projection(self) -> dict[str, object]:
         remedy, _, retryable = _REMEDIES[self.reason]
@@ -130,6 +164,11 @@ class Diagnostic:
         }
         if self.service is not None:
             result["service"] = self.service
+        if self.failed_command is not None:
+            result["failedCommand"] = {
+                "name": self.failed_command.name,
+                "exitStatus": self.failed_command.exit_status,
+            }
         return result
 
     def envelope(self) -> dict[str, object]:
@@ -139,7 +178,12 @@ class Diagnostic:
         }
 
     def human(self) -> str:
-        return f"{self.operation}: {self.reason.value}\nNext: {_REMEDIES[self.reason][1]}\n"
+        failed = ""
+        if self.failed_command is not None:
+            status = self.failed_command.exit_status
+            failed = f" ({self.failed_command.name}"
+            failed += ")" if status is None else f", exit status {status})"
+        return f"{self.operation}: {self.reason.value}{failed}\nNext: {_REMEDIES[self.reason][1]}\n"
 
 
 def write_json(output: object, value: object) -> None:

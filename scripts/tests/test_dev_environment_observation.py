@@ -14,7 +14,7 @@ from scripts.dev_environment.compose import (
     ComposeProject,
     ServiceStatus,
 )
-from scripts.dev_environment.diagnostics import Reason
+from scripts.dev_environment.diagnostics import FailedCommand, Reason
 from scripts.dev_environment.identity import InstanceIdentity, derive_instance_identity
 from scripts.dev_environment.lifecycle import instance_operation_lock
 from scripts.dev_environment.observation import observe
@@ -293,13 +293,28 @@ def test_provider_interruption_retains_the_services_already_observed(
     assert runner.lists == lists
 
 
+@pytest.mark.parametrize(
+    "fault,reason,failed_command",
+    [
+        (lambda _operation, _lists: "failed", Reason.PROVIDER_UNAVAILABLE, None),
+        (
+            lambda operation, _lists: "failed" if operation == "ps" else None,
+            Reason.PROVIDER_COMMAND_FAILED,
+            FailedCommand("Docker Compose ps", 1),
+        ),
+    ],
+    ids=["daemon-stopped", "command-failed"],
+)
 def test_provider_failure_before_any_service_list_is_unavailable(
     identity: InstanceIdentity,
+    fault: Fault,
+    reason: Reason,
+    failed_command: FailedCommand | None,
 ) -> None:
-    project, _runner = _docker_project(identity, lambda _operation, _lists: "failed")
+    project, _runner = _docker_project(identity, fault)
     result = observe(identity, project)
 
-    assert result.reason == Reason.PROVIDER_UNAVAILABLE
+    assert (result.reason, result.failed_command) == (reason, failed_command)
     assert result.payload["state"] == "unavailable"
     assert result.payload["services"] == [] and result.payload["endpoints"] == {}
 

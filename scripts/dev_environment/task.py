@@ -5,12 +5,17 @@ import os
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import asdict
 from pathlib import Path
 from typing import TextIO, cast
 
-from scripts.bounded_process import InteractiveResult, run_interactive, spawn
+from scripts.bounded_process import (
+    CommandFailureKind,
+    InteractiveResult,
+    run_interactive,
+    spawn,
+)
 from scripts.dev_environment.diagnostics import (
     Diagnostic,
     OutputFormat,
@@ -393,18 +398,23 @@ def _bare_doctor(
 
 
 def _completed_status(result: InteractiveResult) -> int:
-    if result.failure_kind == "timeout":
-        raise EnvironmentError(Reason.PROVIDER_TIMEOUT)
     if (
-        not result.process_group_quiescent
+        result.failure_kind == "timeout"
+        or not result.process_group_quiescent
         or result.returncode is None
         or result.failure_kind not in {None, "signal"}
         or (result.failure_kind == "signal" and result.returncode >= 0)
         or result.escalated
         or not result.started
     ):
-        raise EnvironmentError(Reason.PROVIDER_UNAVAILABLE)
+        raise EnvironmentError(_incomplete_command(result.failure_kind))
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
+
+
+def _incomplete_command(failure: CommandFailureKind | None) -> Reason:
+    if failure == "timeout":
+        return Reason.PROVIDER_TIMEOUT
+    return Reason.UNSUPPORTED_TOOL if failure == "spawn" else Reason.PROVIDER_COMMAND_FAILED
 
 
 def _after_cancellation(
@@ -449,14 +459,13 @@ def _after_cancellation(
         write_json(stdout, payload)
     else:
         _write_cancellation(stdout, cancellation, output_format, performed=None)
-    reason = Reason.PROVIDER_TIMEOUT if result.timed_out else Reason.PROVIDER_UNAVAILABLE
+    diagnostic = Diagnostic(_incomplete_command(result.failure_kind), task_name, "operation")
     if result.error is None:
-        try:
-            diagnostic = json.loads(result.stderr)
-            reason = Reason(diagnostic["diagnostic"]["reason"])
-        except (ValueError, KeyError, TypeError):
-            pass
-    write_diagnostic(stderr, Diagnostic(reason, task_name, "operation"), output_format)
+        with suppress(ValueError, KeyError, TypeError, AttributeError):
+            diagnostic = Diagnostic.from_projection(
+                json.loads(result.stderr)["diagnostic"], task_name, "operation"
+            )
+    write_diagnostic(stderr, diagnostic, output_format)
     return 2
 
 

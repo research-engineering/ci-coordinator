@@ -24,6 +24,7 @@ from scripts.dev_environment.debug_witness import (
     backend_attach_configuration,
     verify_backend_debugger,
 )
+from scripts.dev_environment.diagnostics import FailedCommand, Reason
 from scripts.dev_environment.lifecycle import InstanceMutationLease, OperationBlocked
 
 _ADAPTER_ENDPOINTS = (
@@ -630,6 +631,7 @@ def test_debug_start_still_rejects_each_nonready_core_service_before_mutation(
     with pytest.raises(DebugError, match="ordinary healthy stack") as caught:
         debugger.start()
     assert f"{service}={state}" in str(caught.value)
+    assert caught.value.reason == Reason.SERVICE_UNAVAILABLE
     assert debugger.restore() is None
     assert "mutation" not in project.events
     assert all("up" not in args for args in runner.calls)
@@ -702,8 +704,9 @@ def test_attach_timeout_remains_unready_and_can_be_restored(
         now[0] += seconds
 
     monkeypatch.setattr("scripts.dev_environment.debug.time.sleep", wait)
-    with pytest.raises(DebugError, match="deadline exceeded"):
+    with pytest.raises(DebugError, match="deadline exceeded") as caught:
         debugger.wait_ready(timeout_seconds=1)
+    assert caught.value.reason == Reason.SERVICE_UNAVAILABLE
     assert debugger.restore() == project.endpoints()
 
 
@@ -897,6 +900,11 @@ def test_debug_failures_identify_the_actual_operation_without_provider_data(
         f"failure={'timeout' if timeout else 'exit'}; elapsed_ms=1"
     )
     assert "secret" not in message and "/private" not in message
+    assert (caught.value.reason, caught.value.failed_command) == (
+        (Reason.PROVIDER_TIMEOUT, None)
+        if timeout
+        else (Reason.PROVIDER_COMMAND_FAILED, FailedCommand(f"Backend debugger {operation}", 17))
+    )
     debugger._runner = runner
     if operation != "config":
         assert debugger.restore() == project.endpoints()

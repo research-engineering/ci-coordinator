@@ -29,6 +29,7 @@ from scripts.dev_environment.debug_witness import (
     DEBUG_OVERRIDE_PATH,
     backend_attach_configuration,
 )
+from scripts.dev_environment.diagnostics import FailedCommand, Reason
 from scripts.dev_environment.lifecycle import InstanceMutationLease
 
 
@@ -56,7 +57,16 @@ class DebugProviderFailure(DebugError):
         super().__init__(
             f"bounded debug provider operation failed; operation={operation}; "
             f"status={admitted_status}; failure={failure_kind or 'exit'}; "
-            f"elapsed_ms={min(3_600_000, max(0, elapsed_ms))}"
+            f"elapsed_ms={min(3_600_000, max(0, elapsed_ms))}",
+            reason={
+                "spawn": Reason.PROVIDER_UNAVAILABLE,
+                "timeout": Reason.PROVIDER_TIMEOUT,
+            }.get(failure_kind or "exit", Reason.PROVIDER_COMMAND_FAILED),
+            failed_command=(
+                None
+                if failure_kind in {"spawn", "timeout"}
+                else FailedCommand(f"Backend debugger {operation}", status)
+            ),
         )
 
 
@@ -130,7 +140,10 @@ class BackendDebugger:
                 else f"{service}=missing"
                 for service in ("backend", "postgres", "frontend")
             )
-            raise DebugError(f"debugging requires an ordinary healthy stack; services={summary}")
+            raise DebugError(
+                f"debugging requires an ordinary healthy stack; services={summary}",
+                reason=Reason.SERVICE_UNAVAILABLE,
+            )
         before = self._project.service_runtime_identity("backend")
         self._checked(("config", "--quiet"), operation="config", debug=True)
         self._project.validate()
@@ -201,7 +214,9 @@ class BackendDebugger:
                 self._endpoint = replace(self._endpoint, state="ready")
                 return self._endpoint
             time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
-        raise DebugError("debugger attach/readiness deadline exceeded")
+        raise DebugError(
+            "debugger attach/readiness deadline exceeded", reason=Reason.SERVICE_UNAVAILABLE
+        )
 
     def restore(self) -> LocalEndpoints | None:
         if not self._restore_required:

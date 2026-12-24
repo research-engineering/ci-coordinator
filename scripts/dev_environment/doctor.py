@@ -13,6 +13,7 @@ from typing import Never, cast
 from scripts.dev_environment.compose import ComposeError, ComposeProject
 from scripts.dev_environment.diagnostics import (
     Diagnostic,
+    FailedCommand,
     OutputFormat,
     Reason,
     write_diagnostic,
@@ -64,7 +65,7 @@ def run(
     try:
         project.provider_preflight()
     except ComposeError as error:
-        _record(checks, "docker", error.reason)
+        _record(checks, "docker", error.reason, error.failed_command)
     else:
         _record(checks, "docker", None)
     _record(checks, "instance", _instance_reason(identity))
@@ -93,7 +94,7 @@ def run(
             stdout.write(f"  {item['name']}: {item['state']}\n")
             diagnostic = item.get("diagnostic")
             if isinstance(diagnostic, dict):
-                stdout.write(Diagnostic(Reason(str(diagnostic["reason"])), "doctor").human())
+                stdout.write(Diagnostic.from_projection(diagnostic, "doctor").human())
             if "session" in item:
                 stdout.write(f"  Watch record: {item['session']}\n{item['recovery']}\n")
     else:
@@ -135,11 +136,18 @@ def _instance_reason(identity: InstanceIdentity) -> Reason | None:
     return None
 
 
-def _record(checks: list[dict[str, object]], name: str, reason: Reason | None) -> None:
+def _record(
+    checks: list[dict[str, object]],
+    name: str,
+    reason: Reason | None,
+    failed_command: FailedCommand | None = None,
+) -> None:
     row: dict[str, object] = {
         "name": name,
         "state": "passed" if reason is None else "unavailable",
     }
     if reason is not None:
-        row["diagnostic"] = Diagnostic(reason, "doctor", "preflight").projection()
+        row["diagnostic"] = Diagnostic(
+            reason, "doctor", "preflight", failed_command=failed_command
+        ).projection()
     checks.append(row)

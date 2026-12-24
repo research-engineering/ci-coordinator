@@ -10,7 +10,7 @@ from scripts.dev_environment.compose import (
     ProviderCommandFailed,
     ServiceStatus,
 )
-from scripts.dev_environment.diagnostics import Reason
+from scripts.dev_environment.diagnostics import FailedCommand, Reason
 from scripts.dev_environment.identity import InstanceIdentity
 
 _ENDPOINT_SERVICES = {"api": "backend", "ui": "frontend", "postgres": "postgres"}
@@ -20,6 +20,7 @@ _ENDPOINT_SERVICES = {"api": "backend", "ui": "frontend", "postgres": "postgres"
 class Observation:
     payload: dict[str, object]
     reason: Reason | None = None
+    failed_command: FailedCommand | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +32,8 @@ class _Collection:
     reasons: list[dict[str, str]]
 
 
-def unavailable_observation(identity: InstanceIdentity, reason: Reason) -> Observation:
+def unavailable_observation(identity: InstanceIdentity, error: ComposeError) -> Observation:
+    reason = error.reason
     return Observation(
         {
             "projectName": identity.project_name,
@@ -42,6 +44,7 @@ def unavailable_observation(identity: InstanceIdentity, reason: Reason) -> Obser
             "observation": _metadata("unavailable", [{"reason": reason.value}]),
         },
         reason,
+        error.failed_command,
     )
 
 
@@ -68,9 +71,12 @@ def observe(identity: InstanceIdentity, project: ComposeProject) -> Observation:
                 failure = error
                 if collected is None and statuses is not None:
                     collected = _collect(project, statuses)
-        if collected is None:
-            return unavailable_observation(identity, failure.reason)
-        reason = _interruption(project, failure)
+        cause = _failure_cause(project, failure)
+    if collected is None:
+        return unavailable_observation(identity, cause)
+    # A replaced container fails the same command as a broken provider step.
+    changed_container = isinstance(cause, ProviderCommandFailed)
+    reason = Reason.STALE_OBSERVATION if changed_container else cause.reason
     collected.reasons.append({"reason": reason.value})
     return Observation(_payload(identity, collected, "changing"), reason)
 
@@ -92,15 +98,14 @@ def _collect(project: ComposeProject, statuses: tuple[ServiceStatus, ...]) -> _C
     return _Collection(statuses, endpoints, reasons)
 
 
-def _interruption(project: ComposeProject, failure: ComposeError) -> Reason:
-    """A replaced container and a stopped daemon fail the same provider command."""
-    if not isinstance(failure, ProviderCommandFailed):
-        return failure.reason
-    try:
-        project.assert_provider_responds()
-    except ComposeError as error:
-        return error.reason
-    return Reason.STALE_OBSERVATION
+def _failure_cause(project: ComposeProject, failure: ComposeError) -> ComposeError:
+    """A stopped daemon fails the same commands as a changed or broken step."""
+    if isinstance(failure, ProviderCommandFailed):
+        try:
+            project.assert_provider_responds()
+        except ComposeError as error:
+            return error
+    return failure
 
 
 def _payload(

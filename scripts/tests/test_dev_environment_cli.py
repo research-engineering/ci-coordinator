@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 from scripts.dev_environment import cli
@@ -12,6 +13,7 @@ from scripts.dev_environment.compose import ComposeProject
 from scripts.dev_environment.identity import derive_instance_identity
 from scripts.dev_environment.lifecycle import InstanceMutationLease
 from scripts.dev_environment.secrets import admit_instance_state, ensure_instance_state
+from scripts.tests.test_dev_environment_lifecycle import PRIVATE_OUTPUT, StandInDocker
 
 
 def test_main_forwards_the_explicit_ci_coordinator_environment(
@@ -184,3 +186,84 @@ def test_foreign_metadata_reports_ownership_without_echoing_its_contents(tmp_pat
     assert out.getvalue() == ""
     assert json.loads(error.getvalue())["diagnostic"]["reason"] == "foreign_state"
     assert "private-customer-root" not in error.getvalue()
+
+
+@pytest.mark.parametrize(
+    "operation,plan,reason,command,status",
+    [
+        ("up", {"fail": {"compose up": 17}}, "provider_command_failed", "Docker Compose up", 17),
+        (
+            "up",
+            {"fail": {"compose config": 15}},
+            "provider_command_failed",
+            "Docker Compose config",
+            15,
+        ),
+        ("down", {"fail": {"network": 4}}, "provider_command_failed", "Docker network", 4),
+        (
+            "status",
+            {"fail": {"compose ps": 15}},
+            "provider_command_failed",
+            "Docker Compose ps",
+            15,
+        ),
+        ("open", {"stopped": True}, "service_unavailable", None, None),
+        ("smoke", {"stopped": True}, "service_unavailable", None, None),
+        ("up", {"daemon": False}, "provider_unavailable", None, None),
+        ("status", {"daemon": False}, "provider_unavailable", None, None),
+        ("up", None, "provider_unavailable", None, None),
+    ],
+    ids=[
+        "failed-build",
+        "invalid-model",
+        "failed-query",
+        "failed-status",
+        "open-stopped-stack",
+        "smoke-stopped-stack",
+        "stopped-daemon",
+        "status-stopped-daemon",
+        "missing-docker",
+    ],
+)
+def test_a_failed_provider_step_is_distinct_from_an_unavailable_provider(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    plan: dict[str, Any] | None,
+    reason: str,
+    command: str | None,
+    status: int | None,
+) -> None:
+    root = tmp_path / "worktree"
+    root.mkdir()
+    identity = derive_instance_identity(root, state_home=tmp_path / "state")
+    ensure_instance_state(identity)
+    docker = StandInDocker(tmp_path / "tools")
+    if plan is None:
+        monkeypatch.setenv("PATH", str(tmp_path / "missing"))
+    else:
+        docker.plan(**plan)
+        monkeypatch.setenv("PATH", str(docker.directory))
+
+    def report(output_format: str) -> str:
+        out, error = io.StringIO(), io.StringIO()
+        arguments = [operation, "--format", output_format]
+        assert (
+            run(arguments, repo_root=root, state_home=tmp_path / "state", stdout=out, stderr=error)
+            == 2
+        )
+        assert PRIVATE_OUTPUT not in out.getvalue() + error.getvalue()
+        return error.getvalue()
+
+    diagnostic = json.loads(report("json"))["diagnostic"]
+    assert diagnostic["reason"] == reason
+    assert diagnostic["operation"] == operation
+    assert diagnostic["retryable"] is (reason != "provider_command_failed")
+    human = report("human")
+    if command is None:
+        assert "failedCommand" not in diagnostic
+        assert human.startswith(f"{operation}: {reason}\n")
+    else:
+        assert diagnostic["failedCommand"] == {"name": command, "exitStatus": status}
+        assert human.startswith(f"{operation}: {reason} ({command}, exit status {status})\n")
+        assert "Docker daemon" not in human

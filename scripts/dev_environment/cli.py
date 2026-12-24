@@ -5,7 +5,8 @@ import os
 import shutil
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Never, cast
@@ -94,7 +95,7 @@ def run(
         proxy = (
             None if environment is None else environment.get("CI_COORDINATOR_OUTBOUND_PROXY_URL")
         )
-        with sigterm_guard():
+        with sigterm_guard(), _provider_outage_named(identity):
             if options.stop_watch:
                 cancellation = cancel_watch(identity)
                 if cancellation.state != "quiescent":
@@ -128,8 +129,28 @@ def run(
     except (KeyboardInterrupt, TerminationRequest):
         return 130
     except (ComposeError, InstanceStateError, OSError, SmokeError, ValueError) as error:
-        write_diagnostic(stderr, Diagnostic(_reason(error), operation), output_format)
+        failed_command = error.failed_command if isinstance(error, ComposeError) else None
+        write_diagnostic(
+            stderr,
+            Diagnostic(_reason(error), operation, failed_command=failed_command),
+            output_format,
+        )
         return 2
+
+
+@contextmanager
+def _provider_outage_named(identity: InstanceIdentity) -> Iterator[None]:
+    """Report a stopped daemon instead of the command that it made fail."""
+    try:
+        yield
+    except ComposeError as error:
+        if error.failed_command is not None:
+            project = ComposeProject(
+                identity, {"CI_COORDINATOR_DEV_ROOT_DIGEST": identity.root_digest}
+            )
+            with project.observation_budget(10):
+                project.assert_provider_responds()
+        raise
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -201,7 +222,7 @@ def _observe_command(
     except ComposeError as error:
         if options.operation != "status" or error.reason != Reason.MISSING_STATE:
             raise
-        observation = unavailable_observation(identity, error.reason)
+        observation = unavailable_observation(identity, error)
     else:
         if options.operation == "logs":
             stream_logs(
@@ -230,7 +251,12 @@ def _observe_command(
     if observation.reason is not None:
         write_diagnostic(
             stderr,
-            Diagnostic(observation.reason, "status", "observation"),
+            Diagnostic(
+                observation.reason,
+                "status",
+                "observation",
+                failed_command=observation.failed_command,
+            ),
             output_format,
         )
         return 2

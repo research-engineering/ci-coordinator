@@ -213,11 +213,19 @@ not claimed. WSL requires its own tested Linux-host route.
 ## 6. Diagnostics And Observation
 
 Expose closed reason codes for unsupported tool/capability, unavailable daemon,
-missing/incomplete dependencies, invalid/foreign state, operation busy, provider
-timeout, unhealthy service and stale observation. Include operation, phase,
-service when safe, retryability and a fixed remedy identifier. Human rendering
+failed command, missing/incomplete dependencies, invalid/foreign state, operation
+busy, provider timeout, unhealthy service and stale observation. Include operation,
+phase, service when safe, retryability and a fixed remedy identifier. Human rendering
 maps these to instructions. Raw provider stderr, environment mappings, secret
 paths and arbitrary exceptions never become public output.
+
+`provider_unavailable` means that no Docker client started, that a separate daemon
+query failed or that a log reader stopped. `provider_command_failed` means that a command ran and failed, such as an
+image build, an invalid Compose model or a service that never became healthy; the
+optional `failedCommand` names it by a closed name and its exit status. A stopped
+daemon fails the same commands, so the reporting owner queries the daemon before it
+blames the command. An absent service is `service_unavailable`, and a tool that could
+not start is `unsupported_tool`.
 
 The existing captured-command owner supplies bounded output and deadlines.
 Retain sanitized phase context rather than disabling those bounds for diagnosis.
@@ -245,13 +253,15 @@ The JSON status contract distinguishes observation completeness from readiness:
 | Partial or changing observation            | Same projection with available endpoints/services and explicit incompleteness reasons                   | Generic code plus diagnostic | 2    |
 | Missing instance state                     | Locally derived identity, empty endpoint/service collections, `state: missing`, unavailable observation | Generic code plus diagnostic | 2    |
 | Invalid or foreign state                   | Empty; do not project unadmitted state                                                                  | Generic code plus diagnostic | 2    |
-| Provider unavailable before services read  | Admitted identity, empty endpoint/service collections, unavailable observation                          | Generic code plus diagnostic | 2    |
+| Provider failure before services read      | Admitted identity, empty endpoint/service collections, unavailable observation                          | Generic code plus diagnostic | 2    |
 
 Endpoint values remain strings; omit an unavailable key and identify it in
 observation reasons, rather than inserting null or a guessed URL. Service health
 does not alone determine observation completeness: a fully observed unhealthy
 service is reported as such, and `smoke` retains readiness verification. Diagnostic
-objects use `schemaVersion: 1` and closed reasons. The old error code remains
+objects use `schemaVersion: 1` and closed reasons. A new reason or optional field keeps
+that version; removing or redefining one requires another. Consumers treat an unknown
+reason as a failure with exit 2. The old error code remains
 `development_environment_unavailable`. Adding useful stdout in admitted failure
 cases is an intentional interface extension; consumers must still honor exit 2.
 Do not claim byte-identical failure output. Human rendering uses the same outcome

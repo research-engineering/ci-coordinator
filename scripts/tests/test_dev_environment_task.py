@@ -21,7 +21,7 @@ from typing import cast
 import pytest
 from scripts.bounded_process import CommandResult, InteractiveResult, current_process_scope, spawn
 from scripts.dev_environment import bootstrap_witness, task
-from scripts.dev_environment.diagnostics import Diagnostic, Reason
+from scripts.dev_environment.diagnostics import Diagnostic, FailedCommand, Reason
 from scripts.dev_environment.environment import (
     EnvironmentError,
     admit_dependencies,
@@ -625,6 +625,47 @@ def test_cancel_stage_releases_all_its_locks_before_environment_admission(
     assert payload["watchCancellation"]["nonce"] == "a" * 32
 
 
+@pytest.mark.parametrize(
+    "result,expected",
+    [
+        (
+            CommandResult(
+                2,
+                "",
+                json.dumps(
+                    Diagnostic(
+                        Reason.PROVIDER_COMMAND_FAILED,
+                        "down",
+                        failed_command=FailedCommand("Docker Compose down", 17),
+                    ).envelope()
+                ),
+            ),
+            ("provider_command_failed", {"name": "Docker Compose down", "exitStatus": 17}),
+        ),
+        (CommandResult(1, "", "interpreter traceback"), ("provider_command_failed", None)),
+        (CommandResult(None, "", "", "missing", "spawn"), ("unsupported_tool", None)),
+        (CommandResult(None, "", "", "late", "timeout"), ("provider_timeout", None)),
+    ],
+    ids=["failed-step", "no-diagnostic", "missing-tool", "timeout"],
+)
+def test_failure_after_cancellation_keeps_the_reason_of_the_failed_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    result: CommandResult,
+    expected: tuple[str, object],
+) -> None:
+    identity = dependency_identity_fixture(tmp_path)
+    monkeypatch.setattr(task, "admit_dependencies", lambda _identity, _scope: None)
+    monkeypatch.setattr(task, "spawn", lambda *_args, **_kwargs: result)
+
+    status, stdout, stderr = invoke(identity, ["dev:down", "--stop-watch"])
+
+    assert status == 2 and "operationPerformed" not in json.loads(stdout)
+    diagnostic = json.loads(stderr)["diagnostic"]
+    assert (diagnostic["reason"], diagnostic.get("failedCommand")) == expected
+    assert "traceback" not in stderr
+
+
 def test_an_installer_does_not_make_cancel_wait_for_the_environment_lease(tmp_path: Path) -> None:
     identity = dependency_identity_fixture(tmp_path)
     with dependency_lease(identity, exclusive=True):
@@ -831,20 +872,22 @@ def test_doctor_without_a_venv_does_not_create_dependency_state(
 
 
 @pytest.mark.parametrize(
-    "result",
+    "result,reason",
     [
-        InteractiveResult(0, True, "residual-descendant"),
-        InteractiveResult(0, True, "timeout"),
-        InteractiveResult(0, True, "signal"),
-        InteractiveResult(0, True, escalated=True),
-        InteractiveResult(0, True, started=False),
-        InteractiveResult(0, False),
+        (InteractiveResult(0, True, "residual-descendant"), "provider_command_failed"),
+        (InteractiveResult(0, True, "timeout"), "provider_timeout"),
+        (InteractiveResult(0, True, "signal"), "provider_command_failed"),
+        (InteractiveResult(0, True, escalated=True), "provider_command_failed"),
+        (InteractiveResult(0, True, started=False), "provider_command_failed"),
+        (InteractiveResult(0, False), "provider_command_failed"),
+        (InteractiveResult(None, True, "spawn", started=False), "unsupported_tool"),
     ],
 )
 def test_zero_exit_cannot_hide_a_failed_or_forced_process_lifecycle(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     result: InteractiveResult,
+    reason: str,
 ) -> None:
     identity = prepared_quality_identity(tmp_path, monkeypatch)
     # noinspection PyUnresolvedReferences
@@ -853,7 +896,6 @@ def test_zero_exit_cannot_hide_a_failed_or_forced_process_lifecycle(
     monkeypatch.setattr(task, "run_interactive", lambda *_args, **_kwargs: result)
     status, stdout, stderr = invoke(identity, ["check"])
     assert status == 2 and stdout == ""
-    reason = "provider_timeout" if result.failure_kind == "timeout" else "provider_unavailable"
     assert json.loads(stderr)["diagnostic"]["reason"] == reason
 
 
@@ -1054,14 +1096,15 @@ def test_browser_system_packages_can_ask_for_a_password_on_the_terminal(
         pass
 
 
-def test_browser_installation_without_its_provider_names_the_missing_tool(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("task_name", ["browser:install", "browser:prepare"])
+def test_browser_task_without_its_provider_names_the_missing_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, task_name: str
 ) -> None:
     identity = dependency_identity_fixture(tmp_path)
     monkeypatch.setattr(task, "admit_dependencies", lambda *_args: None)
     monkeypatch.setenv("PATH", str(tmp_path / "missing"))
 
-    status, stdout, stderr = invoke(identity, ["browser:install"])
+    status, stdout, stderr = invoke(identity, [task_name])
 
     assert (status, stdout) == (2, "")
     assert json.loads(stderr)["diagnostic"]["reason"] == Reason.UNSUPPORTED_TOOL
