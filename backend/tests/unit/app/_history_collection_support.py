@@ -102,6 +102,15 @@ class CollectionBoundary:
     hook: Callable[[str], Awaitable[None]] | None = None
     calls: list[tuple[str, object]] = field(default_factory=list)
     metrics: RuntimeMetrics = field(default_factory=RuntimeMetrics)
+    waits: dict[int, int] = field(default_factory=dict)
+    skipped: list[frozenset[int]] = field(default_factory=list)
+    refused: list[frozenset[RepositoryScope]] = field(default_factory=list)
+
+    def paused_installations(self) -> frozenset[int]:
+        return frozenset(self.waits)
+
+    def wait_seconds(self, installation_id: int) -> int | None:
+        return self.waits.get(installation_id)
 
     async def record(self, stage: str, value: object = None) -> None:
         self.calls.append((stage, value))
@@ -111,14 +120,26 @@ class CollectionBoundary:
             raise self.errors[stage]
 
     async def claim_history(
-        self, *, worker_id: str, lane: HistoryScanLane = "backfill"
+        self,
+        *,
+        worker_id: str,
+        lane: HistoryScanLane = "backfill",
+        paused_installations: frozenset[int] = frozenset(),
     ) -> ClaimedHistoryScan:
+        self.skipped.append(paused_installations)
         await self.record("claim_" + lane, worker_id)
         return self.history if lane == "backfill" else self.discovery_history
 
     async def claim_recheck(
-        self, *, worker_id: str, source: HistoryRecheckSource
+        self,
+        *,
+        worker_id: str,
+        source: HistoryRecheckSource,
+        paused_installations: frozenset[int] = frozenset(),
+        refused_archives: frozenset[RepositoryScope] = frozenset(),
     ) -> ClaimedHistoryRecheck:
+        self.skipped.append(paused_installations)
+        self.refused.append(refused_archives)
         await self.record("claim_" + source, worker_id)
         return self.rechecks.get(source)
 
@@ -175,6 +196,12 @@ class CollectionBoundary:
         await self.record("defer", (claim, reason))
         return self.transition
 
+    async def postpone_history(
+        self, claim: HistoryClaim, *, wait_seconds: int
+    ) -> HistoryTransition:
+        await self.record("postpone", (claim, wait_seconds))
+        return self.transition
+
     async def handoff_discovered_history_run(self, claim: HistoryClaim) -> HistoryTransition:
         await self.record("handoff", claim)
         return self.transition
@@ -202,6 +229,12 @@ class CollectionBoundary:
         await self.record("waiting", claim)
         return self.transition
 
+    async def postpone_history_attempt(
+        self, claim: HistoryRecheckClaim, *, wait_seconds: int
+    ) -> HistoryTransition:
+        await self.record("postpone", (claim, wait_seconds))
+        return self.transition
+
     def service(self, *, worker_id: str = WORKER) -> CiHistoryCollectionService:
         return CiHistoryCollectionService(
             store=self,
@@ -210,6 +243,7 @@ class CollectionBoundary:
             repository_access=self,
             worker_id=worker_id,
             metrics=self.metrics,
+            provider_pauses=self,
         )
 
     async def run(self, abort: asyncio.Event | None = None) -> tuple[str, ...]:

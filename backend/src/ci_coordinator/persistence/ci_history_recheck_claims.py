@@ -1,7 +1,9 @@
 import secrets
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import BigInteger, and_, exists, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.sql.elements import ColumnElement
 
 from ci_coordinator.ci_economics._observation_values import digest
 from ci_coordinator.ci_economics.history_configuration import MAX_HISTORY_DATASETS
@@ -12,6 +14,9 @@ from ci_coordinator.ci_economics.history_rechecks import (
     acquire_history_recheck,
 )
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.persistence._schema_ci_history_archive import (
+    ci_history_attempts as attempts,
+)
 from ci_coordinator.persistence._schema_ci_history_control import (
     ci_history_datasets as datasets,
 )
@@ -30,8 +35,18 @@ from ci_coordinator.persistence.ci_history_state_store import (
 
 
 async def claim_history_recheck(
-    connection: AsyncConnection, worker_id: str, source: HistoryRecheckSource
+    connection: AsyncConnection,
+    worker_id: str,
+    source: HistoryRecheckSource,
+    *,
+    paused_installations: frozenset[int] = frozenset(),
+    refused_archives: frozenset[RepositoryScope] = frozenset(),
 ) -> ClaimedHistoryRecheck:
+    """Claim the oldest due run that its provider and its archive can still accept.
+
+    `refused_archives` names the archives that just refused a run for storage. An archive
+    without a free attempt offers only runs that refine an attempt it already holds.
+    """
     digest(worker_id)
     if source not in {"recent", "repair"}:
         raise ValueError("history claim requires a known queue source")
@@ -74,7 +89,12 @@ async def claim_history_recheck(
         raise ValueError("history candidate scopes exceed their admitted bound")
     busy = capacity = False
     for installation_id, repository_id in candidates:
+        if installation_id in paused_installations:
+            continue
         scope = RepositoryScope(installation_id, repository_id)
+        if scope in refused_archives:
+            capacity = True
+            continue
         if not await lock_history_scope(connection, scope, try_only=True):
             busy = True
             continue
@@ -93,6 +113,14 @@ async def claim_history_recheck(
             statement = statement.where(
                 rechecks.c.workflow_id.in_(dataset.configuration.workflow_ids)
             )
+        attempts_exhausted = dataset.usage.attempts >= dataset.configuration.quota.attempts
+        if attempts_exhausted:
+            statement = statement.where(
+                or_(
+                    rechecks.c.acquisition_count == MAX_HISTORY_RECHECK_ACQUISITIONS,
+                    _next_attempt_is_archived(),
+                )
+            )
         ordered = (
             statement.order_by(rechecks.c.next_attempt_at, rechecks.c.workflow_run_id)
             .limit(1)
@@ -100,6 +128,7 @@ async def claim_history_recheck(
         )
         row = (await connection.execute(ordered)).mappings().one_or_none()
         if row is None:
+            capacity = capacity or attempts_exhausted
             continue
         prior = decode_history_recheck(row)
         now = await history_database_time(connection)
@@ -133,3 +162,14 @@ async def claim_history_recheck(
         await write_history_recheck(connection, prior, claim.state, authority="acquire")
         return claim
     return "busy" if busy else "capacity_reached" if capacity else None
+
+
+def _next_attempt_is_archived() -> ColumnElement[bool]:
+    state = func.convert_from(rechecks.c.state_canonical, "UTF8").cast(JSONB)
+    return exists().where(
+        attempts.c.installation_id == rechecks.c.installation_id,
+        attempts.c.repository_id == rechecks.c.repository_id,
+        attempts.c.generation == rechecks.c.generation,
+        attempts.c.workflow_run_id == rechecks.c.workflow_run_id,
+        attempts.c.run_attempt == state["nextAttempt"].astext.cast(BigInteger),
+    )

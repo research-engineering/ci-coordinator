@@ -105,6 +105,7 @@ break_glass_bearer_token: secret-bearing emergency transport credential
 metrics_bearer_token: secret-bearing metrics-only transport credential
 control_plane_scope_allowlist: non-empty bounded repository-scope set
 control_plane_inventory_installation_allowlist: bounded installation-id set; empty is valid
+repository_owner_allowlist: absent, or at most 1024 unique GitHub account ids; empty is valid
 control_plane_identity: absent or one complete ControlPlaneIdentitySettings value
 outbound_proxy_url: absent or one canonical credential-free HTTP proxy URL
 ```
@@ -114,6 +115,29 @@ at most 64 unique canonical-decimal positive safe integer ids and controls only 
 browsing. It does not widen `control_plane_scope_allowlist`; an empty value performs
 no provider inventory I/O while the exact repository workbench remains
 available through its existing scope authority.
+
+`repository_owner_allowlist`, wired as `CI_COORDINATOR_REPOSITORY_OWNER_ALLOWLIST`,
+turns on repository admission for provider traffic. Its presence is the switch, so
+absence and an empty value differ:
+
+```text
+AdmittedRepository(installation, repository, owner) iff
+  repository_owner_allowlist is absent
+  or (installation, repository) in control_plane_scope_allowlist
+  or owner in repository_owner_allowlist
+```
+
+An owner is the numeric id of a GitHub organization or user account, not its
+login and not an installation id. A repository in the scope allowlist is always
+admitted, so repository admission cannot cut off a scope that the control plane or
+production enforcement already names. A present value that admits no repository at
+all, which App inventory with two empty lists would do, is rejected at startup.
+
+The scope allowlist alone never limits provider traffic. It is documented as the
+authority for console commands, break-glass and measurement reports, so using it
+for more would silently stop serving repositories that only their workflow identity
+admits. While the setting is absent, connected composition therefore serves every
+repository as before and emits one `repository_admission_unrestricted` warning.
 
 Control-plane identity is optional process wiring for connected modes and is
 admitted only as one complete block:
@@ -187,12 +211,20 @@ exact `owner/repository/.github/workflows/file.yml` shape and requires an
 immutable workflow SHA during claim admission. A member of one set never
 becomes a member of another by union, fallback, or omission.
 
+A workflow-identity set names workflows, not repositories. With only reusable
+(`JOB_WORKFLOW`) identities configured, every repository that may call that
+workflow passes OIDC admission, and for a workflow in a public repository that is
+any GitHub repository. This configuration stays valid because the caller sets hold
+at most 64 members each; `repository_owner_allowlist` limits its repositories.
+
 In connected runtime, `request_timeout_seconds` is the absolute elapsed-time
 bound for every non-liveness HTTP request, including admission, optional body collection,
 authentication, provider access, persistence, and response construction.
 Body-bearing requests additionally acquire a path-local no-queue lane and a
-process-wide weighted lease from `maximum_retained_body_bytes`; an absent
-`Content-Length` reserves the route maximum. The ASGI server separately caps
+process-wide weighted lease from `maximum_retained_body_bytes`, which grows with
+the received bytes. Webhook bodies may use at most 25 MiB of it, so a value near that
+minimum leaves nothing to other routes while large webhooks wait; the example value
+is 32 MiB. The ASGI server separately caps
 concurrent request tasks. These bounds do not claim allocator peak memory,
 replica-wide fairness, or ingress capacity.
 
@@ -458,6 +490,8 @@ planner, or an environment module.
   secret file is read;
 - enforcing settings omit a receipt, trust key, artifact, environment, or
   scope input, or admit an enforcement scope outside operator authority;
+- an absent and an empty `repository_owner_allowlist` compose the same admission,
+  or a present value that admits no repository starts the service;
 - an invalid scalar is reported against a different input field;
 - a non-ASCII integer, out-of-range integer, malformed UTF-8 scalar, secret over
   65,536 UTF-8 bytes, or break-glass bearer outside 32 to 4,096 base64url bytes

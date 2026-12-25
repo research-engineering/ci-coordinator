@@ -31,6 +31,7 @@ from ci_coordinator.integrations.github.app_transport_profile import (
 from ci_coordinator.integrations.github.contracts import (
     GitHubOutcome,
 )
+from ci_coordinator.integrations.outbound_tls import outbound_tls_trust
 from ci_coordinator.kernel import NoQueueAdmission, StrictJsonError, load_strict_json
 from ci_coordinator.proposal_review import (
     GitHubReviewerForbidden,
@@ -156,7 +157,7 @@ class GitHubReviewerProviderAdapter:
                     transport=self._oauth_transport,
                     proxy=self._outbound_proxy_url,
                     trust_env=False,
-                    verify=True,
+                    verify=outbound_tls_trust(),
                 ) as client,
                 asyncio.timeout(GITHUB_REQUEST_TIMEOUT_SECONDS),
                 client.stream(

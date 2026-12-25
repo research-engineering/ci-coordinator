@@ -41,6 +41,8 @@ ValidPlanRequest =
   )
   and workflow_sha = expected_workflow_sha where configured
   and job_workflow_sha = expected_job_workflow_sha where configured
+  and AdmittedRepository(request.installation_id, repository_id,
+    repository_owner_id) where configured
 ```
 
 If this predicate is false, selected CI is not allowed.
@@ -50,6 +52,12 @@ disjunctive only inside one namespace; configured namespaces are conjunctive.
 Membership in one allowlist never authorizes another claim or identity mode,
 even when the claim text is identical. Path admission establishes only a
 trusted run identity.
+A namespace without configured identities constrains nothing. The
+[repository admission](../modules/runtime-settings.md#3-public-api) limits which
+repositories may use the remaining identities; it is checked after signature and
+claim verification and before planning, signing or persistence. The token does not
+prove the installation id of the request, so an installation id alone admits
+nothing.
 Selected execution additionally requires the exact-revision adapter snapshot
 and production subject defined by `REQ-CI-RUNTIME-027`, plus exact equality of
 the registry-bound immutable requester ref and OIDC `job_workflow_ref` and
@@ -187,8 +195,16 @@ high-authority security decision and is not admitted by the proxy URL setting.
 must have its own versioned trust-source, custody, rotation, and falsification
 contract.
 
-`trust_env=False` also means `SSL_CERT_FILE` and `SSL_CERT_DIR` are not trust
-inputs. The current clients use the dependency's default verified trust store.
+`SSL_CERT_FILE` and `SSL_CERT_DIR` are not trust inputs. `trust_env=False` alone
+does not ensure this: on Linux the default store of the HTTP client is OpenSSL's,
+which reads both variables. All provider clients therefore share one explicit TLS
+context there. It trusts only the first well-known system bundle that exists, which
+is `/etc/ssl/certs/ca-certificates.crt` in the runtime image, and trusts nothing
+when none exists. A bundle that exists but cannot be read or holds no certificate
+refuses the start as `runtime_dependencies_unavailable`; the process never falls back
+to another store. The process reads the bundle once, so a replaced file takes effect
+after a restart. On other platforms the clients keep the system store, which does
+not read these variables.
 
 ## 6. Failure Behavior
 

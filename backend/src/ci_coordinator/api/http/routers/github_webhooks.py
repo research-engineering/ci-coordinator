@@ -13,6 +13,7 @@ from ci_coordinator.api.http.webhook_ingress import (
     WebhookAdmissionUnavailable,
     WebhookIngressCommand,
     WebhookPreparationOffered,
+    WebhookRepositoryNotAdmitted,
 )
 from ci_coordinator.github_ingestion import (
     DeliveryUnavailable,
@@ -32,19 +33,26 @@ from ci_coordinator.identity_admission import RejectedIdentity, has_canonical_we
 GITHUB_WEBHOOK_PATH = "/webhooks/github"
 # GitHub stops waiting after 10 seconds. The rest is left for connecting and proxies.
 GITHUB_WEBHOOK_TIMEOUT_SECONDS: Final = 8
+# Wider than the queue, the worker and the running commits of the webhook admission. While
+# commits keep up, an overflow is refused there and counted; a slow store fills this lane.
+GITHUB_WEBHOOK_MAXIMUM_CONCURRENT_REQUESTS: Final = 48
 _IDENTITY_HEADER_NAMES = frozenset({"x-github-delivery", "x-github-event", "x-hub-signature-256"})
 
 
 def github_webhook_body_limit() -> BodyLimitPolicy:
+    maximum_body_bytes = load_bundled_profile().limits.maximum_body_bytes
     return BodyLimitPolicy(
         path=GITHUB_WEBHOOK_PATH,
-        maximum_body_bytes=load_bundled_profile().limits.maximum_body_bytes,
+        maximum_body_bytes=maximum_body_bytes,
         invalid_content_length_response={"ok": False, "error": "invalid webhook"},
         too_large_response={"ok": False, "error": "request body too large"},
         overload_response={"ok": False, "error": "webhook ingestion overloaded"},
         timeout_response={"ok": False, "error": "webhook ingestion unavailable"},
         reject_headers=_reject_unsigned_delivery,
         timeout_seconds=GITHUB_WEBHOOK_TIMEOUT_SECONDS,
+        maximum_concurrent_requests=GITHUB_WEBHOOK_MAXIMUM_CONCURRENT_REQUESTS,
+        # Waiting deliveries leave the rest of the process budget to the other routes.
+        maximum_retained_bytes=maximum_body_bytes,
     )
 
 
@@ -72,6 +80,7 @@ type WebhookIgnoredReason = Literal[
     "non_live_merge_group_head",
     "non_live_pull_request_head",
     "non_live_push_ref",
+    "repository_not_admitted",
     "unsupported_event",
     "workflow_run_not_dynamic_ci_seed",
 ]
@@ -176,7 +185,10 @@ def _duplicate_capable_headers(raw_headers: RawHeaders) -> dict[str, tuple[str, 
 
 
 def _application_response(
-    result: IngestionResult | WebhookAdmissionUnavailable | WebhookPreparationOffered,
+    result: IngestionResult
+    | WebhookAdmissionUnavailable
+    | WebhookPreparationOffered
+    | WebhookRepositoryNotAdmitted,
 ) -> JSONResponse:
     if isinstance(
         result,
@@ -200,6 +212,8 @@ def _application_response(
         return _ignored_response(False, "ignored_webhook")
     if isinstance(result, UnsupportedWebhook):
         return _ignored_response(False, _redacted_ignored_reason(result.reason_code))
+    if isinstance(result, WebhookRepositoryNotAdmitted):
+        return _ignored_response(False, "repository_not_admitted")
     if isinstance(result, DuplicateDelivery):
         return _ignored_response(True, "duplicate_delivery")
     if isinstance(result, DeliveryUnavailable):

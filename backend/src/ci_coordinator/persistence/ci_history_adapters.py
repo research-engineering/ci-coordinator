@@ -40,6 +40,7 @@ from ci_coordinator.persistence.ci_history_completion import (
     complete_unselected_history_run,
     defer_history_claim,
     handoff_discovered_history_run,
+    postpone_history_claim,
     restart_history_window,
 )
 from ci_coordinator.persistence.ci_history_configuration_store import configure_history
@@ -56,6 +57,7 @@ from ci_coordinator.persistence.ci_history_recheck_claims import (
 from ci_coordinator.persistence.ci_history_recheck_completion import (
     complete_recheck_failure,
     complete_recheck_statistics,
+    postpone_recheck,
     wait_for_history_attempt,
 )
 from ci_coordinator.persistence.ci_history_recheck_rows import (
@@ -101,12 +103,21 @@ class TransactionalHistoryStore:
             return result
 
     async def claim_history(
-        self, *, worker_id: str, lane: HistoryScanLane = "backfill"
+        self,
+        *,
+        worker_id: str,
+        lane: HistoryScanLane = "backfill",
+        paused_installations: frozenset[int] = frozenset(),
     ) -> ClaimedHistoryScan:
         try:
             async with self._transaction() as transaction:
-                result = await claim_history(transaction.history_connection, worker_id, lane=lane)
-                if isinstance(result, tuple):
+                result = await claim_history(
+                    transaction.history_connection,
+                    worker_id,
+                    lane=lane,
+                    paused_installations=paused_installations,
+                )
+                if isinstance(result, tuple) or result == "capacity_reached":
                     await transaction.commit()
                 return result
         except HistoryWriteConflict:
@@ -158,6 +169,13 @@ class TransactionalHistoryStore:
             lambda connection: defer_history_claim(connection, claim, reason)
         )
 
+    async def postpone_history(
+        self, claim: HistoryClaim, *, wait_seconds: int
+    ) -> HistoryTransition:
+        return await self._complete(
+            lambda connection: postpone_history_claim(connection, claim, wait_seconds=wait_seconds)
+        )
+
     async def handoff_discovered_history_run(self, claim: HistoryClaim) -> HistoryTransition:
         return await self._complete(
             lambda connection: handoff_discovered_history_run(connection, claim)
@@ -198,12 +216,21 @@ class TransactionalHistoryStore:
             return await list_history_delivery_scopes(transaction.history_connection)
 
     async def claim_recheck(
-        self, *, worker_id: str, source: HistoryRecheckSource
+        self,
+        *,
+        worker_id: str,
+        source: HistoryRecheckSource,
+        paused_installations: frozenset[int] = frozenset(),
+        refused_archives: frozenset[RepositoryScope] = frozenset(),
     ) -> ClaimedHistoryRecheck:
         try:
             async with self._transaction() as transaction:
                 result = await claim_history_recheck(
-                    transaction.history_connection, worker_id, source
+                    transaction.history_connection,
+                    worker_id,
+                    source,
+                    paused_installations=paused_installations,
+                    refused_archives=refused_archives,
                 )
                 if isinstance(result, HistoryRecheckClaim) or result == "recovered":
                     await transaction.commit()
@@ -237,6 +264,13 @@ class TransactionalHistoryStore:
 
     async def wait_for_history_attempt(self, claim: HistoryRecheckClaim) -> HistoryTransition:
         return await self._complete(lambda connection: wait_for_history_attempt(connection, claim))
+
+    async def postpone_history_attempt(
+        self, claim: HistoryRecheckClaim, *, wait_seconds: int
+    ) -> HistoryTransition:
+        return await self._complete(
+            lambda connection: postpone_recheck(connection, claim, wait_seconds=wait_seconds)
+        )
 
     @asynccontextmanager
     async def _transaction(self) -> AsyncIterator[PostgresHistoryUnitOfWork]:

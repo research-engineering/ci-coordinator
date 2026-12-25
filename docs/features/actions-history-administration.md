@@ -210,10 +210,18 @@ update the new owner. The same existing lifecycle serves recent observation and
 archive status, so one generic polling hook replaces duplicate control flow.
 
 Progress exposes pages checked, attempts visited, retained attempts/jobs/bytes,
-gap count, pending rechecks, frozen date range and current window. It distinguishes
-paused, allocation expiry, retry, quota and completed traversal. No percentage,
-gap-free claim or worker-running claim is inferred. Only an actual status fetch
-animates; reduced-motion and keyboard access remain required.
+gap count, pending rechecks, frozen date range and current window. The attempt,
+job, gap and data totals stand next to their limits. It distinguishes
+paused, allocation expiry, retry, quota and completed traversal. A notice names a
+reached limit and says that new runs are not recorded: always while the attempt
+count is at its limit, and otherwise after a refused run, because a run can exceed
+the job or data limit although the total is still below it. An unfinished import
+can also stop at the fixed size of the recheck queue, which no setting changes.
+The status does not tell these causes apart, so the notice then says only that the
+import waits, and advises a higher limit only for a total close to it. A paused
+collection shows no such notice, because its import waits for the resume command.
+No percentage, gap-free claim or worker-running claim is inferred. Only an actual
+status fetch animates; reduced-motion and keyboard access remain required.
 
 Native component tests cover draft preservation, conflict, lost acknowledgement,
 same-command retry, role/CSRF, polling failure and scope replacement. Browser

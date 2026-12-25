@@ -6,7 +6,6 @@ from ci_coordinator.integrations.github._client import GitHubProtocolClient
 from ci_coordinator.integrations.github._rate_limits import retry_after_seconds
 from ci_coordinator.integrations.github._routes import GitHubPage, path_value
 from ci_coordinator.integrations.github.app_client import AppIdentityClient
-from ci_coordinator.integrations.github.app_transport import GitHubAppTransportFactory
 from ci_coordinator.integrations.github.app_transport_profile import GITHUB_API_VERSION
 from ci_coordinator.integrations.github.contracts import (
     GitHubIncomplete,
@@ -25,6 +24,7 @@ from ci_coordinator.integrations.github.reconciliation_observer_pagination impor
 from ci_coordinator.integrations.github.request_admission import (
     get_request_matches as _request_matches,
 )
+from ci_coordinator.integrations.github.transport import AppTransportFactory
 from ci_coordinator.provider_inventory import (
     InstallationPageReadResult,
     InstallationReadResult,
@@ -50,7 +50,7 @@ class RepositoryInventoryClient(GitHubProtocolClient):
 class GitHubProviderInventory:
     def __init__(
         self,
-        transport_factory: GitHubAppTransportFactory,
+        transport_factory: AppTransportFactory,
         *,
         api_version: str = GITHUB_API_VERSION,
     ) -> None:

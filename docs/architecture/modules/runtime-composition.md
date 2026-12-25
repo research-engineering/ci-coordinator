@@ -55,6 +55,7 @@ which this series does not show.
 | `runtime/application.py`               | entrypoint-evidence validation, mode selection, redacted composition-failure projection                                   |
 | `runtime/composition.py`               | production-admission preflight, durable authority registration, and the shared connected dependency graph                 |
 | `runtime/control_plane_composition.py` | optional Keycloak human and workload identity, opaque-session persistence, role admission, and mutation integrity closure |
+| `runtime/identity_preparation.py`      | startup without an available identity provider and its repeated background preparation                                     |
 | `runtime/readiness.py`                 | single-flight inductive database, background-service, and JWKS dependency probes                                          |
 | `runtime/reconciliation_service.py`    | periodic single-flight reconciliation ownership                                                                           |
 | `runtime/resources.py`                 | startup, shutdown, drain, and external-resource close order                                                               |
@@ -100,6 +101,15 @@ No Keycloak or GitHub bearer token is persisted in a session. When the block is
 absent, identity, repository-attestation, and configuration-mutation routes are
 not mounted; break-glass remains limited to its emergency safety operations and
 Actions OIDC remains independent.
+Only these identity paths need Keycloak. Startup waits at most five seconds for its
+discovery document and keys. When either is unavailable, the process serves plans,
+webhooks and break-glass controls, no sign-in can complete, and the preparation is
+recorded as `identity_provider_prepare` and repeated in the background. The start of
+sign-in reads only the discovery document: without it the route returns 503, but
+without the keys it still redirects to the realm, and the callback fails. Only the
+diagnostic therefore shows missing keys. Keycloak is not a readiness dependency,
+because withdrawing the replica would also stop the traffic that does not need it.
+Any other preparation failure refuses the startup.
 Connected composition passes the one admitted optional outbound proxy URL to
 the shared GitHub App transport, GitHub Actions JWKS provider, Keycloak clients,
 and GitHub reviewer OAuth adapter. Every client retains `trust_env=False`.
@@ -135,6 +145,13 @@ the admitted startup timeout. First-round failure, scheduler failure, stop, or
 timeout raises a redacted startup error and drains before any route is served.
 The first round budgets its own share of that timeout and succeeds with runs still
 due; [Reconciliation](reconciliation.md#6-runtime-and-failure-behavior) owns the shares.
+Preparation before that round also starts the webhook worker process, so the first
+burst of deliveries does not wait for a cold start. This is bounded to 10 seconds and
+is only an optimization: if it fails, startup continues and the first delivery starts
+the worker.
+Preparations run one after another before the round and outside its startup timeout.
+The webhook worker and an unavailable identity provider therefore add at most 15
+seconds to it, and neither can shorten the budget of the first round.
 `SIGTERM` or `SIGINT` during the ASGI startup withdraws it: a running
 preparation or first round is cancelled, the owned resources drain within the
 cleanup partition, and no listener opens. This includes a signal that arrives
@@ -254,9 +271,13 @@ source paths, `exc_text`, `stack_info`, exception notes or locals. With genuine
 `exc_info`, only exception class is retained. Already-formatted Starlette
 failed-lifespan messages, unknown strings and non-string messages instead emit
 `unclassified_server_event` at the original supported level. They are not
-silently dropped or labelled as success. Malformed projection inputs produce
-a fixed ERROR diagnostic-contract event. Server-generated correlation metadata
-does not claim the HTTP request's correlation identity.
+silently dropped or labelled as success. When the message is itself an exception,
+as for a listener address that cannot be opened, the event also retains its class.
+A refused startup names its cause in a separate `unexpected_failure` event under
+the [observability failure contract](observability.md#8-failure-behavior).
+Malformed projection inputs produce a fixed ERROR diagnostic-contract event.
+Server-generated correlation metadata does not claim the HTTP request's
+correlation identity.
 
 This projection preserves HTTP error handling before/after response start,
 lifespan failure messages' control semantics, startup refusal, shutdown, drain,
@@ -326,6 +347,7 @@ InvalidEntrypointEvidence -> process exits 2 with a resource category only
 DisabledRuntime -> liveness 200; readiness 503; no mutable or planning route
 InitialReconciliationFailureOrTimeout -> ASGI startup rejected; no route served; exit 3
 TerminationSignalDuringStartup -> drained without a listener; ends by SIGTERM; exit 0 after SIGINT
+IdentityProviderUnavailableAtStartup -> startup continues; no sign-in completes; preparation repeated every 30 seconds
 NonEnforcingDependencyFailure -> readiness false or typed unavailable/FullCI-safe response
 InvalidProductionAdmission -> process exits 2 with production_admission_unavailable
 ```
@@ -346,6 +368,8 @@ secret, bearer token, raw request body, or stack trace.
   adapter, reviewer-attestation dependency, or role admission is absent or
   ephemeral;
 - non-enforcing mode serves before its first successful reconciliation round;
+- an unavailable identity provider refuses the startup, delays it beyond its bound,
+  or makes readiness false, or a later available provider needs a restart;
 - shutdown wins before first-round publication but startup is still admitted;
 - a termination signal arrives during the ASGI startup and a listener still opens;
 - concurrent close changes startup state but lifespan later reactivates it;
@@ -356,8 +380,8 @@ secret, bearer token, raw request body, or stack trace.
 - a failure after engine, GitHub, or JWKS construction leaves any previously
   constructed resource open;
 - connected composition supplies different proxy identities to GitHub API,
-  GitHub reviewer OAuth, Keycloak, and Actions JWKS clients, or ambient proxy
-  variables affect any of those clients;
+  GitHub reviewer OAuth, Keycloak, and Actions JWKS clients, or ambient proxy or
+  certificate variables affect any of those clients;
 - composition starts inside an active event loop and allocates a resource;
 - a constructed external resource has no shutdown owner;
 - the complete shutdown sequence can exceed its configured owner deadline, or

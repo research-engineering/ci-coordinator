@@ -40,12 +40,26 @@ class BodyLimitPolicy:
     reject_headers: Callable[[RawHeaders], HeaderRejection | None] | None = None
     # Shortens the runtime request deadline for this route; it can never extend it.
     timeout_seconds: int | None = None
+    # Replaces the common lane width for a route whose admitted requests may wait.
+    maximum_concurrent_requests: int | None = None
+    # Caps the part of the process budget that this route's bodies may retain together.
+    maximum_retained_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.path) is not str or not self.path.startswith("/"):
             raise ValueError("body-limit path must be an absolute path")
         if type(self.maximum_body_bytes) is not int or self.maximum_body_bytes < 1:
             raise ValueError("body-limit maximum must be positive")
+        if self.maximum_concurrent_requests is not None and (
+            type(self.maximum_concurrent_requests) is not int
+            or self.maximum_concurrent_requests < 1
+        ):
+            raise ValueError("body-limit concurrency must be positive")
+        if self.maximum_retained_bytes is not None and (
+            type(self.maximum_retained_bytes) is not int
+            or self.maximum_retained_bytes < self.maximum_body_bytes
+        ):
+            raise ValueError("body-limit share must admit one body of the route maximum")
         if (
             type(self.methods) is not frozenset
             or not self.methods
@@ -85,7 +99,13 @@ class RequestBodyLimitMiddleware:
         ):
             raise ValueError("retained-body budget must admit every route maximum")
         self._admissions = {
-            path: NoQueueAdmission(max_concurrent_requests) for path in self._policies
+            path: NoQueueAdmission(policy.maximum_concurrent_requests or max_concurrent_requests)
+            for path, policy in self._policies.items()
+        }
+        self._route_budgets = {
+            path: WeightedNoQueueAdmission(policy.maximum_retained_bytes)
+            for path, policy in self._policies.items()
+            if policy.maximum_retained_bytes is not None
         }
         self._retained_body_budget = WeightedNoQueueAdmission(maximum_retained_body_bytes)
 
@@ -117,12 +137,16 @@ class RequestBodyLimitMiddleware:
             await _send_json(send, 503, policy.overload_response)
             return
         body_lease = None
+        route_lease = None
         try:
+            route_budget = self._route_budgets.get(policy.path)
+            if route_budget is not None:
+                route_lease = route_budget.try_acquire_growing()
             body_lease = self._retained_body_budget.try_acquire_growing()
             if body_lease is None:
                 await _send_json(send, 503, policy.overload_response)
                 return
-            # Both leases remain owned while downstream can retain the replayed
+            # All leases remain owned while downstream can retain the replayed
             # body; releasing after reading would not bound retained bytes.
             try:
                 body = await _read_bounded_body(
@@ -130,6 +154,7 @@ class RequestBodyLimitMiddleware:
                     policy.maximum_body_bytes,
                     expected_body_bytes=content_length,
                     body_lease=body_lease,
+                    route_lease=route_lease,
                 )
             except _BodyLengthMismatch:
                 await _send_json(send, 400, policy.invalid_content_length_response)
@@ -147,6 +172,8 @@ class RequestBodyLimitMiddleware:
             try:
                 if body_lease is not None:
                     body_lease.release()
+                if route_lease is not None:
+                    route_lease.release()
             finally:
                 path_lease.release()
 
@@ -187,6 +214,7 @@ async def _read_bounded_body(
     *,
     expected_body_bytes: int | None,
     body_lease: GrowingAdmissionLease,
+    route_lease: GrowingAdmissionLease | None = None,
 ) -> bytes | None:
     body: bytes | bytearray = b""
     body_bytes = 0
@@ -215,6 +243,8 @@ async def _read_bounded_body(
         if complete and expected_body_bytes is not None and candidate_bytes != expected_body_bytes:
             raise _BodyLengthMismatch
         if chunk_bytes:
+            if route_lease is not None and not route_lease.try_grow(chunk_bytes):
+                raise _BodyBudgetExceeded
             if not body_lease.try_grow(chunk_bytes):
                 raise _BodyBudgetExceeded
             if body_bytes == 0:

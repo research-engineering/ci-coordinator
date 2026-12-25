@@ -216,8 +216,8 @@ over fifteen minutes and five minutes pending. The old-page warning uses the
 same observation threshold; a nonzero expired sample warns without pending.
 All five hold for fifteen minutes after the expression clears. A held warning
 does not assert continuing failures. `none_due`, `busy`, `claim_lost`,
-`capacity_reached`, cancellation, inactive collection and no traffic alone
-are not outages. `partial`, `provider_not_terminal`, unavailable historical
+`capacity_reached`, `capacity_blocked`, cancellation, inactive collection and
+no traffic alone are not outages. `partial`, `provider_not_terminal`, unavailable historical
 attempts and unavailable archived job population are not selected failures.
 
 `CIHistoryDetailCleanupFailuresObserved` separately observes failed or timed-out
@@ -233,8 +233,10 @@ is delayed, but unreclaimed bytes can consume storage quota.
 Read the authenticated dataset/configuration state and gaps after target
 drilldown. No per-repository identity exists in these metrics: determine scope
 through authorized read models and private evidence, never by adding repository
-or exception labels. Check provider quota only with provider-owned evidence;
-these result labels do not identify quota exhaustion. Do not reset checkpoints,
+or exception labels. A provider result `rate_limited` means that GitHub refused a
+request and that archive collection of that installation waits until the time
+GitHub named. No other result label identifies quota exhaustion; check the quota
+itself only with provider-owned evidence. Do not reset checkpoints,
 change access, alter retention, reactivate paused datasets or increase capacity
 solely because a warning fired. Any recovery remains subject to its own owner
 and authorization.

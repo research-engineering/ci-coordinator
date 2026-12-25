@@ -22,6 +22,7 @@ from ci_coordinator.control_plane_identity import (
 )
 from ci_coordinator.integrations.keycloak._text import bounded_text as _bounded_text
 from ci_coordinator.integrations.keycloak.tokens import MAXIMUM_TOKEN_BYTES
+from ci_coordinator.integrations.outbound_tls import outbound_tls_trust
 from ci_coordinator.kernel import (
     JsonResourceLimits,
     NoQueueAdmission,
@@ -177,7 +178,7 @@ class _KeycloakHttpClient:
             transport=transport,
             proxy=outbound_proxy_url,
             trust_env=False,
-            verify=True,
+            verify=outbound_tls_trust(),
         )
         self._client.register_compliance_hook(
             "access_token_response",

@@ -67,6 +67,7 @@ _CONTROL_PLANE_SCOPES = f"{_PREFIX}CONTROL_PLANE_SCOPE_ALLOWLIST"
 _CONTROL_PLANE_INVENTORY_INSTALLATIONS = f"{_PREFIX}CONTROL_PLANE_INVENTORY_INSTALLATION_ALLOWLIST"
 _CONTROL_PLANE_INVENTORY_MODE = f"{_PREFIX}CONTROL_PLANE_INVENTORY_MODE"
 _CONTROL_PLANE_SCOPE_MODE = f"{_PREFIX}CONTROL_PLANE_SCOPE_MODE"
+_REPOSITORY_OWNERS = f"{_PREFIX}REPOSITORY_OWNER_ALLOWLIST"
 _OUTBOUND_PROXY_URL = f"{_PREFIX}OUTBOUND_PROXY_URL"
 _PRODUCTION_ADMISSION_RECEIPT_PATH = f"{_PREFIX}PRODUCTION_ADMISSION_RECEIPT_PATH"
 _PRODUCTION_ADMISSION_KEY_ID = f"{_PREFIX}PRODUCTION_ADMISSION_KEY_ID"
@@ -80,6 +81,7 @@ _MAX_WORKFLOW_REF_UTF8_BYTES = 512 * 4
 _MAX_CONTROL_PLANE_SCOPE_COUNT = 1024
 _MAX_CONTROL_PLANE_SCOPE_UTF8_BYTES = 64
 _MAX_CONTROL_PLANE_INVENTORY_INSTALLATION_COUNT = 64
+_MAX_REPOSITORY_OWNER_COUNT = 1024
 _COMMON_FIELDS = frozenset({_MODE, _HOST, _PORT, _SHUTDOWN_TIMEOUT})
 _CONNECTED_FIELDS = _COMMON_FIELDS | frozenset(
     {
@@ -110,6 +112,7 @@ _CONNECTED_FIELDS = _COMMON_FIELDS | frozenset(
         _CONTROL_PLANE_INVENTORY_INSTALLATIONS,
         _CONTROL_PLANE_INVENTORY_MODE,
         _CONTROL_PLANE_SCOPE_MODE,
+        _REPOSITORY_OWNERS,
         _OUTBOUND_PROXY_URL,
         *CONTROL_PLANE_IDENTITY_FIELDS,
     }
@@ -173,6 +176,7 @@ class _ControlPlaneAuthorityInputs:
     inventory_installation_ids: frozenset[int]
     inventory_mode: Literal["restricted", "app"]
     scope_mode: Literal["restricted", "app"]
+    repository_owner_ids: frozenset[int] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,6 +305,7 @@ def _admit_runtime_settings(source: dict[str, str]) -> RuntimeSettings:
         control_plane_inventory_installation_allowlist=authority.inventory_installation_ids,
         control_plane_inventory_mode=authority.inventory_mode,
         control_plane_scope_mode=authority.scope_mode,
+        repository_owner_allowlist=authority.repository_owner_ids,
         control_plane_identity=control_plane_identity,
         outbound_proxy_url=provider.outbound_proxy_url,
     )
@@ -337,6 +342,7 @@ def _admit_runtime_settings(source: dict[str, str]) -> RuntimeSettings:
         control_plane_scope_allowlist=connected.control_plane_scope_allowlist,
         control_plane_inventory_mode=connected.control_plane_inventory_mode,
         control_plane_scope_mode=connected.control_plane_scope_mode,
+        repository_owner_allowlist=connected.repository_owner_allowlist,
         control_plane_inventory_installation_allowlist=connected.control_plane_inventory_installation_allowlist,
         control_plane_identity=connected.control_plane_identity,
         outbound_proxy_url=connected.outbound_proxy_url,
@@ -486,6 +492,11 @@ def _admit_control_plane_authority_inputs(
                 "invalid_setting_value", _CONTROL_PLANE_INVENTORY_INSTALLATIONS
             )
         ) from None
+    repository_owner_ids = _repository_owner_ids(mapping)
+    if repository_owner_ids is not None and not (repository_owner_ids or scopes):
+        raise SettingsRejected(
+            RuntimeSettingsRejection("invalid_setting_value", _REPOSITORY_OWNERS)
+        ) from None
     return _ControlPlaneAuthorityInputs(
         actor_id,
         bearer_token,
@@ -493,6 +504,7 @@ def _admit_control_plane_authority_inputs(
         installation_ids,
         "app" if inventory_mode == "app" else "restricted",
         "app" if scope_mode == "app" else "restricted",
+        repository_owner_ids,
     )
 
 
@@ -665,11 +677,30 @@ def _inventory_installation_ids(mapping: Mapping[str, str]) -> frozenset[int] | 
     value = mapping.get(_CONTROL_PLANE_INVENTORY_INSTALLATIONS)
     if value is None or value == "":
         return frozenset()
+    return _github_ids(value, maximum_count=_MAX_CONTROL_PLANE_INVENTORY_INSTALLATION_COUNT)
+
+
+def _repository_owner_ids(mapping: Mapping[str, str]) -> frozenset[int] | None:
+    """Absent admission differs from an empty list, which admits only the static scopes."""
+    value = mapping.get(_REPOSITORY_OWNERS)
+    if value is None:
+        return None
+    if value == "":
+        return frozenset()
+    owner_ids = _github_ids(value, maximum_count=_MAX_REPOSITORY_OWNER_COUNT)
+    if owner_ids is None:
+        raise SettingsRejected(
+            RuntimeSettingsRejection("invalid_setting_value", _REPOSITORY_OWNERS)
+        ) from None
+    return owner_ids
+
+
+def _github_ids(value: str, *, maximum_count: int) -> frozenset[int] | None:
     if type(value) is not str or value.isspace():
         return None
     members = _bounded_csv_members(
         value,
-        maximum_count=_MAX_CONTROL_PLANE_INVENTORY_INSTALLATION_COUNT,
+        maximum_count=maximum_count,
         maximum_member_utf8_bytes=16,
     )
     if members is None or any(
@@ -680,10 +711,8 @@ def _inventory_installation_ids(mapping: Mapping[str, str]) -> frozenset[int] | 
         for member in members
     ):
         return None
-    installation_ids = tuple(int(member) for member in members)
-    return (
-        frozenset(installation_ids) if len(installation_ids) == len(set(installation_ids)) else None
-    )
+    identities = frozenset(int(member) for member in members)
+    return identities if len(identities) == len(members) else None
 
 
 def _bounded_csv_members(

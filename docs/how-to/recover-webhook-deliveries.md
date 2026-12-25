@@ -18,8 +18,14 @@ procedure neither declares a live endpoint state nor authorizes a request.
    delivery: failures before the application may not produce an HTTP metric.
    `ci_coordinator_webhook_refusals_total` gives the cause: `store_unavailable`
    needs a database check, `worker_failed` a process and memory check, and `busy`
-   only the redelivery below. If the HTTP 5xx count exceeds the refusals, look
-   for an unclassified failure in the correlated logs.
+   the redelivery below; repeated `busy` refusals mean that bursts exceed the queue of
+   the replica. If the HTTP 5xx count exceeds the refusals, first check the
+   database latency: when commits are slow, deliveries end at the route deadline or
+   meet a full webhook lane, and neither has a refusal reason. Otherwise look
+   for an unclassified failure in the correlated logs. A `200` answer with reason
+   `repository_not_admitted` is not a failure: redelivery changes nothing until the
+   [repository admission](configure-provider-identity.md#limit-the-served-repositories)
+   covers the repository.
 3. Use the App's recent delivery history to find the event and all attempts with
    its delivery GUID. Record the numeric attempt ID separately. Never substitute
    one identifier for the other or assume a previous failed attempt is still

@@ -806,3 +806,81 @@ def test_byte_cap_does_not_hide_a_contradictory_job_on_the_same_page(
         [response(repository()), response(history_run()), job_page([history_job(), history_job()])]
     )
     assert _load(provider) == ProviderAttemptDeferred("provider_unstable")
+
+
+_TIMED_OUT = GitHubTransportFailure("timeout", "bounded provider timeout")
+
+
+@pytest.mark.parametrize("status", [None, 500, 502, 504])
+@pytest.mark.parametrize("failed_page", [1, 2])
+@pytest.mark.parametrize("count", [101, 2_000, 2_001])
+def test_provider_failure_on_a_full_job_page_restarts_once_with_smaller_pages(
+    status: int | None, failed_page: int, count: int
+) -> None:
+    def pages(page_size: int, last: int) -> list[GitHubResponse | GitHubTransportFailure]:
+        return [
+            job_page(
+                [
+                    history_job(index + 1)
+                    for index in range((number - 1) * page_size, min(number * page_size, count))
+                ],
+                total=count,
+                number=number,
+                page_size=page_size,
+            )
+            for number in range(1, last + 1)
+        ]
+
+    small = min(-(-count // 25), 80)
+    failure = _TIMED_OUT if status is None else replace(response({}), status=status)
+    provider = Provider(
+        [
+            response(repository()),
+            response(history_run()),
+            *pages(100, failed_page - 1),
+            failure,
+            *pages(25, small),
+            response(history_run()),
+        ]
+    )
+    result = _load(provider)
+    assert isinstance(result, ArchivedAttemptStatistics)
+    assert result.population == ("partial" if count > 2_000 else "complete")
+    assert result.provider_job_total == count and len(result.jobs) == min(count, 2_000)
+    assert provider.responses == []
+    asked = [
+        (request.query[0].value, request.query[1].value)
+        for request in provider.requests
+        if request.path == JOBS_PATH
+    ]
+    assert asked == [
+        *((str(number), "100") for number in range(1, failed_page + 1)),
+        *((str(number), "25") for number in range(1, small + 1)),
+    ]
+
+
+@pytest.mark.parametrize("second", ["timeout", "refused"])
+def test_a_reduced_job_page_that_fails_too_defers_the_attempt(second: str) -> None:
+    provider = Provider(
+        [
+            response(repository()),
+            response(history_run()),
+            _TIMED_OUT,
+            _TIMED_OUT if second == "timeout" else replace(response({}), status=429),
+        ]
+    )
+    assert _load(provider) == ProviderAttemptDeferred("provider_unavailable")
+    assert provider.responses == []
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_a_refused_job_page_is_not_asked_again(status: int) -> None:
+    provider = Provider(
+        [
+            response(repository()),
+            response(history_run()),
+            replace(response({}), status=status),
+        ]
+    )
+    assert _load(provider) == ProviderAttemptDeferred("provider_unavailable")
+    assert len(provider.requests) == 3

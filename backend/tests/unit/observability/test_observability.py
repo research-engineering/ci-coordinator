@@ -1394,6 +1394,31 @@ def test_runtime_diagnostics_exclude_exception_messages_and_arguments() -> None:
 
 
 @pytest.mark.parametrize(
+    ("current", "explicit", "expected"),
+    [("a" * 32, None, "a" * 32), ("a" * 32, "b" * 32, "b" * 32), (None, None, None)],
+    ids=["request", "explicit", "no-request"],
+)
+def test_diagnostic_identity_prefers_the_explicit_then_the_current_request(
+    current: str | None, explicit: str | None, expected: str | None
+) -> None:
+    output = StringIO()
+    logger = logging.Logger("diagnostic-identity-test")
+    logger.addHandler(logging.StreamHandler(output))
+    diagnostics = RuntimeDiagnosticObserver(
+        StructuredEventLogger(logger), current_correlation_id=lambda: current
+    )
+
+    for _ in range(2):
+        diagnostics.unexpected_failure("runner_snapshot", KeyError(), correlation_id=explicit)
+
+    identities = [json.loads(line)["correlationId"] for line in output.getvalue().splitlines()]
+    if expected is None:
+        assert len(set(identities)) == 2 and all(len(value) == 32 for value in identities)
+    else:
+        assert identities == [expected, expected]
+
+
+@pytest.mark.parametrize(
     ("reason", "level"),
     [
         ("audit_chain_invalid", "ERROR"),

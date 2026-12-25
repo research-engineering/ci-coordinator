@@ -104,8 +104,10 @@ class PeriodicReconciliationService:
         try:
             async with asyncio.timeout(self._startup_timeout_seconds):
                 await self._startup_complete.wait()
-        except TimeoutError:
+        except TimeoutError as error:
             self._round_healthy = False
+            if self._diagnostics is not None:
+                self._diagnostics.unexpected_failure("reconciliation_startup", error)
             raise InitialReconciliationError("initial reconciliation timed out") from None
         if self._initial_completion is not RoundCompletion.SUCCEEDED:
             raise InitialReconciliationError("initial reconciliation failed")

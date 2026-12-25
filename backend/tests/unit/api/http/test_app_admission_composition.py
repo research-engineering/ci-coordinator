@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+from collections.abc import Callable
+from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any, Never
 from unittest.mock import AsyncMock
 
 import pytest
+from anyio import to_process
 from control_plane_http_support import (
     StaticControlPlaneAuthenticator,
     StaticMutationAdmission,
@@ -16,6 +21,7 @@ from control_plane_http_support import (
 )
 from fastapi import FastAPI, Request
 from http_edge_support import every_http_route_dependency
+from prometheus_support import prometheus_samples
 from starlette.types import Message, Scope
 
 from ci_coordinator.api.http.app import (
@@ -45,15 +51,29 @@ from ci_coordinator.api.http.routers.config_management import (
     CONFIG_VALIDATIONS_PATH,
 )
 from ci_coordinator.api.http.routers.control_plane_identity import KEYCLOAK_BACK_CHANNEL_LOGOUT_PATH
+from ci_coordinator.api.http.routers.github_webhooks import github_webhook_body_limit
 from ci_coordinator.api.http.routers.observability import READINESS_PATH, VERSIONED_READINESS_PATH
 from ci_coordinator.api.http.routers.operator_controls import (
     MAX_OPERATOR_OVERRIDE_BODY_BYTES,
     OPERATOR_OVERRIDE_PATH,
 )
-from ci_coordinator.api.http.webhook_ingress import WebhookIngressCommand, WebhookIngressResult
+from ci_coordinator.api.http.webhook_ingress import (
+    WebhookAdmissionUnavailable,
+    WebhookIngressCommand,
+    WebhookIngressResult,
+)
 from ci_coordinator.control_plane_identity import KeycloakEvidenceRejected
+from ci_coordinator.github_ingestion import (
+    DeliveryClaimed,
+    DeliveryIdempotencyResult,
+    DurableWorkflowObservation,
+    load_bundled_profile,
+)
+from ci_coordinator.github_ingestion.ports import PreparedDeliveryClaim
+from ci_coordinator.kernel import FixedClock
 from ci_coordinator.observability import ReadinessStatus, RuntimeMetrics
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
+from ci_coordinator.runtime import webhook_admission
 
 type _Response = tuple[int, object]
 type _HttpRequest = tuple[str, str, bytes | None]
@@ -75,6 +95,7 @@ _OVERRIDE = (
     b'{"schemaVersion":"operator-override/v1","kind":"disable_omission","installationId":1,'
     b'"repositoryId":2,"operationId":"override","reason":"reason"}',
 )
+_WEBHOOK_SIGNATURE = (b"x-hub-signature-256", b"sha256=" + b"a" * 64)
 _REPOSITORY = "/api/v1/workbench/repositories/1/2"
 _WORKBENCH_QUERIES = (
     ("GET", _REPOSITORY, b""),
@@ -107,6 +128,11 @@ class _HeldWork:
     async def verify_back_channel_logout(self, token: str) -> Never:
         await self._hold()
         raise KeycloakEvidenceRejected(token)
+
+    async def admit_webhook(self, command: WebhookIngressCommand, /) -> WebhookIngressResult:
+        del command
+        await self._hold()
+        return WebhookAdmissionUnavailable()
 
     async def _hold(self) -> None:
         self.entered.put_nowait(None)
@@ -290,17 +316,137 @@ def test_composed_webhook_deadline_ends_while_github_still_waits(
         request_timeout_seconds=15,
         include_operator_ui=False,
     )
-    signature = (b"x-hub-signature-256", b"sha256=" + b"a" * 64)
 
     async def scenario() -> _Response:
         return await asyncio.wait_for(
-            _send(app, ("POST", "/webhooks/github", b"{}"), headers=(signature,)), timeout=3
+            _send(app, ("POST", "/webhooks/github", b"{}"), headers=(_WEBHOOK_SIGNATURE,)),
+            timeout=3,
         )
 
     assert asyncio.run(scenario()) == (
         503,
         {"ok": False, "error": "webhook ingestion unavailable"},
     )
+
+
+def test_composed_webhook_lane_is_wider_than_the_queue_worker_and_running_commits() -> None:
+    limit = github_webhooks.GITHUB_WEBHOOK_MAXIMUM_CONCURRENT_REQUESTS
+    commits = webhook_admission._MAXIMUM_CONCURRENT_COMMITS
+    # While commits keep up, a delivery over the queue reaches the admission and is counted.
+    assert 1 + webhook_admission.MAXIMUM_WAITING_DELIVERIES + commits < limit
+    work = _HeldWork()
+    delivery = ("POST", "/webhooks/github", b"{}")
+
+    rejected, completed = asyncio.run(
+        _request_during_held_work(
+            _webhook_app(work),
+            work,
+            held=(delivery,) * limit,
+            extra=delivery,
+            headers=(_WEBHOOK_SIGNATURE,),
+        )
+    )
+
+    assert rejected == (503, {"ok": False, "error": "webhook ingestion overloaded"})
+    assert completed == [(503, {"ok": False, "error": "webhook ingestion unavailable"})] * limit
+
+
+def test_composed_webhooks_that_wait_for_a_commit_fill_the_lane_without_a_busy_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work = _HeldWork()
+
+    async def prepare(function: Callable[..., object], *arguments: object, **_: object) -> object:
+        work.entered.put_nowait(None)
+        return function(*arguments)
+
+    class SlowStore:
+        async def commit(
+            self, claim: PreparedDeliveryClaim, observation: DurableWorkflowObservation | None
+        ) -> DeliveryIdempotencyResult:
+            del observation
+            await work.release.wait()
+            return DeliveryClaimed(claim.key)
+
+    monkeypatch.setattr(to_process, "run_sync", prepare)
+    metrics = RuntimeMetrics()
+    secret = "webhook-test-secret"
+    app = create_app(
+        HttpRouteDependencies(
+            observability=ObservabilityRouteDependencies(work, metrics),
+            webhook=GitHubWebhookRouteDependencies(
+                webhook_ingress=webhook_admission.ProcessWebhookAdmission(
+                    secret=secret,
+                    profile=load_bundled_profile(),
+                    ingestion_store=SlowStore(),
+                    clock=FixedClock(datetime(2026, 7, 14, 12, 0, tzinfo=UTC)),
+                    maximum_wait_seconds=4,
+                    observe_refusal=metrics.webhook_refused,
+                )
+            ),
+        ),
+        request_timeout_seconds=30,
+        include_operator_ui=False,
+    )
+    limit = github_webhooks.GITHUB_WEBHOOK_MAXIMUM_CONCURRENT_REQUESTS
+    body = b'{"zen":"bounded","hook_id":7,"hook":{"type":"App","id":7}}'
+    delivery = ("POST", "/webhooks/github", body)
+    signature = "sha256=" + hmac.new(secret.encode(), body, sha256).hexdigest()
+
+    rejected, completed = asyncio.run(
+        _request_during_held_work(
+            app,
+            work,
+            held=(delivery,) * limit,
+            extra=delivery,
+            headers=(
+                (b"x-github-delivery", b"delivery-1"),
+                (b"x-github-event", b"ping"),
+                (b"x-hub-signature-256", signature.encode()),
+            ),
+        )
+    )
+
+    assert rejected == (503, {"ok": False, "error": "webhook ingestion overloaded"})
+    assert [status for status, _ in completed] == [200] * limit
+    samples = prometheus_samples(metrics)
+    refusals = "ci_coordinator_webhook_refusals_total"
+    # The alert for unavailable deliveries watches the 5xx answers that are not busy.
+    assert {labels: value for (name, labels), value in samples.items() if name == refusals} == {
+        (("reason", reason),): 0
+        for reason in ("busy", "other", "store_unavailable", "worker_failed")
+    }
+    failed = (("method", "POST"), ("route", "/webhooks/github"), ("status_class", "5xx"))
+    assert samples[("ci_coordinator_http_requests_total", failed)] == 1
+
+
+def test_composed_waiting_webhooks_leave_body_memory_to_the_other_routes() -> None:
+    work = _HeldWork()
+    app = _webhook_app(work)
+    share = github_webhook_body_limit().maximum_body_bytes
+    quarter = ("POST", "/webhooks/github", b" " * (share // 4))
+    method, path, body = _OVERRIDE
+    other = (method, path, body.ljust(MAX_OPERATOR_OVERRIDE_BODY_BYTES))
+
+    async def scenario() -> tuple[_Response, _Response, list[_Response]]:
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            held = [
+                group.create_task(_send(app, quarter, headers=(_WEBHOOK_SIGNATURE,)))
+                for _ in range(4)
+            ]
+            for _ in held:
+                await work.entered.get()
+            excess = await _send(app, quarter, headers=(_WEBHOOK_SIGNATURE,))
+            admitted = group.create_task(_send(app, other))
+            await work.entered.get()
+            work.release.set()
+        return excess, admitted.result(), [task.result() for task in held]
+
+    excess, admitted, held = asyncio.run(scenario())
+
+    assert excess == (503, {"ok": False, "error": "webhook ingestion overloaded"})
+    assert admitted == (401, {"ok": False, "error": "unauthenticated"})
+    assert held == [(503, {"ok": False, "error": "webhook ingestion unavailable"})] * 4
 
 
 class _FailedProvider:
@@ -343,6 +489,22 @@ def _operator_query_app(
     )
 
 
+def _webhook_app(work: _HeldWork) -> FastAPI:
+    return create_app(
+        HttpRouteDependencies(
+            webhook=GitHubWebhookRouteDependencies(webhook_ingress=work.admit_webhook),
+            operator_controls=OperatorControlsRouteDependencies(
+                authenticator=work,
+                role_admission=StaticRoleAdmission(),
+                mutation_admission=StaticMutationAdmission(),
+                override_use_case=AsyncMock(),
+            ),
+        ),
+        request_timeout_seconds=30,
+        include_operator_ui=False,
+    )
+
+
 def _override_app(
     work: _HeldWork,
     *,
@@ -371,15 +533,17 @@ async def _request_during_held_work(
     held: tuple[_HttpRequest, ...],
     extra: _HttpRequest,
     content_type: bytes = b"application/json",
+    headers: tuple[tuple[bytes, bytes], ...] = (),
 ) -> tuple[_Response, list[_Response]]:
     """Fill one bound with held requests, then send one more before releasing them."""
     async with asyncio.timeout(10), asyncio.TaskGroup() as group:
         tasks = [
-            group.create_task(_send(app, request, content_type=content_type)) for request in held
+            group.create_task(_send(app, request, content_type=content_type, headers=headers))
+            for request in held
         ]
         for _ in held:
             await work.entered.get()
-        overflow = group.create_task(_send(app, extra, content_type=content_type))
+        overflow = group.create_task(_send(app, extra, content_type=content_type, headers=headers))
         admitted = group.create_task(work.entered.get())
         await asyncio.wait((overflow, admitted), return_when=asyncio.FIRST_COMPLETED)
         admitted.cancel()

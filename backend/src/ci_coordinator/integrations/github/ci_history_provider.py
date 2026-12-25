@@ -59,7 +59,9 @@ from ci_coordinator.integrations.github.contracts import (
 )
 from ci_coordinator.integrations.github.reconciliation_observer_pagination import (
     JOBS_PAGE_SIZE,
+    REDUCED_JOBS_PAGE_SIZE,
     next_page_number,
+    page_exceeded_provider_capacity,
     pagination_count_matches,
     terminal_pagination,
 )
@@ -180,10 +182,12 @@ class GitHubHistoryProvider:
         repository: GitHubRepository,
         cursor: HistoryAttemptCursor,
         header: ArchivedAttemptStatistics,
+        page_size: int = JOBS_PAGE_SIZE,
     ) -> (
         tuple[int | None, tuple[ArchivedJobStatistics, ...], tuple[ArchivedJobDetail, ...] | None]
         | ProviderAttemptDeferred
     ):
+        """Read the jobs; restart once with smaller pages if the provider fails on a full one."""
         seen_ids: set[int] = set()
         jobs: dict[int, ArchivedJobStatistics] = {}
         detail_jobs: list[ArchivedJobDetail] = []
@@ -205,11 +209,13 @@ class GitHubHistoryProvider:
         path = workflow_run_attempt_jobs_path(
             repository, cursor.workflow_run_id, cursor.next_attempt
         )
-        for number in range(1, MAX_JOBS_PER_ATTEMPT // JOBS_PAGE_SIZE + 1):
-            page = GitHubPage(number, JOBS_PAGE_SIZE)
+        for number in range(1, MAX_JOBS_PER_ATTEMPT // page_size + 1):
+            page = GitHubPage(number, page_size)
             outcome = await client.list_workflow_run_attempt_jobs(
                 repository, cursor.workflow_run_id, cursor.next_attempt, page=page
             )
+            if page_size > REDUCED_JOBS_PAGE_SIZE and page_exceeded_provider_capacity(outcome):
+                return await self._jobs(client, repository, cursor, header, REDUCED_JOBS_PAGE_SIZE)
             if _bound_not_found(
                 outcome,
                 operation="actions.list_workflow_run_attempt_jobs",
@@ -272,12 +278,13 @@ class GitHubHistoryProvider:
                     pagination,
                     expected_path=path,
                     current_page=number,
+                    page_size=page_size,
                     repository_id=cursor.scope.repository_id,
                 )
                 is None
             ):
                 return ProviderAttemptDeferred("provider_incomplete")
-            elif len(page_ids) != JOBS_PAGE_SIZE or observed_count >= total:
+            elif len(page_ids) != page_size or observed_count >= total:
                 return ProviderAttemptDeferred("provider_malformed")
             seen_ids.update(page_ids)
             for job in decoded.terminal_jobs:

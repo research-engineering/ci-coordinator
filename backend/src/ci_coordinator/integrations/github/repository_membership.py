@@ -4,8 +4,8 @@ import asyncio
 import math
 
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.integrations.github.app_transport import GitHubAppTransportFactory
 from ci_coordinator.integrations.github.provider_inventory import GitHubProviderInventory
+from ci_coordinator.integrations.github.transport import AppTransportFactory
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 from ci_coordinator.provider_inventory import ProviderInventoryUnavailable
 
@@ -15,7 +15,7 @@ _MAXIMUM_PAGES = 100
 
 class GitHubRepositoryAccess:
     def __init__(
-        self, transport_factory: GitHubAppTransportFactory, *, timeout_seconds: float = 10.0
+        self, transport_factory: AppTransportFactory, *, timeout_seconds: float = 10.0
     ) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("membership timeout must be positive and finite")

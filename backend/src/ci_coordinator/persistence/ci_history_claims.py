@@ -1,14 +1,20 @@
 import secrets
+from dataclasses import replace
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ci_coordinator.ci_economics._observation_values import digest
-from ci_coordinator.ci_economics.history_configuration import MAX_HISTORY_DATASETS
+from ci_coordinator.ci_economics.history_configuration import MAX_HISTORY_DATASETS, HistoryDataset
 from ci_coordinator.ci_economics.history_ports import ClaimedHistoryScan
 from ci_coordinator.ci_economics.history_recent import prepare_recent_history_cycle
-from ci_coordinator.ci_economics.history_scan import HistoryScanLane, acquire_history_claim
+from ci_coordinator.ci_economics.history_scan import (
+    HistoryScanLane,
+    HistoryScanState,
+    acquire_history_claim,
+)
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.persistence._schema_ci_history_archive import ci_history_attempts
 from ci_coordinator.persistence._schema_ci_history_control import (
     ci_history_datasets,
     ci_history_scans,
@@ -20,11 +26,21 @@ from ci_coordinator.persistence.ci_history_state_store import (
     lock_history_scope,
     write_history_scan,
 )
+from ci_coordinator.persistence.ci_history_statistics_store import history_attempt_predicate
 
 
 async def claim_history(
-    connection: AsyncConnection, worker_id: str, *, lane: HistoryScanLane = "backfill"
+    connection: AsyncConnection,
+    worker_id: str,
+    *,
+    lane: HistoryScanLane = "backfill",
+    paused_installations: frozenset[int] = frozenset(),
 ) -> ClaimedHistoryScan:
+    """Claim the oldest due scan that its provider and its archive can still accept.
+
+    An import that needs a free attempt of a full archive stays unclaimed, and its scan
+    reports `capacity_reached` until the quota or the usage changes.
+    """
     digest(worker_id)
     if lane not in {"backfill", "discovery"}:
         raise ValueError("history claiming requires an admitted lane")
@@ -59,8 +75,10 @@ async def claim_history(
     ).all()
     if len(candidates) > MAX_HISTORY_DATASETS:
         raise ValueError("history dataset population exceeds its admitted bound")
-    busy = False
+    busy = capacity = False
     for installation_id, repository_id in candidates:
+        if installation_id in paused_installations:
+            continue
         scope = RepositoryScope(installation_id, repository_id)
         if not await lock_history_scope(connection, scope, try_only=True):
             busy = True
@@ -90,7 +108,44 @@ async def claim_history(
         )
         if acquired is None:
             continue
+        if await _waits_for_free_attempt(connection, dataset, prior):
+            capacity = True
+            if prior.last_outcome != "capacity_reached":
+                refused = replace(
+                    prior,
+                    revision=prior.revision + 1,
+                    lease=None,
+                    last_outcome="capacity_reached",
+                )
+                await write_history_scan(connection, prior, refused)
+            continue
         successor, claim = acquired
         await write_history_scan(connection, prior, successor)
         return dataset, claim
-    return "busy" if busy else None
+    return "busy" if busy else "capacity_reached" if capacity else None
+
+
+async def _waits_for_free_attempt(
+    connection: AsyncConnection, dataset: HistoryDataset, scan: HistoryScanState
+) -> bool:
+    """Recognize before a provider read that its new attempt cannot be stored.
+
+    A list page, an unselected run and an attempt that the archive already holds need none.
+    """
+    pending = scan.checkpoint.pending
+    if (
+        scan.lane != "backfill"
+        or pending is None
+        or dataset.usage.attempts < dataset.configuration.quota.attempts
+        or not dataset.configuration.selects(pending.workflow_id)
+    ):
+        return False
+    attempt = replace(
+        pending.observed.page.sources[pending.run_index].attempt, run_attempt=pending.next_attempt
+    )
+    held = await connection.scalar(
+        select(ci_history_attempts.c.run_attempt).where(
+            history_attempt_predicate(ci_history_attempts, dataset.generation, attempt)
+        )
+    )
+    return held is None

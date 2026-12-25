@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ci_coordinator.api.http.app import create_app
+from ci_coordinator.api.http.correlation import current_correlation_id
 from ci_coordinator.api.http.dependencies import (
     ActivityRouteDependencies,
     CiEconomicsBudgetRouteDependencies,
@@ -45,6 +46,7 @@ from ci_coordinator.api.http.dependencies import (
 )
 from ci_coordinator.api.http.metrics_authentication import StaticMetricsBearerAuthenticator
 from ci_coordinator.api.http.plan_authentication import RequestBoundActionsOidcAuthenticator
+from ci_coordinator.api.http.routers.github_webhooks import GITHUB_WEBHOOK_TIMEOUT_SECONDS
 from ci_coordinator.app import (
     CapacityPlanningService,
     ConfigManagementService,
@@ -93,6 +95,7 @@ from ci_coordinator.control_plane_identity.activity_query import (
 )
 from ci_coordinator.github_ingestion import load_bundled_profile
 from ci_coordinator.governance_observation import GovernanceObservationService
+from ci_coordinator.identity_admission import RepositoryAdmission
 from ci_coordinator.integrations import GitHubActionsJwksProvider
 from ci_coordinator.integrations.github import (
     GitHubAppTransportFactory,
@@ -114,6 +117,10 @@ from ci_coordinator.integrations.github.ci_measurement_report_jobs import (
     GitHubMeasurementReportJobs,
 )
 from ci_coordinator.integrations.github.ci_observation_workflows import GitHubCiObservationWorkflows
+from ci_coordinator.integrations.github.installation_pauses import (
+    GitHubInstallationPauses,
+    ScheduledGitHubTransportFactory,
+)
 from ci_coordinator.integrations.github.production_authority import (
     GitHubCurrentProductionSourcesReader,
 )
@@ -222,6 +229,7 @@ from ci_coordinator.runtime.history_detail_cleanup import (
     HISTORY_DETAIL_CLEANUP_TIMEOUT_SECONDS,
     HistoryDetailCleanup,
 )
+from ci_coordinator.runtime.identity_preparation import IdentityProviderPreparation
 from ci_coordinator.runtime.maintenance_round import (
     BoundedMaintenanceOperation,
     RuntimeMaintenanceRound,
@@ -334,7 +342,18 @@ def _compose_connected_dependencies(
     runtime_metrics = RuntimeMetrics()
     runtime_worker_id = secrets.token_hex(32)
     structured_logger = runtime_event_logger(runtime_metrics.structured_log_failed)
-    diagnostics = RuntimeDiagnosticObserver(structured_logger)
+    diagnostics = RuntimeDiagnosticObserver(
+        structured_logger, current_correlation_id=current_correlation_id
+    )
+    repository_admission = _repository_admission(settings)
+    if repository_admission is None:
+        structured_logger.emit(
+            {
+                "event": "repository_admission_unrestricted",
+                "setting": "CI_COORDINATOR_REPOSITORY_OWNER_ALLOWLIST",
+            },
+            severity="WARNING",
+        )
     shutdown = partition_shutdown_budget(settings.shutdown_timeout_seconds)
     engine: AsyncEngine | None = None
     github: GitHubAppTransportFactory | None = None
@@ -366,13 +385,17 @@ def _compose_connected_dependencies(
             pool_size=settings.database_pool_size,
             pool_timeout_seconds=settings.database_pool_timeout_seconds,
         )
+        installation_pauses = GitHubInstallationPauses(SystemMonotonicClock())
         github = GitHubAppTransportFactory(
             app_id=settings.github_app_id,
             private_key_pem=github_private_key,
             clock=clock,
             outbound_proxy_url=settings.outbound_proxy_url,
             unavailable_observer=runtime_metrics,
+            installation_pauses=installation_pauses,
         )
+        # Scheduled reads wait for the provider's rate limit; planning and requests still ask it.
+        scheduled_github = ScheduledGitHubTransportFactory(github, installation_pauses)
         jwks = GitHubActionsJwksProvider(
             SystemMonotonicClock(),
             outbound_proxy_url=settings.outbound_proxy_url,
@@ -433,7 +456,7 @@ def _compose_connected_dependencies(
             convergence_policy,
         )
         provider_observer = GitHubActionsReconciliationObserver(
-            github,
+            scheduled_github,
             limits=ReconciliationObserverLimits(
                 max_jobs=ci_economics_profile.maximum_jobs_per_attempt
             ),
@@ -480,12 +503,12 @@ def _compose_connected_dependencies(
             ci_economics_store,
             ci_economics_profile,
         )
-        repository_access = GitHubRepositoryAccess(github)
+        scheduled_access = GitHubRepositoryAccess(scheduled_github)
         ci_observation_store = TransactionalObservationStore(ci_observation_uow)
         ci_observation_scanning = CiObservationScanningService(
             store=ci_observation_store,
-            provider=GitHubCiEconomicsSources(github),
-            repository_access=repository_access,
+            provider=GitHubCiEconomicsSources(scheduled_github),
+            repository_access=scheduled_access,
             worker_id=runtime_worker_id,
             metrics=runtime_metrics,
             diagnostics=diagnostics,
@@ -493,12 +516,13 @@ def _compose_connected_dependencies(
         ci_history_store = TransactionalHistoryStore(ci_history_uow)
         ci_history_collection = CiHistoryCollectionService(
             store=ci_history_store,
-            discovery=GitHubCiEconomicsSources(github),
-            attempts=GitHubHistoryProvider(github),
-            repository_access=repository_access,
+            discovery=GitHubCiEconomicsSources(scheduled_github),
+            attempts=GitHubHistoryProvider(scheduled_github),
+            repository_access=scheduled_access,
             worker_id=runtime_worker_id,
             metrics=runtime_metrics,
             diagnostics=diagnostics,
+            provider_pauses=installation_pauses,
         )
         ci_history_delivery = CiHistoryDeliveryService(
             ci_history_store, runtime_metrics, diagnostics
@@ -622,7 +646,9 @@ def _compose_connected_dependencies(
             allowed_scopes=control_plane_scopes,
             scope_mode=settings.control_plane_scope_mode,
             repository_access=(
-                repository_access if settings.control_plane_scope_mode == "app" else None
+                GitHubRepositoryAccess(github)
+                if settings.control_plane_scope_mode == "app"
+                else None
             ),
         )
         provider_inventory = GitHubProviderInventory(github)
@@ -810,7 +836,24 @@ def _compose_connected_dependencies(
                 allowed_workflow_paths=tuple(sorted(settings.oidc_allowed_workflow_paths)),
                 allowed_job_workflow_paths=tuple(sorted(settings.oidc_allowed_job_workflow_paths)),
                 runtime_metrics=runtime_metrics,
+                repository_admission=repository_admission,
             )
+
+        webhook_admission = ProcessWebhookAdmission(
+            secret=settings.webhook_secret.reveal_for_composition(),
+            profile=load_bundled_profile(),
+            ingestion_store=TransactionalWebhookIngestionStore(webhook_uow),
+            clock=clock,
+            # The other half of the deadline stays for admission and the commit.
+            maximum_wait_seconds=min(
+                GITHUB_WEBHOOK_TIMEOUT_SECONDS, settings.request_timeout_seconds
+            )
+            / 2,
+            offer_preparation=preparation.offer,
+            observe_refusal=runtime_metrics.webhook_refused,
+            repository_admission=repository_admission,
+            observe_unadmitted=runtime_metrics.webhook_unadmitted,
+        )
 
         resources = RuntimeResources(
             engine,
@@ -818,7 +861,16 @@ def _compose_connected_dependencies(
             jwks,
             background,
             shutdown_timeout_seconds=shutdown.resource_cleanup_seconds,
-            additional_resources=(preparation, *(() if keycloak is None else (keycloak,))),
+            additional_resources=(
+                preparation,
+                webhook_admission,
+                *(
+                    ()
+                    if keycloak is None
+                    else (IdentityProviderPreparation(keycloak, diagnostics),)
+                ),
+            ),
+            diagnostics=diagnostics,
         )
         app = create_app(
             HttpRouteDependencies(
@@ -827,16 +879,7 @@ def _compose_connected_dependencies(
                     use_case=dynamic_plans,
                     runtime_metrics=runtime_metrics,
                 ),
-                webhook=GitHubWebhookRouteDependencies(
-                    webhook_ingress=ProcessWebhookAdmission(
-                        secret=settings.webhook_secret.reveal_for_composition(),
-                        profile=load_bundled_profile(),
-                        ingestion_store=TransactionalWebhookIngestionStore(webhook_uow),
-                        clock=clock,
-                        offer_preparation=preparation.offer,
-                        observe_refusal=runtime_metrics.webhook_refused,
-                    ),
-                ),
+                webhook=GitHubWebhookRouteDependencies(webhook_ingress=webhook_admission),
                 operator_controls=OperatorControlsRouteDependencies(
                     authenticator=control_plane.authenticator,
                     role_admission=control_plane.role_admission,
@@ -1106,6 +1149,20 @@ def _validate_github_private_key(value: str) -> None:
         raise ValueError("GitHub App private key is invalid") from None
     if not isinstance(key, RSAPrivateKey):
         raise ValueError("GitHub App private key must be RSA")
+
+
+def _repository_admission(
+    settings: NonEnforcingRuntimeSettings | EnforcingRuntimeSettings,
+) -> RepositoryAdmission | None:
+    if settings.repository_owner_allowlist is None:
+        return None
+    return RepositoryAdmission(
+        scopes=frozenset(
+            (scope.installation_id, scope.repository_id)
+            for scope in map(_scope, settings.control_plane_scope_allowlist)
+        ),
+        owner_ids=settings.repository_owner_allowlist,
+    )
 
 
 def _scope(value: str) -> RepositoryScope:

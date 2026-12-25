@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
+from typing import Any
 
 import pytest
 from api.http.body_budget_support import (
@@ -205,3 +207,17 @@ async def test_invalid_header_precedence_is_preserved_when_the_path_permit_is_fu
         await middleware(body_scope("/body", b"1"), overloaded.receive, overloaded.send)
         overloaded.assert_response(503, b'{"code":"overload"}')
         assert overloaded.reads == duplicate.reads == 0
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"maximum_concurrent_requests": 0},
+        {"maximum_concurrent_requests": True},
+        {"maximum_retained_bytes": 7},
+        {"maximum_retained_bytes": 8.0},
+    ],
+)
+def test_route_limits_must_admit_at_least_one_largest_body(invalid: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="body-limit"):
+        replace(body_policy("/body"), **invalid)

@@ -56,6 +56,23 @@ def test_admit_verified_actions_oidc_claims_accepts_matching_claims() -> None:
     assert not hasattr(trusted, "raw_token")
 
 
+@pytest.mark.parametrize(
+    ("claim", "owner_id"),
+    [("900", 900), (None, None), (900, None), ("example", None), ("9007199254740992", None)],
+)
+def test_the_owner_account_is_an_optional_exact_projection_of_its_claim(
+    claim: object, owner_id: int | None
+) -> None:
+    claims = valid_claims()
+    if claim is not None:
+        claims["repository_owner_id"] = claim
+
+    trusted = admit_verified_actions_oidc_claims(claims, EXPECTED, FixedClock(NOW))
+
+    assert isinstance(trusted, TrustedActionsRun)
+    assert trusted.repository_owner_id == owner_id
+
+
 def test_admit_verified_actions_oidc_claims_reads_from_one_claim_snapshot() -> None:
     claims = SnapshotThenMutatingClaims(valid_claims(), {"repository": "example/mutated"})
 

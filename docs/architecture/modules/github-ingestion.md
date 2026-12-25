@@ -62,9 +62,23 @@ body-hash binding
   -> event-family binding and normalization
      (repository extraction is required for every planning and workflow family)
   -> immutable preparation result
+  -> repository admission, when the deployment configures it
   -> idempotency claim
   -> seed, observation, no-op, unsupported, or rejection result
 ```
+
+The HMAC proves that GitHub sent a delivery, not that the deployment serves its
+repository: every installation of the App signs with the same secret. The runtime
+adapter therefore checks the prepared result against the
+[repository admission](runtime-settings.md#3-public-api) before it calls
+`complete_webhook_ingestion`. It uses the signed `installation.id`, `repository.id`
+and `repository.owner.id` only. A delivery outside the admission returns the
+ingress result `WebhookRepositoryNotAdmitted`: HTTP `200`, ignored with reason
+`repository_not_admitted`, counted in
+`ci_coordinator_webhook_unadmitted_deliveries_total`, and no claim, audit event,
+observation or preparation offer. An event without a repository cannot be admitted,
+except `ping`, which keeps its claim. Without a configured admission every
+repository passes this step.
 
 Therefore malformed or oversized bytes never reserve a delivery key, and a
 duplicate key never emits a second seed or observation. Expected delivery-store
@@ -119,9 +133,9 @@ outside the profile is a `NoopDelivery`, not a planning seed.
 
 GitHub delivers `installation`, `installation_repositories` and
 `github_app_authorization` to every App, whatever it subscribes to. They name no
-single repository, so their `UnsupportedWebhook` carries none: the delivery is
-claimed and answered as an ignored `unsupported_event`, and grants no
-installation or repository authority. A body with the keys of an admitted family
+single repository, so their `UnsupportedWebhook` carries none: without a
+configured repository admission the delivery is claimed and answered as an ignored
+`unsupported_event`, and it grants no installation or repository authority. A body with the keys of an admitted family
 still rejects under any other event name.
 
 `ping` admits the bounded core `zen: string`, positive safe integer `hook_id`,
@@ -168,6 +182,8 @@ dispatch but may not regain field-level family parsing.
 - maximum accepted and maximum-plus-one resource cases are deterministic;
 - duplicate JSON keys and surrogate failures do not echo payload data;
 - a malformed payload never reserves the delivery key;
+- a delivery outside a configured repository admission reaches no claim, and the
+  composed runtime passes the configured admission to the webhook boundary;
 - a duplicate key emits neither a second seed nor observation;
 - an actual task cancellation propagates unchanged;
 - merge-group input cannot use a pull-request ref;

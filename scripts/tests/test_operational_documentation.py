@@ -15,6 +15,8 @@ import pytest
 from markdown_it import MarkdownIt
 from scripts.bounded_process import CommandResult, spawn
 
+from ci_coordinator.api.http.routers.control_plane_identity import KEYCLOAK_LOGIN_START_PATH
+
 ROOT = Path(__file__).resolve().parents[2]
 POLICY_GUIDE = "manage-repository-policy.md"
 EPOCH = "a" * 64
@@ -37,7 +39,7 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 for option in ("disable", "fail-with-body", "silent", "show-error", "get"):
     parser.add_argument("--" + option, action="store_true")
-for option in ("request", "data", "output", "dump-header"):
+for option in ("request", "data", "output", "dump-header", "write-out"):
     parser.add_argument("--" + option)
 parser.add_argument("--header", action="append", default=[])
 parser.add_argument("--data-urlencode", action="append", default=[])
@@ -416,7 +418,7 @@ def test_metrics_probe_uses_file_header_without_bearer_argv(
     workload_header = Path(environment["CONTROL_PLANE_HEADER_FILE"])
     assert metrics_header != workload_header
     assert metrics_header.read_bytes() != workload_header.read_bytes()
-    [script] = _blocks("deploy-container.md", "5. Probe And Admit The Instance")
+    script, _sign_in = _blocks("deploy-container.md", "5. Probe And Admit The Instance")
     script = script.replace(
         "/deployment-owned/metrics-authorization.header",
         shlex.quote(environment["METRICS_HEADER_FILE"]),
@@ -429,3 +431,19 @@ def test_metrics_probe_uses_file_header_without_bearer_argv(
     _assert_transport([requests[1]], environment["METRICS_HEADER_FILE"])
     assert all(requests[index]["headers"] == [] for index in (0, 2, 3))
     assert all(value not in json.dumps(requests) for value in SYNTHETIC_VALUES)
+
+
+def test_sign_in_probe_reports_the_login_redirect_without_following_it(
+    tmp_path: Path, environment: dict[str, str]
+) -> None:
+    _probes, script = _blocks("deploy-container.md", "5. Probe And Admit The Instance")
+    _run(tmp_path, environment, script)
+    [request] = _requests(environment)
+    assert (request["method"], request["url"], request["headers"]) == (
+        "GET",
+        f"http://127.0.0.1:3000{KEYCLOAK_LOGIN_START_PATH}",
+        [],
+    )
+    arguments = cast(list[str], request["argv"])
+    assert arguments[arguments.index("--write-out") + 1] == "%{http_code} %{redirect_url}\\n"
+    assert not {"--location", "--insecure"} & set(arguments)

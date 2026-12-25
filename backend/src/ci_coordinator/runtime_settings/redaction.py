@@ -39,6 +39,11 @@ def redacted_settings_projection(settings: RuntimeSettings) -> RuntimeSettingsPr
         control_plane_scope_count=len(settings.control_plane_scope_allowlist),
         control_plane_inventory_mode=settings.control_plane_inventory_mode,
         control_plane_scope_mode=settings.control_plane_scope_mode,
+        repository_owner_count=(
+            None
+            if settings.repository_owner_allowlist is None
+            else len(settings.repository_owner_allowlist)
+        ),
         control_plane_inventory_installation_count=len(
             settings.control_plane_inventory_installation_allowlist
         ),
@@ -98,6 +103,7 @@ def _disabled_projection(settings: DisabledRuntimeSettings) -> RuntimeSettingsPr
         control_plane_scope_count=0,
         control_plane_inventory_mode="disabled",
         control_plane_scope_mode="disabled",
+        repository_owner_count=None,
         control_plane_inventory_installation_count=0,
         control_plane_identity_mode="disabled",
         control_plane_public_origin=None,

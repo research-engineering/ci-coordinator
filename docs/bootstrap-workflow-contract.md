@@ -387,8 +387,11 @@ CI_COORDINATOR_PLAN_URL
 ```
 
 `CI_COORDINATOR_PLAN_URL` is also the exact OIDC audience. The service requires
-both the configured top-level `workflow_ref` identity and the registry-bound
-called `job_workflow_ref` identity. Target registry selection, aggregate-gate
+every configured identity: the top-level `workflow_ref`, the called
+`job_workflow_ref`, or both. Selected execution always requires the registry-bound
+called `job_workflow_ref`. A service with a
+[repository admission](architecture/modules/runtime-settings.md#3-public-api)
+answers a repository outside it with `403`; the request then ends in FullCI. Target registry selection, aggregate-gate
 authority, and reconciliation remain bound to the selected direct top-level
 workflow path. Repository and run claims, or either workflow namespace alone,
 do not grant execution authority. Same-repository reusable invocation does not

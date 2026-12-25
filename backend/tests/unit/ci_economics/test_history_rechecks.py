@@ -416,3 +416,47 @@ def test_jitter_rejects_unbounded_or_coerced_values(jitter: int) -> None:
             outcome="deferred",
             jitter_seconds=jitter,
         )
+
+
+@pytest.mark.parametrize("last", [False, True])
+@pytest.mark.parametrize("wait_seconds", [1, 600, 3_600])
+def test_a_provider_wait_returns_the_acquisition_and_sets_the_exact_time(
+    last: bool, wait_seconds: int
+) -> None:
+    claim = _abandoned_last_claim() if last else _claim()
+    assert claim.state.lease is not None
+    now = claim.state.lease.acquired_at
+    result = finish_history_recheck(
+        history_dataset(),
+        claim.state,
+        claim,
+        now=now,
+        outcome="waiting",
+        jitter_seconds=20,
+        wait_seconds=wait_seconds,
+    )
+    assert result is not None and result.successor is not None
+    assert result.outcome == "waiting"
+    assert result.successor.acquisition_count == claim.state.acquisition_count - 1
+    assert result.successor.next_attempt == claim.state.next_attempt
+    assert result.successor.next_attempt_at == now + timedelta(seconds=wait_seconds)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "wait_seconds"),
+    [("waiting", 0), ("waiting", 3_601), ("waiting", True), ("deferred", 60)],
+)
+def test_an_unbounded_or_misplaced_provider_wait_is_rejected(
+    outcome: Literal["waiting", "deferred"], wait_seconds: int
+) -> None:
+    claim = _claim()
+    assert claim.state.lease is not None
+    with pytest.raises(ValueError):
+        finish_history_recheck(
+            history_dataset(),
+            claim.state,
+            claim,
+            now=claim.state.lease.acquired_at,
+            outcome=outcome,
+            wait_seconds=wait_seconds,
+        )

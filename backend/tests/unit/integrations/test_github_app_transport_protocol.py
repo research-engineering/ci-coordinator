@@ -44,6 +44,7 @@ from ci_coordinator.integrations.github.installation_request_admission import (
     installation_request_is_admitted,
 )
 from ci_coordinator.integrations.github.request_admission import parse_canonical_page_query
+from ci_coordinator.integrations.outbound_tls import outbound_tls_trust
 
 from ._github_app_transport_support import (
     _api_response,
@@ -848,7 +849,7 @@ def test_github_http_client_uses_only_the_explicit_proxy_route(
     assert captured["proxy"] == "http://proxy.example.test:3128"
     assert captured["trust_env"] is False
     assert captured["transport"] is None
-    assert captured["verify"] is True
+    assert captured["verify"] is outbound_tls_trust()
 
 
 def test_github_http_client_rejects_proxy_with_an_injected_transport() -> None:

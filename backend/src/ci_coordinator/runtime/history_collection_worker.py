@@ -85,7 +85,8 @@ class HistoryCollectionWorker:
                     if not deadline.expired():
                         raise
                     outcome = "aborted"
-                if outcome in {"applied", "recovered"}:
+                # A refused item is already deferred, so the lane goes on to the next repository.
+                if outcome in {"applied", "recovered", "capacity_reached"}:
                     await asyncio.sleep(0)
                 elif not self._stop.is_set():
                     wait = _busy_wait_seconds() if outcome == "busy" else self._idle_seconds

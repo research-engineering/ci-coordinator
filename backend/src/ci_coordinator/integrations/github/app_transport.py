@@ -39,6 +39,7 @@ from ci_coordinator.integrations.github.contracts import (
     GitHubTransportFailure,
     GitHubTransportResult,
 )
+from ci_coordinator.integrations.github.installation_pauses import GitHubInstallationPauses
 from ci_coordinator.integrations.github.installation_request_admission import (
     installation_request_permission,
 )
@@ -109,6 +110,7 @@ class GitHubAppTransportFactory:
         transport: httpx.AsyncBaseTransport | None = None,
         outbound_proxy_url: str | None = None,
         unavailable_observer: GitHubUnavailableObserver | None = None,
+        installation_pauses: GitHubInstallationPauses | None = None,
     ) -> None:
         _validate_github_app_identity(app_id, private_key_pem)
         self._clock = clock
@@ -124,6 +126,7 @@ class GitHubAppTransportFactory:
         )
         self._lifecycle = _SharedClientLifecycle()
         self._unavailable_observer = unavailable_observer
+        self._installation_pauses = installation_pauses
 
     def for_installation(
         self, installation_id: int, *, repository_id: int | None
@@ -178,7 +181,10 @@ class GitHubAppTransportFactory:
         async def load_credential() -> _Credential:
             return await self._credentials.get(grant)
 
-        return await self._send(request, load_credential)
+        result = await self._send(request, load_credential)
+        if self._installation_pauses is not None:
+            self._installation_pauses.observe(installation_id, result)
+        return result
 
     async def _send_app(self, request: GitHubRequest) -> GitHubTransportResult:
         admission_failure = _app_identity_request_admission_failure(request)

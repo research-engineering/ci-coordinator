@@ -16,7 +16,14 @@ verify_webhook(headers, raw_body, secret, clock) -> TrustedWebhook | RejectedIde
 admit_verified_actions_oidc_claims(claims, expected, clock) -> TrustedActionsRun | RejectedIdentity
 verify_actions_oidc(jwt, expected) -> TrustedActionsRun | RejectedIdentity
 normalize_run_identity(event_context, oidc_claims) -> WorkflowRunIdentity
+RepositoryAdmission(scopes, owner_ids).admits(installation_id, repository_id, owner_id) -> bool
 ```
+
+`RepositoryAdmission` holds the deployment's
+[repository admission](runtime-settings.md#3-public-api). An authentic event or
+token of a repository outside it is still authentic, but the deployment does not
+serve it. The rule uses no installation-only grant, because a workflow identity
+token proves the repository and its owner account but not the installation.
 
 `admit_verified_actions_oidc_claims` is a pure predicate over already
 cryptographically verified GitHub Actions OIDC claims. It does not parse JWTs,

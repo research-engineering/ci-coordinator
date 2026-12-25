@@ -69,6 +69,7 @@ class TrustedActionsRun:
     check_run_id: str | None
     verified_at: datetime
     execution_sha: str = field(kw_only=True)
+    repository_owner_id: int | None = field(default=None, kw_only=True)
     verifier_version: str = VERIFIER_VERSION
     claim_hash: str | None = None
 
@@ -320,6 +321,7 @@ def admit_verified_actions_oidc_claims(
         audience=expected.audience,
         repository=repository,
         repository_id=repository_id,
+        repository_owner_id=_read_claim_integer_string(claim_snapshot, "repository_owner_id"),
         ref=ref,
         run_id=run_id,
         run_attempt=run_attempt,

@@ -54,7 +54,7 @@ candidates, not authority. Current-source validation gives the following scope.
 | IDs           | Disposition and action                                                                                                                                                                                                                                 |
 |---------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | H1            | Confirmed by a fresh read-only REST attempt 2 response: 27 of 29 jobs have inconsistent timestamps. Preserve raw facts, expose derived timing quality and withhold invalid durations; do not reject the entire attempt.                                |
-| H2            | Conditional outage-to-gap amplification; do not classify an observed nonterminal run as failed I/O. The existing bounded gap and repair contract otherwise remains; systemic cooldown needs measured failure-class evidence.                           |
+| H2            | Conditional outage-to-gap amplification; do not classify an observed nonterminal run as failed I/O. The existing bounded gap and repair contract otherwise remains; a rate limit pauses its installation; other systemic cooldown needs evidence.      |
 | H3/H7/H8      | Bounded-read usefulness, schema-admission cost and shared-pool contention need latency/query/occupancy qualification. Neither arbitrary deadline growth nor unsafe schema caching follows.                                                             |
 | H4/H10/H13    | Duplicates R02/D02/G03-G04 above; preserve their respective implementation and open-feature boundaries.                                                                                                                                                |
 | H5/H6/H12/H15 | Evolution, parity, internal grammar and subdivision optimizations have no demonstrated current failure. Preserve versioned provenance, independent trust admission and bounded coverage; reconsider on a concrete incompatible input or measured cost. |
@@ -172,8 +172,8 @@ sensitivity.
 
 The runtime collection callback drains each existing lane independently, with
 at most 16 items and one 45-second monotonic budget per lane. The enclosing
-maintenance budget remains55 seconds; provider operations keep their existing
-20-second limit. A fast recent lane does not wait for a slow backfill item before
+maintenance budget remains55 seconds; provider operations keep their own
+[limit](actions-history-population.md#application-collection-boundary). A fast recent lane does not wait for a slow backfill item before
 attempting its next item. An empty lane, capacity refusal, abort or storage
 failure ends that drain. Each attempted item retains its own outcome metric;
 the callback is not a claim that the whole backlog is empty. These conservative

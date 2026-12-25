@@ -1231,6 +1231,10 @@ def test_offline_node_selection_does_not_grant_environment_authority_to_siblings
             "/repo/backend/src/ci_coordinator/integrations/__init__.py",
         ),
         (
+            "python.import-boundary.outbound-tls",
+            "/repo/backend/src/ci_coordinator/integrations/outbound_tls.py",
+        ),
+        (
             "python.import-boundary.runtime-environment",
             "/repo/backend/src/ci_coordinator/runtime/environment.py",
         ),
@@ -1628,6 +1632,10 @@ def test_control_plane_identity_and_keycloak_edges_point_inward() -> None:
         identity_path, "ci_coordinator.integrations.keycloak"
     )
     assert violating_rule_ids(keycloak_path, "ci_coordinator.control_plane_identity") == ()
+    assert violating_rule_ids(keycloak_path, "ci_coordinator.integrations.outbound_tls") == ()
+    assert "python.import-boundary.keycloak-integration" in violating_rule_ids(
+        keycloak_path, "ci_coordinator.integrations.oidc_jwks"
+    )
     assert "python.import-boundary.keycloak-integration" in violating_rule_ids(
         keycloak_path, "ci_coordinator.persistence"
     )
@@ -1678,6 +1686,7 @@ def test_rule_catalog_preserves_source_order() -> None:
         "python.import-boundary.os-capability",
         "python.import-boundary.root-package-marker",
         "python.import-boundary.github-actions-jwks-integration",
+        "python.import-boundary.outbound-tls",
         "python.import-boundary.runtime-environment",
         "python.import-boundary.kernel",
         "python.import-boundary.validation-contract",

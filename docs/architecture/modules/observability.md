@@ -164,8 +164,9 @@ models.
   plans with omissions;
 - planning unavailability by a closed stage and reason algebra;
 - GitHub API unavailability by bounded surface;
-- webhook deliveries refused as unavailable, by busy admission, failed worker or
+- webhook deliveries refused as unavailable, by a full or expired queue, failed worker or
   unavailable store;
+- webhook deliveries ignored without a record by repository admission;
 - HTTP count and duration by method, route template, and status class;
 - overall and dependency readiness gauges;
 - completed database readiness checks by closed private reason;
@@ -202,6 +203,12 @@ issuedPlanRecordId, planId, repositoryId, workflowRunId, runAttempt
 `issuedPlanRecordId` joins to durable issued-plan state and its pair-owned audit
 event. The provider run identity joins to reconciliation subjects. These fields
 are diagnostic coordinates, not authorization evidence.
+
+An `unexpected_failure` diagnostic that is recorded while a request is handled
+carries the identity of that request, so every planning stage joins to the response
+that it changed. A shared readiness wave keeps the identity of the request that
+started it. Work without a request, such as a reconciliation round, receives a fresh
+identity that matches no response.
 
 `http_request_completed` records invocation termination, not client receipt.
 `statusCode` is the status of a successfully returned ASGI response-start
@@ -254,6 +261,13 @@ as `unavailable` and does not replace the public error response. Messages, argum
 tracebacks, source lines, locals and frame coordinates remain excluded.
 `reconciliation_loop` distinguishes an unexpected terminal periodic-loop
 exception from an ordinary failed `reconciliation_round`.
+
+A refused startup names the stage where it stopped: `resource_prepare` when a
+process-lifetime resource could not be prepared, `reconciliation_startup` when the
+first reconciliation round did not finish within its startup bound, and
+`reconciliation_round` when that round failed. `identity_provider_prepare` records an
+unavailable identity provider, which does not refuse the startup: one event for the
+first attempt and one for each unsuccessful repetition.
 
 Every completed database readiness wave increments
 `ci_coordinator_database_readiness_results_total` by its closed reason. When the

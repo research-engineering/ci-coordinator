@@ -207,6 +207,8 @@ class ConnectedRuntimeSettings:
     control_plane_scope_mode: Literal["restricted", "app"] = field(
         default="restricted", kw_only=True
     )
+    # None serves every repository; a set also admits the control-plane scope allowlist.
+    repository_owner_allowlist: frozenset[int] | None = field(default=None, kw_only=True)
     control_plane_identity: ControlPlaneIdentitySettings | None
     outbound_proxy_url: str | None
 
@@ -314,6 +316,7 @@ class RuntimeSettingsProjection:
     control_plane_inventory_installation_count: int
     control_plane_inventory_mode: Literal["restricted", "app", "disabled"]
     control_plane_scope_mode: Literal["restricted", "app", "disabled"]
+    repository_owner_count: int | None
     control_plane_identity_mode: Literal["disabled", "keycloak"]
     control_plane_public_origin: str | None
     control_plane_session_maximum_seconds: int | None
@@ -491,17 +494,24 @@ def _require_control_plane_authority(settings: ConnectedRuntimeSettings) -> None
         raise ValueError("App scope mode requires App inventory mode")
     if settings.control_plane_inventory_mode == "app" and installation_ids:
         raise ValueError("App inventory cannot override an installation restriction")
-    if (
-        type(installation_ids) is not frozenset
-        or len(installation_ids) > 64
-        or any(
-            type(value) is not int or not 1 <= value <= 9_007_199_254_740_991
-            for value in installation_ids
-        )
-    ):
+    if not _is_github_id_set(installation_ids, maximum_count=64):
         raise ValueError("control-plane inventory installation grant is invalid")
+    owner_ids = settings.repository_owner_allowlist
+    if owner_ids is not None and (
+        not _is_github_id_set(owner_ids, maximum_count=1024)
+        or not (owner_ids or settings.control_plane_scope_allowlist)
+    ):
+        raise ValueError("repository admission must be a bounded grant of at least one repository")
     if not is_break_glass_bearer_token(settings.break_glass_bearer_token.reveal_for_composition()):
         raise ValueError("break-glass bearer token must satisfy the authentication byte bounds")
+
+
+def _is_github_id_set(value: object, *, maximum_count: int) -> bool:
+    return (
+        type(value) is frozenset
+        and len(value) <= maximum_count
+        and all(type(member) is int and 1 <= member <= 9_007_199_254_740_991 for member in value)
+    )
 
 
 def _require_production_admission_settings(settings: EnforcingRuntimeSettings) -> None:

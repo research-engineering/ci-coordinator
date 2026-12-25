@@ -17,3 +17,9 @@ class InstallationTransportFactory(Protocol):
     def for_installation(
         self, installation_id: int, *, repository_id: int | None
     ) -> GitHubTransport: ...
+
+
+class AppTransportFactory(InstallationTransportFactory, Protocol):
+    """Additionally bind transports to the App identity itself."""
+
+    def for_app(self) -> GitHubTransport: ...

@@ -49,6 +49,11 @@ configuration attestations and production-admission requirements still apply.
 Break-glass operations always retain their explicit static allowlist, including
 in App scope mode; workload roles are not promoted to administrator.
 
+App scope mode names no repository, so the scope allowlist cannot limit which
+repositories the service serves. Add the numeric account ids of the intended
+organizations to `CI_COORDINATOR_REPOSITORY_OWNER_ALLOWLIST` as described in
+[limit the served repositories](configure-provider-identity.md#limit-the-served-repositories).
+
 A non-enforcing App-inventory instance may start with the static allowlist empty.
 In restricted scope mode every scoped command then remains denied. An enforcing instance still requires
 its independent nonempty scope and production-admission evidence.

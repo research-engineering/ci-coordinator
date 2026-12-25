@@ -162,7 +162,10 @@ observation; repository lookup failure or an unrelated response cannot produce
 it. Missing job data retains the valid attempt header with unknown population.
 
 Reuse the existing job-page decoder and pagination admission. Retain at most
-2,000 terminal jobs, in 100-row pages, with a 1MiB response bound. A cap produces
+2,000 terminal jobs, in 100-row pages, with a 1MiB response bound. GitHub can run
+out of time on a full page of a large attempt. After a timeout or a server error
+on a job page, the reader starts the enumeration again once with 25-row pages,
+under the same limits; a second failure or a rate-limit refusal ends the read. A cap produces
 a partial population, never an exact aggregate. A page above the byte bound is
 such a cap once its request, response and API version match: the reader does not
 decode it or any later page, keeps the header and the jobs of earlier pages, and
@@ -226,6 +229,17 @@ capacity. Never silently skip work to make a progress indicator advance.
 An exact missing-attempt response remains a recorded availability gap, not a
 claim of deletion or an endless retry of a removed provider resource.
 
+A GitHub rate limit is not a failure of the attempt that met it. While the
+[pause of the installation](../architecture/modules/github-integration.md#4-failure-behavior)
+lasts, no lane claims work of that installation, so the queues of other
+installations continue. The refused item keeps its checkpoint or attempt, gets
+its acquisition back, records no gap and becomes due when the pause ends. The
+queue occupancy rule for unfinished runs does not apply to it. The scan row
+stores the closed outcome `provider_unavailable`, because a released version
+rejects an outcome that it does not know; the provider-result counter reports
+`rate_limited`. An outage, a timeout or a malformed answer without a rate limit
+still uses the bounded retry and gap rules of this section.
+
 Queue identity is scope, dataset generation and workflow run ID. One record
 holds a numeric pending attempt interval, workflow ID, source creation time,
 revision, next eligible time and a hard lease. Duplicate hints do not reset a
@@ -256,6 +270,34 @@ therefore represents outstanding retry-budget debits, not lifetime provider
 calls; telemetry must count calls separately. Storage capacity may block
 progress until quota or occupancy changes and must remain visible. No gap or
 completion is manufactured to bypass that capacity.
+
+A full archive must not delay other archives, and it must not read an attempt
+that is already known not to fit:
+
+- The attempt count grows by exactly one, so its limit is known before a read.
+  While it is reached, a queue and the initial import offer only runs whose next
+  attempt the archive already holds: their refinement needs no free attempt. A
+  queued run that used all its acquisitions still ends with its gap. The import
+  still passes unselected runs and reads list pages; it stops at the first attempt
+  that the archive does not hold and sends no request until the quota changes.
+- A run can exceed the job, gap or data limit although some space is left, so
+  these limits show only when a run is refused. After such a refusal the process
+  claims no other queued run of that archive for 60 seconds. Runs of the archive
+  that would still fit wait as well. The initial import keeps its order: it
+  repeats the refused read every 60 to 120 seconds, because the cleanup of expired
+  details can free data space. At these limits an unfinished import therefore
+  keeps spending requests until the quota is raised or the collection is paused.
+- The lane goes on to the next repository at once. The item outcome
+  `capacity_reached` counts refused items. `capacity_blocked` means that only
+  full archives had due work; then the lane waits for its idle interval.
+
+The deferral of the queues is process memory; after a restart one more refused
+read restores it. The refusal itself is durable. An unfinished traversal records
+it as its own last outcome, also when the full attempt count stops it before a
+read; its next outcome replaces it. Once the traversal is finished, a refused
+recheck sets the last outcome of that row to `capacity_reached`, and the next
+newly stored attempt or a changed quota ends it. `capacity_reached` in the
+discovery row still means a full recheck queue.
 
 Keep the originally admitted lower attempt bound as well as the next attempt.
 A duplicate interval must not rewind completed progress. An ordinary hint may
@@ -335,9 +377,11 @@ most one claim per round; this bounds immediate work without claiming that
 arbitrary incoming traffic can always be drained. No new scheduler service is
 needed. Revisit the fixed limits only against measured provider and DB budgets.
 
-Each read has a 20-second monotonic timeout including repository authorization,
-repository resolution and all attempt/job/header reads. It is shorter than the
-60-second database lease; this reserve does not replace the final SQL-time
+Each read has a 35-second monotonic timeout including repository authorization,
+repository resolution and all attempt/job/header reads. One request that spends
+its whole ten-second limit therefore still leaves time to read smaller job pages.
+The timeout is shorter than the 45-second item limit and the 60-second database
+lease; this reserve does not replace the final SQL-time
 authority check. Claims and completion use separate transactions. A cancelled
 operation propagates cancellation, and an observed abort prevents the next
 provider or completion effect. Abandoned claims remain subject to lease recovery.
@@ -354,6 +398,8 @@ durable work-item transition. For example, `provider_unavailable` followed by
 Provider binding/malformed/incomplete failures map to the existing durable
 `provider_malformed` category; not-terminal/unstable failures are retryable
 `provider_unavailable`. The more specific provider reason remains observable.
+`rate_limited` counts reads that ended because GitHub asked the installation to
+wait; `applied` then acknowledges the stored wait.
 No repository IDs, provider messages or unbounded labels enter these counters.
 
 Native acceptance covers each source/result identity operand, failure/capacity/

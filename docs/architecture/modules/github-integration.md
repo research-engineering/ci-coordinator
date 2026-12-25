@@ -128,8 +128,36 @@ either. Missing, malformed, duplicate or unrepresentable timing remains unknown;
 delays over the existing 3,600-second API bound are not clamped. A positive
 remaining count does not make its reset an applicable secondary-limit delay.
 The value is a bounded wait hint, not proof that every provider constraint is
-known or that availability returns at that instant. No default wait, automatic
-retry, cooldown, quota reservation or retry-budget change follows from it.
+known or that availability returns at that instant. For a request that somebody
+waits for, such as planning, its context preparation or an operator command, no
+wait, automatic retry or quota reservation follows from it: GitHub itself still
+decides about that request.
+
+Scheduled reads do wait. All tokens of one installation share one quota, so the
+first rate-limit refusal of any installation-token request pauses the archive
+collection, recent-run observation, CI economics collection and reconciliation
+polling of that installation. App identity and reviewer requests spend other
+quotas and start no pause.
+
+```text
+Refused(installation, answer) and ScheduledRead(installation)
+  => NoRequestBefore(receipt + Wait(answer))
+
+Wait(answer) = the admitted hint above, 1 to 3,600 seconds,
+               or 60 seconds when GitHub names no usable time
+```
+
+- A later refusal can extend the pause but not shorten it. Other installations
+  continue.
+- The pause is process memory. After a restart, the first refused request
+  restores it.
+- A read that the pause stops is unavailable evidence, never a cached or
+  successful answer. After the pause every read observes repository access again.
+- Archive work keeps its attempt, records no gap and stores the time from which
+  it is due; see [scheduling and recovery](../../features/actions-history-population.md#scheduling-and-recovery).
+  The other scheduled readers keep their own bounded retry rules.
+- No quota is reserved for planning, and the pause does not limit how fast
+  collection spends the quota before the first refusal.
 
 ## 5. Proof Obligations
 
@@ -149,6 +177,7 @@ retry, cooldown, quota reservation or retry-budget change follows from it.
 | Reviewer, app-JWT, and installation credential planes remain distinct. | A reviewer token reaches an app-only route, or an app/installation credential reaches reviewer identity resolution.                                                                |
 | Reviewer-token capability is exact and ephemeral.                      | A mutation, unknown operation, body, wrong repository id, or retained reviewer token reaches provider I/O or durable state.                                                        |
 | Exact repository relation is conjunctive.                              | Reviewer access without the matching App installation and activation-time permission recheck becomes activation authority.                                                         |
+| A rate-limit refusal stops scheduled reads of its installation only.   | A scheduled request leaves before the named time, another installation stops, or an operator request is refused without asking GitHub.                                              |
 | Catalog pagination is not invented.                                    | Missing, foreign, duplicate, or contradictory Link evidence becomes a successful page.                                                                                             |
 | Workflow source identity is content-addressed.                         | A commit, tree, blob, size, or recomputed Git blob mismatch becomes admitted source evidence.                                                                                      |
 | Remote workflow syntax does not trigger ambient I/O.                   | A discovered remote `uses` coordinate is fetched without a separately authorized resolver.                                                                                         |
@@ -171,6 +200,7 @@ ci_coordinator/integrations/github/app_http.py
 ci_coordinator/integrations/github/app_credentials.py
 ci_coordinator/integrations/github/app_transport.py
 ci_coordinator/integrations/github/transport.py
+ci_coordinator/integrations/github/installation_pauses.py
 ci_coordinator/integrations/github/installation_request_admission.py
 ci_coordinator/integrations/github/request_admission.py
 ci_coordinator/integrations/github/_response_decoding.py

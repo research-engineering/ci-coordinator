@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Final, Literal
 
 from ci_coordinator.observability.logging import StructuredEventLogger
@@ -27,6 +28,7 @@ type RuntimeDiagnosticStage = Literal[
     "ci_history_delivery",
     "ci_history_detail_cleanup",
     "http_request",
+    "identity_provider_prepare",
     "metrics_exposition",
     "planning_override",
     "production_authorization",
@@ -34,8 +36,10 @@ type RuntimeDiagnosticStage = Literal[
     "reconciliation_loop",
     "reconciliation_registration",
     "reconciliation_round",
+    "reconciliation_startup",
     "readiness_database",
     "readiness_dependency",
+    "resource_prepare",
     "runner_snapshot",
 ]
 
@@ -57,6 +61,7 @@ _STAGES: Final = frozenset(
         "ci_history_delivery",
         "ci_history_detail_cleanup",
         "http_request",
+        "identity_provider_prepare",
         "metrics_exposition",
         "planning_override",
         "production_authorization",
@@ -64,8 +69,10 @@ _STAGES: Final = frozenset(
         "reconciliation_loop",
         "reconciliation_registration",
         "reconciliation_round",
+        "reconciliation_startup",
         "readiness_database",
         "readiness_dependency",
+        "resource_prepare",
         "runner_snapshot",
     }
 )
@@ -80,12 +87,22 @@ def _exception_type(error: BaseException) -> str:
 
 
 class RuntimeDiagnosticObserver:
-    """Project exception classes without messages, arguments, or tracebacks."""
+    """Project exception classes without messages, arguments, or tracebacks.
 
-    def __init__(self, logger: StructuredEventLogger) -> None:
+    A failure without an explicit correlation identity belongs to the request that
+    ``current_correlation_id`` reports, and outside a request it receives a fresh identity.
+    """
+
+    def __init__(
+        self,
+        logger: StructuredEventLogger,
+        *,
+        current_correlation_id: Callable[[], str | None] | None = None,
+    ) -> None:
         if type(logger) is not StructuredEventLogger:
             raise TypeError("runtime diagnostics require an exact structured logger")
         self._logger = logger
+        self._current_correlation_id = current_correlation_id
 
     def unexpected_failure(
         self,
@@ -95,6 +112,8 @@ class RuntimeDiagnosticObserver:
         correlation_id: str | None = None,
     ) -> None:
         admitted_stage = stage if stage in _STAGES else "diagnostic_contract"
+        if correlation_id is None and self._current_correlation_id is not None:
+            correlation_id = self._current_correlation_id()
         self._logger.emit(
             {
                 "event": "unexpected_failure",

@@ -33,7 +33,6 @@ from ci_coordinator.plan_issuance import (
     Issued,
     PlanIssuanceContext,
     PlanRequest,
-    RepositoryBinding,
     SignedPlanIssuer,
     SignedPlanSigner,
 )
@@ -111,12 +110,6 @@ def test_consumer_contract_lab_round_trips_real_control_plane(
             request,
             identity,
             PlanIssuanceContext(
-                RepositoryBinding(
-                    _INSTALLATION_ID,
-                    _REPOSITORY_ID,
-                    _OWNER,
-                    _REPOSITORY,
-                ),
                 verified,
                 authorization,
                 execution_projection=projection if selected else None,

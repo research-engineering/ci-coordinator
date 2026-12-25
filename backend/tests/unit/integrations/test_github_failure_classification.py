@@ -17,7 +17,7 @@ from ci_coordinator.integrations.github import (
     GitHubResponse,
     GitHubSuccess,
     GitHubUnavailable,
-    _client,
+    _rate_limits,
 )
 from ci_coordinator.integrations.github.app_transport_profile import GITHUB_API_VERSION
 from ci_coordinator.integrations.github.contracts import GitHubOutcome, GitHubTransportResult
@@ -129,7 +129,7 @@ def test_header_rate_controls_precede_body_decoding(
     def unexpected_body(_body: bytes) -> Never:
         raise AssertionError("existing status/header evidence must precede error-body parsing")
 
-    monkeypatch.setattr(_client, "has_secondary_rate_limit_message", unexpected_body)
+    monkeypatch.setattr(_rate_limits, "has_secondary_rate_limit_message", unexpected_body)
     result = _classify(_response(status, body=b"not JSON", rate_limit=evidence))
     assert isinstance(result, GitHubUnavailable)
     assert result.failure.kind == "rate_limited"

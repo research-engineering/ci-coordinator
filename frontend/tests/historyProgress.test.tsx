@@ -1,8 +1,11 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import type { HistoryStatus } from "../src/api/ciEconomics/historyStatusSchema";
+import {
+  type HistoryStatus,
+  historyStatusSchema,
+} from "../src/api/ciEconomics/historyStatusSchema";
 import { HistoryProgress } from "../src/features/ciEconomics/HistoryProgress";
-import { historyStatus } from "./historyFixture";
+import { historyConfiguration, historyDataset, historyStatus } from "./historyFixture";
 
 afterEach(cleanup);
 
@@ -108,4 +111,105 @@ test("does not render absent lease or discovery fields as present", () => {
   expect(
     screen.queryByText("Recent discovery pages checked", { exact: true }),
   ).not.toBeInTheDocument();
+});
+
+type Usage = NonNullable<HistoryStatus["snapshot"]>["usage"];
+type Scan = NonNullable<HistoryStatus["scan"]>;
+
+function limitedStatus(usage: Partial<Usage>, scan: Partial<Scan>, enabled = true): HistoryStatus {
+  const base = historyStatus(historyDataset({ ...historyConfiguration(), enabled }));
+  if (base.snapshot === null || base.scan === null)
+    throw new Error("history progress fixture must contain collection state");
+  return historyStatusSchema.parse({
+    ...base,
+    snapshot: { ...base.snapshot, usage: { ...base.snapshot.usage, ...usage } },
+    scan: { ...base.scan, ...scan },
+  });
+}
+
+test.each<readonly [string, Partial<Usage>, Partial<Scan>, RegExp]>([
+  [
+    "a full attempt count after the finished import",
+    { attempts: 10_000 },
+    { traversalComplete: true, lastOutcome: "attempt_recorded" },
+    /maximum number of attempts, so new runs are not recorded/,
+  ],
+  [
+    "a refused run that exceeds the remaining jobs",
+    { attempts: 2_500, jobs: 99_970 },
+    { traversalComplete: true, lastOutcome: "capacity_reached" },
+    /last new run did not fit into the remaining jobs, gaps or data space, so it is not recorded/,
+  ],
+  [
+    "a full attempt count during the import",
+    { attempts: 10_000 },
+    { traversalComplete: false, lastOutcome: "capacity_reached" },
+    /maximum number of attempts, so new runs are not recorded/,
+  ],
+])("reports %s", (_, usage, scan, message) => {
+  render(<HistoryProgress status={limitedStatus(usage, scan)} />);
+  const notice = screen.getByRole("status");
+  expect(notice).toHaveTextContent("Archive limit reached.");
+  expect(notice).toHaveTextContent(message);
+  expect(notice).toHaveTextContent("Raise the limit under Collection settings.");
+});
+
+test("does not blame a configured limit when the full recheck queue can hold the import", () => {
+  render(
+    <HistoryProgress
+      status={limitedStatus(
+        { attempts: 0, jobs: 0, gaps: 0, canonicalBytes: 0 },
+        { traversalComplete: false, lastOutcome: "capacity_reached" },
+      )}
+    />,
+  );
+  const notice = screen.getByRole("status");
+  expect(notice).toHaveTextContent("Import waiting.");
+  expect(notice).not.toHaveTextContent("Archive limit reached.");
+  expect(notice).toHaveTextContent(/or the recheck queue is full/);
+  expect(notice).toHaveTextContent(
+    "If one of these totals is close to its limit, raise that limit under Collection settings.",
+  );
+  expect(notice).toHaveTextContent("Otherwise the import continues when queued rechecks finish.");
+});
+
+test("keeps a full archive visible but does not announce that a paused import continues", () => {
+  const { rerender } = render(
+    <HistoryProgress
+      status={limitedStatus(
+        {},
+        { traversalComplete: false, lastOutcome: "capacity_reached" },
+        false,
+      )}
+    />,
+  );
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  expect(screen.getByText("Collection: paused")).toBeInTheDocument();
+  expect(screen.getByText("Last outcome: capacity reached")).toBeInTheDocument();
+
+  rerender(<HistoryProgress status={limitedStatus({ attempts: 10_000 }, {}, false)} />);
+  expect(screen.getByRole("status")).toHaveTextContent("Archive limit reached.");
+});
+
+test("shows each limit next to its usage and no notice below the limits", () => {
+  render(
+    <HistoryProgress
+      status={limitedStatus(
+        { attempts: 9_999, jobs: 100_000, gaps: 1_000 },
+        { traversalComplete: true, lastOutcome: "attempt_recorded" },
+      )}
+    />,
+  );
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  const values = Object.fromEntries(
+    ["Retained attempts", "Retained jobs", "Recorded coverage gaps", "Provider pages checked"].map(
+      (label) => [label, screen.getByText(label).closest("div")?.querySelector("dd")?.textContent],
+    ),
+  );
+  expect(values).toEqual({
+    "Retained attempts": "9,999 of 10,000",
+    "Retained jobs": "100,000 of 100,000",
+    "Recorded coverage gaps": "1,000 of 1,000",
+    "Provider pages checked": "3",
+  });
 });

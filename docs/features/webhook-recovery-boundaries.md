@@ -91,11 +91,15 @@ helps diagnosis after traffic stops without creating a durable incident receipt.
 
 `ci_coordinator_webhook_refusals_total` divides the unavailable answers of
 webhook admission by one closed reason: `busy`, `worker_failed` or
-`store_unavailable`. A refused overlap still loses the delivery until it is
+`store_unavailable`. Overlapping deliveries wait for the one verification worker;
+`busy` means that 32 of them already waited or that a wait exceeded half of the
+route deadline. Such a refused overlap still loses the delivery until it is
 redelivered, but it does not mean that a dependency failed. It therefore has its
 own warning, `CIWebhookDeliveryOverlapRefused`, and alone it does not raise
 `CIWebhookDeliveryUnavailable`. That alert fires for a `worker_failed` or
-`store_unavailable` refusal and for any other 5xx, also beside overlaps.
+`store_unavailable` refusal and for any other 5xx, also beside overlaps. A store
+that is slow but answers causes such other 5xx: deliveries that wait for a commit
+reach the route deadline or fill the [webhook lane](../architecture/modules/api-http.md#4-input-completeness-rules).
 
 Each `busy` refusal is exactly one 5xx of the same route and replica. The 5xx
 count minus the `busy` count is therefore again a counter, and the rule watches
@@ -123,6 +127,7 @@ workflow execution is a new subject, not a reconstruction of the old one.
 | Alternative                                               | Current disposition                                                                                                                                                              |
 |-----------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Ignore failed deliveries because REST exists              | Rejected: REST does not restore all timing or undiscovered event history.                                                                                                        |
+| Let a bounded number of deliveries wait briefly           | Adopted: 32 deliveries wait for the worker at most half of the route deadline; bodies, commits and waiting time stay bounded.                                                    |
 | Increase the ingress queue indefinitely                   | Rejected: finite memory and provider response deadlines remain; outage recovery is not queue sizing.                                                                             |
 | Persist an untrusted raw inbox before signature admission | Rejected: adds a new untrusted storage/secret lifecycle without closing network or pre-ingress loss.                                                                             |
 | Automatically request provider redelivery                 | Deferred: useful at scale, but requires bounded enumeration, current App authority, duplicate/uncertain-effect handling and durable progress.                                    |

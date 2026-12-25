@@ -541,6 +541,12 @@ IMPORT_RULES = (
         rule_id="python.import-boundary.github-actions-jwks-integration",
     ),
     ImportRule(
+        applies=lambda path: path.endswith("/ci_coordinator/integrations/outbound_tls.py"),
+        allowed_first_party_prefixes=(),
+        forbidden=(*_DYNAMIC_LOADING_AUTHORITIES, "dotenv", "os"),
+        rule_id="python.import-boundary.outbound-tls",
+    ),
+    ImportRule(
         applies=_runtime_environment_rule_applies,
         allowed_first_party_prefixes=("ci_coordinator.runtime_settings",),
         forbidden=(
@@ -1131,6 +1137,7 @@ IMPORT_RULES = (
         allowed_first_party_prefixes=(
             "ci_coordinator.control_plane_identity",
             "ci_coordinator.integrations.keycloak",
+            "ci_coordinator.integrations.outbound_tls",
             "ci_coordinator.kernel",
         ),
         forbidden=(

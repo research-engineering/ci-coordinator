@@ -622,6 +622,11 @@
   overflow-wrap: anywhere;
 }
 
+.history-metrics dd small {
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+
 .history-timeline {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -82,6 +82,36 @@ def test_non_population_edits_preserve_progress_and_occupied_usage_but_fence_old
     assert scan.lease is None and scan.revision == leased.revision + 1
 
 
+@pytest.mark.parametrize(
+    ("patch", "outcome", "expected"),
+    [
+        ({"quota": {"attempts": 9, "jobs": 9, "gaps": 9, "canonicalBytes": 9}}, "limit", None),
+        ({"enabled": False}, "limit", "capacity_reached"),
+        (
+            {"quota": {"attempts": 9, "jobs": 9, "gaps": 9, "canonicalBytes": 9}},
+            "stored",
+            "attempt_recorded",
+        ),
+    ],
+)
+def test_only_a_changed_quota_ends_a_reported_storage_refusal(
+    patch: dict[str, object], outcome: str, expected: str | None
+) -> None:
+    dataset = history_dataset()
+    scan = replace(
+        history_scan(dataset),
+        last_outcome="capacity_reached" if outcome == "limit" else "attempt_recorded",
+    )
+    _, successor = configure_history_state(
+        dataset.scope,
+        HistoryConfiguration.model_validate({**dataset.configuration.model_dump(), **patch}),
+        prior=dataset,
+        scan=scan,
+        now=ARCHIVE_TIME + timedelta(seconds=1),
+    )
+    assert successor.last_outcome == expected
+
+
 @pytest.mark.parametrize("rescan,workflow_ids", [(True, None), (False, [10])])
 def test_explicit_rescan_or_selector_change_restarts_without_erasing_statistics(
     rescan: bool,

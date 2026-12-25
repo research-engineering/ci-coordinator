@@ -22,6 +22,7 @@ _RFC3339_INSTANT = re.compile(
 class EventCommon:
     provenance: WebhookProvenance
     repository: GitHubRepository
+    repository_owner_id: int | None
     action: str | None
 
 
@@ -51,6 +52,7 @@ def extract_event_common(
             owner=owner_login,
             name=name,
         ),
+        repository_owner_id=positive_integer(owner.get("id")) if owner else None,
         action=optional_string(payload, "action"),
     )
 
