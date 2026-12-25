@@ -129,6 +129,7 @@ def _execute_consumer_controls(
         gate_environment = {
             **validation_environment,
             "CI_PLAN_RESULT": "success",
+            "CI_PLAN_RUN_ATTEMPT": environment["CI_RUN_ATTEMPT"],
             "CI_PLAN_VALID": outputs["plan_valid"],
             "CI_FALLBACK": outputs["fallback"],
             "CI_SELECTED_JOBS_JSON": outputs["selected_jobs"],

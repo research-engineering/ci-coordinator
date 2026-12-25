@@ -8,6 +8,7 @@ from typing import Literal, Self
 
 from ci_coordinator.kernel import utf16_sort_key
 from ci_coordinator.workflow_discovery._validation import (
+    require_canonical_text_tuple,
     require_sha256,
     require_text,
     require_workflow_path,
@@ -91,6 +92,7 @@ class AdoptionTargetWorkflow:
             self.gate_signal_name,
             "adoption target gate signal",
             maximum_bytes=256,
+            allow_surrounding_whitespace=True,
         )
 
     @property
@@ -103,6 +105,8 @@ class AdoptionTargetProjection:
     status: AdoptionTargetProjectionStatus
     registry_hash: str | None
     workflows: tuple[AdoptionTargetWorkflow, ...]
+    # Registry-bound workflow files that are absent or differ from their registered digest.
+    changed_workflow_paths: tuple[str, ...] = ()
 
     @classmethod
     def absent(cls) -> Self:
@@ -117,8 +121,10 @@ class AdoptionTargetProjection:
         cls,
         registry_hash: str,
         workflows: tuple[AdoptionTargetWorkflow, ...],
+        *,
+        changed_workflow_paths: tuple[str, ...],
     ) -> Self:
-        return cls("available", registry_hash, workflows)
+        return cls("available", registry_hash, workflows, changed_workflow_paths)
 
     def __post_init__(self) -> None:
         if self.status not in {"absent", "available", "invalid", "unavailable"}:
@@ -130,11 +136,16 @@ class AdoptionTargetProjection:
         paths = tuple(workflow.workflow_path for workflow in self.workflows)
         if paths != tuple(sorted(set(paths), key=utf16_sort_key)):
             raise ValueError("adoption target workflows must be canonical")
+        require_canonical_text_tuple(
+            self.changed_workflow_paths,
+            "changed adoption target workflow paths",
+            allow_empty=True,
+        )
         if self.status == "available":
             if self.registry_hash is None or not self.workflows:
                 raise ValueError("available adoption target projection must be content-addressed")
             require_sha256(self.registry_hash, "adoption target registry hash")
-        elif self.registry_hash is not None or self.workflows:
+        elif self.registry_hash is not None or self.workflows or self.changed_workflow_paths:
             raise ValueError("unavailable adoption target projection cannot carry authority")
 
 

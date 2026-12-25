@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Final, Literal
 
 from ci_coordinator.config_control import RepositoryScope
@@ -10,6 +12,7 @@ from ci_coordinator.execution_orchestration import (
     MAX_TARGET_EXECUTION_REGISTRY_BYTES,
     TARGET_EXECUTION_REGISTRY_PATH,
     TargetExecutionRegistry,
+    digest_adapter_file,
     parse_target_execution_registry,
 )
 from ci_coordinator.integrations.github._routes import (
@@ -82,73 +85,94 @@ class GitHubWorkflowSnapshotReader:
         self._api_version = api_version
         self._snapshot_admission = NoQueueAdmission(WORKFLOW_DISCOVERY_MAXIMUM_CONCURRENT_SNAPSHOTS)
 
+    @asynccontextmanager
     async def read(
         self,
         *,
         scope: RepositoryScope,
         revision: str | None,
-    ) -> SnapshotReadOutcome:
+    ) -> AsyncGenerator[SnapshotReadOutcome]:
+        """Yield one snapshot read whose admission is held until the context closes."""
         if revision is not None and not is_github_object_id(revision):
-            return WorkflowDiscoveryUnavailable("invalid_revision")
+            yield WorkflowDiscoveryUnavailable("invalid_revision")
+            return
         lease = self._snapshot_admission.try_acquire()
         if lease is None:
-            return WorkflowDiscoveryUnavailable("overloaded")
+            yield WorkflowDiscoveryUnavailable("overloaded")
+            return
         try:
-            client = WorkflowDiscoveryClient(
-                self._transport_factory.for_installation(
-                    scope.installation_id, repository_id=scope.repository_id
-                ),
-                api_version=self._api_version,
-            )
-            repository = await self._repository(client, scope.repository_id)
-            if isinstance(repository, WorkflowDiscoveryUnavailable):
-                return repository
-            if revision is None:
-                resolved_revision = await self._default_revision(client, repository)
-                if isinstance(resolved_revision, WorkflowDiscoveryUnavailable):
-                    return resolved_revision
-                exact_revision = resolved_revision
-            else:
-                exact_revision = revision
-            commit = await self._commit(client, repository.repository, exact_revision)
-            if isinstance(commit, WorkflowDiscoveryUnavailable):
-                return commit
-            root = await self._tree(client, repository.repository, commit.tree_sha)
-            if isinstance(root, WorkflowDiscoveryUnavailable):
-                return root
-            candidate_result, target_projection = await asyncio.gather(
-                self._workflow_entries(client, repository.repository, root),
-                self._adoption_target_projection(client, repository.repository, root),
-            )
-            if isinstance(candidate_result, WorkflowDiscoveryUnavailable):
-                return candidate_result
-            entries, structural_failures = candidate_result
-            semaphore = asyncio.Semaphore(WORKFLOW_DISCOVERY_MAXIMUM_CONCURRENT_BLOBS)
-            fetched = await asyncio.gather(
-                *(self._blob(client, repository.repository, entry, semaphore) for entry in entries)
-            )
-            sources = tuple(item for item in fetched if isinstance(item, WorkflowSource))
-            failures = (
-                *structural_failures,
-                *(item for item in fetched if isinstance(item, WorkflowSourceFailure)),
-            )
-            rebound = await self._repository(client, scope.repository_id)
-            if rebound != repository:
-                return WorkflowDiscoveryUnavailable("provider_binding_mismatch")
-            return RepositoryWorkflowSnapshot.create(
-                repository=RepositoryIdentity(
-                    scope,
-                    repository.repository.owner,
-                    repository.repository.name,
-                    repository.default_branch,
-                ),
-                revision=exact_revision,
-                sources=sources,
-                failures=failures,
-                target_projection=target_projection,
-            )
+            yield await self._read(scope, revision)
         finally:
             lease.release()
+
+    async def _read(self, scope: RepositoryScope, revision: str | None) -> SnapshotReadOutcome:
+        client = WorkflowDiscoveryClient(
+            self._transport_factory.for_installation(
+                scope.installation_id, repository_id=scope.repository_id
+            ),
+            api_version=self._api_version,
+        )
+        repository = await self._repository(client, scope.repository_id)
+        if isinstance(repository, WorkflowDiscoveryUnavailable):
+            return repository
+        if revision is None:
+            resolved_revision = await self._default_revision(client, repository)
+            if isinstance(resolved_revision, WorkflowDiscoveryUnavailable):
+                return resolved_revision
+            exact_revision = resolved_revision
+        else:
+            exact_revision = revision
+        commit = await self._commit(client, repository.repository, exact_revision)
+        if isinstance(commit, WorkflowDiscoveryUnavailable):
+            return commit
+        root = await self._tree(client, repository.repository, commit.tree_sha)
+        if isinstance(root, WorkflowDiscoveryUnavailable):
+            return root
+        # A failed read cancels its siblings, so no request outlives the snapshot admission.
+        async with asyncio.TaskGroup() as group:
+            candidate_read = group.create_task(
+                self._workflow_entries(client, repository.repository, root)
+            )
+            target_read = group.create_task(
+                self._adoption_target(client, repository.repository, root)
+            )
+        candidate_result, target = candidate_read.result(), target_read.result()
+        if isinstance(candidate_result, WorkflowDiscoveryUnavailable):
+            return candidate_result
+        entries, structural_failures = candidate_result
+        semaphore = asyncio.Semaphore(WORKFLOW_DISCOVERY_MAXIMUM_CONCURRENT_BLOBS)
+        async with asyncio.TaskGroup() as group:
+            blob_reads = tuple(
+                group.create_task(self._blob(client, repository.repository, entry, semaphore))
+                for entry in entries
+            )
+        fetched = tuple(read.result() for read in blob_reads)
+        sources = tuple(item for item in fetched if isinstance(item, WorkflowSource))
+        failures = (
+            *structural_failures,
+            *(item for item in fetched if isinstance(item, WorkflowSourceFailure)),
+        )
+        rebound = await self._repository(client, scope.repository_id)
+        if isinstance(rebound, WorkflowDiscoveryUnavailable):
+            return rebound
+        if rebound != repository:
+            return WorkflowDiscoveryUnavailable("provider_binding_mismatch")
+        return RepositoryWorkflowSnapshot.create(
+            repository=RepositoryIdentity(
+                scope,
+                repository.repository.owner,
+                repository.repository.name,
+                repository.default_branch,
+            ),
+            revision=exact_revision,
+            sources=sources,
+            failures=failures,
+            target_projection=(
+                _project_adoption_target(target, sources, failures)
+                if isinstance(target, TargetExecutionRegistry)
+                else target
+            ),
+        )
 
     async def _repository(
         self,
@@ -325,12 +349,12 @@ class GitHubWorkflowSnapshotReader:
             )
         return WorkflowSource(path, blob.blob_sha, entry.size, blob.content)
 
-    async def _adoption_target_projection(
+    async def _adoption_target(
         self,
         client: WorkflowDiscoveryClient,
         repository: GitHubRepository,
         root: GitTree,
-    ) -> AdoptionTargetProjection:
+    ) -> TargetExecutionRegistry | AdoptionTargetProjection:
         directory = _entry(root, ".ci-coordinator")
         if directory is None:
             return AdoptionTargetProjection.absent()
@@ -370,9 +394,7 @@ class GitHubWorkflowSnapshotReader:
         if not isinstance(blob, GitBlob):
             return AdoptionTargetProjection.failed("invalid")
         registry = parse_target_execution_registry(blob.content)
-        if registry is None:
-            return AdoptionTargetProjection.failed("invalid")
-        return _project_adoption_target(registry)
+        return AdoptionTargetProjection.failed("invalid") if registry is None else registry
 
 
 def _entry(tree: GitTree, name: str) -> GitTreeEntry | None:
@@ -381,7 +403,12 @@ def _entry(tree: GitTree, name: str) -> GitTreeEntry | None:
 
 def _project_adoption_target(
     registry: TargetExecutionRegistry,
+    sources: tuple[WorkflowSource, ...],
+    failures: tuple[WorkflowSourceFailure, ...],
 ) -> AdoptionTargetProjection:
+    digests = {source.path: digest_adapter_file(source.content) for source in sources}
+    # The content of an unread source is unknown; the incomplete inventory already blocks it.
+    unread = {failure.path for failure in failures}
     return AdoptionTargetProjection.available(
         registry.registry_hash,
         tuple(
@@ -399,6 +426,13 @@ def _project_adoption_target(
                 gate_signal_name=workflow.gate_signal_name,
             )
             for workflow in registry.workflows
+        ),
+        changed_workflow_paths=tuple(
+            binding.path
+            for binding in registry.adapter_files
+            if binding.is_workflow
+            and binding.path not in unread
+            and digests.get(binding.path) != binding.sha256
         ),
     )
 
@@ -440,7 +474,7 @@ def _classify_workflow_entries(
     regular: list[GitTreeEntry] = []
     failures: list[WorkflowSourceFailure] = []
     for entry, size in sized:
-        if entry.mode in {"100644", "100755"}:
+        if entry.mode in {"100644", "100755"} and "\\" not in entry.name:
             regular.append(entry)
         else:
             failures.append(

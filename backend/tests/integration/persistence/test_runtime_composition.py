@@ -321,6 +321,54 @@ def test_composed_readiness_follows_ordinary_traffic_and_recovers_after_restart(
         asyncio.run(scenario())
 
 
+def test_first_reconciliation_round_neither_starts_nor_awaits_the_ledger_catch_up(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+    waves: list[str] = []
+    start_wave = readiness_module.DatabaseReadinessProbe._start_wave
+
+    def observed_start(
+        probe: readiness_module.DatabaseReadinessProbe,
+    ) -> asyncio.Task[tuple[readiness_module.DatabaseReadiness, AuditEventRecord | None]]:
+        waves.append("wave")
+        return start_wave(probe)
+
+    monkeypatch.setattr(readiness_module.DatabaseReadinessProbe, "_start_wave", observed_start)
+
+    async def scenario() -> None:
+        app, resources = await asyncio.to_thread(
+            runtime_composition.compose_non_enforcing_dependencies,
+            _settings(runtime_postgres_database_url),
+        )
+        await _append_audit_events(resources.engine, "retained", 40)
+        admin = create_postgres_engine(postgres_database_url)
+        async with admin.begin() as connection:
+            await connection.execute(
+                text("UPDATE ci_coordinator.audit_events SET payload_hash = :hash"),
+                {"hash": bytes(32)},
+            )
+        await admin.dispose()
+        async with (
+            resources.lifespan(app),
+            AsyncClient(
+                transport=ASGITransport(app=app), base_url="https://example.test"
+            ) as client,
+        ):
+            # Startup is complete: the first round succeeded beside a damaged, unverified ledger.
+            assert waves == []
+            started = await _metrics_until(client, lambda _: True, seconds=0)
+            assert (started[_HEALTHY], started[_FAILED_ROUNDS]) == (1, 0)
+            assert started[_SUCCEEDED_ROUNDS] == 1
+            assert (await client.get("/readyz")).status_code == 503
+            assert waves
+
+    asyncio.run(scenario())
+
+
 def test_composed_readyz_follows_the_capabilities_declared_by_the_database(
     unmigrated_database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

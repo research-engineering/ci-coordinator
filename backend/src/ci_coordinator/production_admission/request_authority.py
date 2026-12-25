@@ -7,6 +7,7 @@ from ci_coordinator.production_admission.authority import (
     AuthorizedProductionAdmission,
     ProductionAdmissionGrant,
 )
+from ci_coordinator.production_admission.codec import ProductionAdmissionRejection
 from ci_coordinator.production_admission.current_evidence import CurrentProductionEvidence
 from ci_coordinator.production_admission.model import (
     ProductionCandidateSubject,
@@ -36,4 +37,4 @@ class PreparedProductionAuthority:
 class ProductionRequestAuthority(Protocol):
     async def prepare(
         self, candidate: ProductionCandidateSubject
-    ) -> PreparedProductionAuthority | None: ...
+    ) -> PreparedProductionAuthority | ProductionAdmissionRejection | None: ...

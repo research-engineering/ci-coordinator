@@ -18,6 +18,7 @@ type ContextKey = tuple[RepositoryEpoch, PolicySnapshot]
 @dataclass(frozen=True, slots=True)
 class PreparedContext:
     planning_input: PlanningInput
+    graph_sha256: str
     acquired_at: float
     expires_at: float
     units: int
@@ -66,7 +67,7 @@ class PreparedContextCache:
             and self._entries.get(key) is entry
         )
 
-    def put(self, context: PlanningInput, acquired_at: float) -> bool:
+    def put(self, context: PlanningInput, acquired_at: float, *, graph_sha256: str) -> bool:
         now = self.acquisition_time()
         expires_at = acquired_at + _LIFETIME_SECONDS
         if (
@@ -91,7 +92,7 @@ class PreparedContextCache:
             or sum(entry.units for entry in self._entries.values()) + units > _MAX_UNITS
         ):
             self._entries.popitem(last=False)
-        self._entries[key] = PreparedContext(context, acquired_at, expires_at, units)
+        self._entries[key] = PreparedContext(context, graph_sha256, acquired_at, expires_at, units)
         return True
 
     def close(self) -> None:

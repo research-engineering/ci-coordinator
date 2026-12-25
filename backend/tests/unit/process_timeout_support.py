@@ -28,7 +28,11 @@ def descendant_timeout_probe(
     observed = False
     descriptors: tuple[int, ...] = ()
     scope = None
+    signal_owners = [module]
     if module.__name__ == "ci_coordinator.consumer_contract_lab.process":
+        from ci_coordinator.consumer_contract_lab import bootstrap
+
+        signal_owners.append(bootstrap)
         scope = module.current_lifetime()
         if scope is not None:
             descriptors = scope.inherited_fds
@@ -127,7 +131,8 @@ def descendant_timeout_probe(
                     return False
                 return True
 
-            monkeypatch.setattr(module, "_signal_process_group", signal_parent)
+            for owner in signal_owners:
+                monkeypatch.setattr(owner, "_signal_process_group", signal_parent)
         try:
             yield parent, survived
             assert observed, "the caller must observe the descendant after timeout"

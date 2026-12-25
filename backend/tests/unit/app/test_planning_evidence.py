@@ -79,7 +79,7 @@ def _evidence() -> PlanningEvidenceContext:
         deterministic_plan_id="deterministic-plan-1",
         verified_plan_id="verified-plan-1",
         verified_plan_hash="9" * 64,
-        planner_version="planning-core/v1",
+        planner_version="planning-core/v2",
         verifier_version="verification-core/v1",
         fallback_reason=None,
     )

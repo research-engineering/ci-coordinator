@@ -16,7 +16,7 @@ from ci_coordinator.production_admission.cutover_commands import (
 from ci_coordinator.production_admission.cutover_state import ProductionScopeState
 from ci_coordinator.production_admission.limits import (
     MAX_PRODUCTION_DRAIN_BYTES,
-    MAX_PRODUCTION_STAGE_BYTES,
+    MAX_PRODUCTION_EVIDENCE_BYTES,
 )
 
 type ScopeId = Annotated[int, Field(gt=0, le=9_007_199_254_740_991)]
@@ -69,7 +69,7 @@ class ProductionCommandBody(RequestModel):
 
 class ProductionStageBody(ProductionCommandBody):
     envelope: Annotated[Utf8Text, Field(min_length=1, max_length=262_144)]
-    evidence: Annotated[Utf8Text, Field(min_length=1, max_length=MAX_PRODUCTION_STAGE_BYTES)]
+    evidence: Annotated[Utf8Text, Field(min_length=1, max_length=MAX_PRODUCTION_EVIDENCE_BYTES)]
     provider_paths: Annotated[
         list[Annotated[Utf8Text, Field(min_length=1, max_length=1024)]],
         Field(min_length=1, max_length=64),

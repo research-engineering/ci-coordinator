@@ -27,6 +27,7 @@ from ci_coordinator.production_admission.model import (
     ProductionCandidateSubject,
     ProductionScopeGrant,
 )
+from ci_coordinator.repo_context import DefaultBranchWorkflow
 from ci_coordinator.target_authority_producers.sources import ProviderAuthoritySources
 from ci_coordinator.workflow_authority.evidence import WorkflowAuthorityEvidence
 
@@ -377,6 +378,37 @@ def test_current_observation_rejects_independent_provider_changes(
     provider = replace(provider, workflows=replace(provider.workflows, inventory=inventory))
     with pytest.raises(ValueError):
         replace(observed, provider=provider, grant=grant).admit()
+
+
+@pytest.mark.parametrize("disabled", ["other", "candidate"])
+def test_admitted_epoch_with_a_disabled_workflow_serves_only_active_workflows(
+    observed: ObservationInput, disabled: str
+) -> None:
+    inventory = observed.provider.workflows.inventory
+    other = DefaultBranchWorkflow(900, ".github/workflows/nightly.yml", disabled != "other")
+    inventory = replace(
+        inventory,
+        default_branch_workflows=(
+            *(
+                replace(item, active=disabled == "other")
+                for item in inventory.default_branch_workflows
+            ),
+            other,
+        ),
+    )
+    provider = replace(
+        observed.provider, workflows=replace(observed.provider.workflows, inventory=inventory)
+    )
+    relation = replace(observed.grant.relation, provider_authority_digest=provider.authority_digest)
+    observed = replace(
+        observed, provider=provider, grant=replace(observed.grant, relation=relation)
+    )
+
+    if disabled == "other":
+        assert observed.admit().is_current_at(NOW)
+    else:
+        with pytest.raises(ValueError, match="not active on the default branch"):
+            observed.admit()
 
 
 def test_new_application_commit_preserves_stable_authority(observed: ObservationInput) -> None:

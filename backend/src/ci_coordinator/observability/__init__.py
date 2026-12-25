@@ -30,6 +30,8 @@ from ci_coordinator.observability.request_observation import (
 from ci_coordinator.observability.runtime_metrics import (
     MaintenanceOperationName,
     MaintenanceOperationResult,
+    PlannerFallbackReason,
+    PlannerOmissionState,
     PlanningStage,
     PlanningUnavailabilityReason,
     RuntimeMetrics,
@@ -45,6 +47,8 @@ __all__ = [
     "MaintenanceOperationResult",
     "MetricsRegistry",
     "PlanOperationDiagnostic",
+    "PlannerFallbackReason",
+    "PlannerOmissionState",
     "PlanningStage",
     "PlanningUnavailabilityReason",
     "PrometheusSnapshot",

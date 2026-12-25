@@ -127,7 +127,8 @@ def test_native_unobserved_group_is_never_a_success_receipt(
         env={},
     )
     assert positive.status == 0 and positive.process_group_quiescent is True, positive
-    monkeypatch.setattr(consumer_process, "_group_alive", lambda _group, **_kwargs: True)
+    for module in (consumer_bootstrap, consumer_process):
+        monkeypatch.setattr(module, "_group_alive", lambda _group, **_kwargs: True)
     unavailable = run_bounded(
         sys.executable,
         command,

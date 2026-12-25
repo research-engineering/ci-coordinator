@@ -22,6 +22,7 @@ from ci_coordinator.target_authority_producers.production import (
     project_registration,
 )
 from ci_coordinator.target_authority_relation import (
+    AuthorityField,
     RelationRejected,
     apply_transition,
     close_target_authority_relation,
@@ -68,6 +69,8 @@ from .model import (
     TargetAuthorityEvidenceValues,
     UnactivatedEvidenceBundle,
 )
+
+type _ObservedSource = tuple[str, str, tuple[AuthorityField, ...]]
 
 
 def build_target_authority_evidence(
@@ -239,6 +242,7 @@ def replay_target_authority_evidence(
 
     _require_bundle_identity(bundle, values)
     _require_source_binding(values)
+    _require_manifest_observation(values)
     _require_transition_replay(values)
     _require_producer_replay(values)
     _require_relation_replay(values)
@@ -290,6 +294,82 @@ def _require_source_binding(values: TargetAuthorityEvidenceValues) -> None:
             "source_or_epoch_mismatch",
             "retained workflow, producer, subject, or epoch identities do not close",
         )
+
+
+def _require_manifest_observation(values: TargetAuthorityEvidenceValues) -> None:
+    # Candidates are compared because the owner chooses the row keys they project to.
+    if _observed_sources(values) != _manifest_sources(values):
+        raise TargetAuthorityEvidenceError(
+            "manifest_observation_mismatch",
+            "observed workflow, job, or repository sources do not cover the retained manifest",
+        )
+
+
+def _manifest_sources(values: TargetAuthorityEvidenceValues) -> set[_ObservedSource]:
+    manifest = values.workflow_manifest
+    repository = manifest.repository
+    repository_facts = (
+        AuthorityField.present(repository.default_branch),
+        AuthorityField.present(
+            {
+                "installationId": repository.scope.installation_id,
+                "repositoryId": repository.scope.repository_id,
+                "owner": repository.owner,
+                "name": repository.name,
+                "fullName": repository.full_name,
+            }
+        ),
+    )
+    sources: set[_ObservedSource] = {
+        ("provider_repository", f"provider_repository:{repository.full_name}", repository_facts)
+    }
+    for entry in manifest.entries:
+        if entry.object_type != "blob":
+            continue
+        identity = (
+            AuthorityField.present(
+                {
+                    "gitObjectFormat": manifest.object_format,
+                    "objectId": entry.object_id,
+                    "sha256": entry.blob_sha256,
+                    "size": entry.observed_size,
+                }
+            ),
+        )
+        sources.add(("workflow_blob", f"workflow_blob:{entry.path}", identity))
+        name = entry.path.removeprefix(".github/workflows/")
+        if "/" not in name and name.endswith((".yml", ".yaml")):
+            sources.add(("workflow", f"workflow:{entry.path}", identity))
+            sources.add(("job", f"job:{entry.path}", identity))
+    return sources
+
+
+def _observed_sources(values: TargetAuthorityEvidenceValues) -> set[_ObservedSource]:
+    sources: set[_ObservedSource] = set()
+    for candidate in values.observation_candidates.candidates:
+        fields = {entry.name: entry.field for entry in candidate.fields}
+        source_id = candidate.candidate_id
+        if candidate.kind == "job":
+            # All jobs of one workflow name the same source; the manifest cannot count them.
+            workflow_id, _, job_id = source_id.rpartition("#")
+            workflow_source = workflow_id if job_id else source_id
+            sources.add(("job", workflow_source, (fields["workflowIdentity"],)))
+        elif candidate.kind in {"workflow", "workflow_blob"}:
+            sources.add((candidate.kind, source_id, (fields["contentIdentity"],)))
+        elif candidate.kind == "provider_repository":
+            identity = _without_owner_id(fields["repositoryIdentity"])
+            sources.add((candidate.kind, source_id, (fields["defaultBranch"], identity)))
+    return sources
+
+
+def _without_owner_id(identity: AuthorityField) -> AuthorityField:
+    # The manifest does not hold the provider's owner id, so replay cannot check it.
+    value = identity.to_mapping().get("value")
+    if not isinstance(value, dict):
+        return identity
+    return AuthorityField.present(
+        {name: member for name, member in value.items() if name != "ownerId"}
+    )
 
 
 def _require_transition_replay(values: TargetAuthorityEvidenceValues) -> None:

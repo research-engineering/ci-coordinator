@@ -69,3 +69,4 @@ type WorkflowDiscoveryOutcome = (
     | WorkflowDiscoveryUnavailable
 )
 type SnapshotReadOutcome = RepositoryWorkflowSnapshot | WorkflowDiscoveryUnavailable
+type SnapshotAnalysisOutcome = WorkflowDiscoveryCompleted | WorkflowDiscoveryUnavailable

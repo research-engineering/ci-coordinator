@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Final
 
-from ci_coordinator.execution_orchestration import ProviderSignal
+from ci_coordinator.execution_orchestration import FullCiJobLimits, ProviderSignal
 from ci_coordinator.kernel import hash_object, utf16_sort_key
 from ci_coordinator.reconciliation.observation import OmittedSignal
+
+CANDIDATE_EVIDENCE_SCHEMA_VERSION: Final = "ci-reconciliation-candidate-evidence/v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,8 +78,38 @@ class PlanningEvidenceContext:
 
 
 @dataclass(frozen=True, slots=True)
+class OmittedSignalJobs:
+    """Provider jobs whose result decides whether one planned omission was safe.
+
+    ``job_names`` holds only jobs that execute the omitted obligation and that the
+    candidate plan would not run. ``complete`` is false when at least one such job has
+    no exact provider name, so a failed run cannot be attributed to this omission.
+    """
+
+    signal_id: str
+    job_names: tuple[str, ...]
+    complete: bool
+
+    def __post_init__(self) -> None:
+        if type(self.signal_id) is not str or not self.signal_id:
+            raise ValueError("omitted signal jobs require a non-empty signal_id")
+        if (
+            type(self.job_names) is not tuple
+            or any(type(name) is not str or not name for name in self.job_names)
+            or tuple(sorted(set(self.job_names), key=utf16_sort_key)) != self.job_names
+        ):
+            raise ValueError("omitted signal job names must be canonical non-empty text")
+        if type(self.complete) is not bool:
+            raise TypeError("omitted signal job completeness must be an exact boolean")
+
+
+@dataclass(frozen=True, slots=True)
 class CandidateEvidenceContext:
-    """Immutable candidate facts needed after Full CI reaches a terminal state."""
+    """Immutable candidate facts needed after Full CI reaches a terminal state.
+
+    Contracts retained before job attribution existed have neither ``omitted_signal_jobs``
+    nor ``job_limits`` and keep their original unversioned canonical bytes.
+    """
 
     profile_id: str
     repository: str
@@ -87,6 +120,8 @@ class CandidateEvidenceContext:
     baseline_plan_id: str
     candidate_plan_id: str
     omitted_signals: tuple[OmittedSignal, ...]
+    omitted_signal_jobs: tuple[OmittedSignalJobs, ...] | None = None
+    job_limits: FullCiJobLimits | None = None
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -106,9 +141,23 @@ class CandidateEvidenceContext:
         _require_sorted_unique(self.omitted_signals, "omitted_signals")
         if not self.omitted_signals:
             raise ValueError("candidate evidence requires at least one omitted signal")
+        if self.omitted_signal_jobs is None:
+            if self.job_limits is not None:
+                raise ValueError("job_limits require omitted_signal_jobs")
+            return
+        if type(self.job_limits) is not FullCiJobLimits:
+            raise TypeError("omitted_signal_jobs require exact job_limits")
+        if type(self.omitted_signal_jobs) is not tuple or any(
+            type(item) is not OmittedSignalJobs for item in self.omitted_signal_jobs
+        ):
+            raise TypeError("omitted_signal_jobs must be exact or absent")
+        if tuple(item.signal_id for item in self.omitted_signal_jobs) != tuple(
+            signal.signal_id for signal in self.omitted_signals
+        ):
+            raise ValueError("omitted_signal_jobs must bind every omitted signal in order")
 
     def canonical_mapping(self) -> dict[str, object]:
-        return {
+        mapping: dict[str, object] = {
             "profileId": self.profile_id,
             "repository": self.repository,
             "configEpoch": self.config_epoch,
@@ -122,6 +171,18 @@ class CandidateEvidenceContext:
                 for signal in self.omitted_signals
             ],
         }
+        if self.omitted_signal_jobs is not None and self.job_limits is not None:
+            mapping["schemaVersion"] = CANDIDATE_EVIDENCE_SCHEMA_VERSION
+            mapping["omittedSignalJobs"] = [
+                {
+                    "signalId": item.signal_id,
+                    "jobNames": list(item.job_names),
+                    "complete": item.complete,
+                }
+                for item in self.omitted_signal_jobs
+            ]
+            mapping["jobLimits"] = self.job_limits.canonical_mapping()
+        return mapping
 
 
 @dataclass(frozen=True, slots=True)

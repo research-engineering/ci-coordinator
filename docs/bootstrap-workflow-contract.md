@@ -79,6 +79,7 @@ SelectedAdmitted(E, R) :=
   and RequiredJobs(R) subset SelectedJobs(E.execution)
   and BoundedDownloadAndStableRead(E)
   and Utf16Bytes(AllPlanJobOutputs(E)) <= SafeProviderOutputBudget
+  and forall shard: Utf8Bytes(ShardDocument(shard)) <= SafeProcessValueBudget
 
 FallbackAdmitted(E) :=
   ValidEnvelope(E)
@@ -104,6 +105,8 @@ FallbackAdmitted(E) and kind = witness-shards
   => run exactly R.fallbackJobId, whose needs = {PlanJob(R)}
 FallbackAdmitted(E) and kind = native-job-set
   => R.fallbackJobId = null and run every registered native execution job
+PlanJob ended without a usable plan, including by its own timeout => FullCI
+RunCancelled => no execution or FullCI job starts or continues
 Unavailable(Coordinator or OIDC or key or registry) => FullCI
 Invalid(E or R or selected closure) => FullCI
 StaticJobSetMismatch => FullCI
@@ -111,8 +114,15 @@ NonRegularOrMismatchedAdapterBlob => FullCI
 InvalidGeneratedControlPlane => FullCI
 MissingRequiredJob => FullCI
 ProviderOutputBudgetExceeded => FullCI
+ProcessValueBudgetExceeded => FullCI
 Missing(.ci-coordinator/run) => failure
 ```
+
+Execution and FullCI jobs therefore use `!cancelled()`. With `always()` they
+would also start after a failed plan job, but GitHub does not stop a job whose
+condition stays true when the run is cancelled. Only the aggregate gate uses
+`always()`. It fails while a required job is unfinished; a run cancelled after
+every required job succeeded keeps its result.
 
 No plan field can supply a command, executable path, argument vector, action,
 workflow reference, runner label, permission, credential, fixture, or service.
@@ -130,6 +140,7 @@ SelectedGreen :=
   PlanSucceeded
   and PlanValid
   and not Fallback
+  and PlanJob.runAttempt = Gate.runAttempt
   and SelectedJobs is non-empty
   and forall static job:
         result = success iff job is selected
@@ -156,13 +167,21 @@ FallbackGreen :=
 GateGreen := exactly_one(SelectedGreen, FallbackGreen)
 ```
 
+GitHub keeps the outputs of a successful plan job when only failed jobs or one
+job run again. The plan job therefore publishes its own run attempt, and the
+gate compares it with the current one. A selected plan from an earlier attempt
+fails the gate, because its expiry, policy and omission authority were not
+checked again; `Re-run all jobs` requests a new plan. A partial re-run of
+FullCI stays valid, because FullCI does not depend on plan authority.
+
 ## 3. Revision Separation
 
-The two repository revisions have different owners:
+The repository revisions have different owners:
 
 ```text
-workflowSha -> workflow, control bundle, plan trust root, and target execution registry authority
-headSha     -> code diff, test manifest, and dependency graph subject
+workflowSha  -> workflow, control bundle, plan trust root, and target execution registry authority
+headSha      -> code diff and dependency graph subject
+executionSha -> tree the jobs check out, and therefore the test manifest and an equal dependency graph
 ```
 
 The credential-free invocation classifier first compares caller and
@@ -174,8 +193,22 @@ registry and trust root. The coordinator
 loads the registry, every top-level workflow, the complete local
 reusable-workflow closure, and the generated control bundle through the
 exact Git commit/tree/blob chain at `workflow_sha`; it loads the test manifest
-from `head_sha`. Therefore a pull request cannot obtain new adapter authority
-merely by changing hot policy or target test data.
+from `execution_sha`, so a shard list always matches the tests of the tree it
+runs on. A diff that changes the manifest or the dependency graph selects
+FullCI. Therefore a pull request cannot obtain new adapter authority merely by
+changing hot policy or target test data.
+
+A target that allows any omission also owns one check of its dependency graph.
+The policy declares it as an obligation with `omitAllowed: false` whose
+responsibility paths contain `.ci-coordinator/dependency-graph.v1.json`
+literally. Its job checks out `execution_sha`, rebuilds the graph from the
+sources of that tree with the target's own generator, and fails unless the
+result has the same bytes as the committed file. A change that adds a dependency
+must therefore commit the rebuilt graph, which selects FullCI for that change.
+The coordinator verifies that the obligation exists and is selected; it cannot
+verify what the job does. Without the obligation every check stays selected.
+`invalidatesWhenChanged` does not replace the check, because it compares only the
+current diff.
 
 Every adapter member must be a regular Git blob whose recomputed SHA-256 equals
 the registry binding. Registry self-description alone is not proof. The
@@ -184,18 +217,27 @@ default-branch view cannot strengthen an immutable-revision proof.
 
 ## 4. Static Jobs And Signals
 
-The fixture contains one example profile job:
+The fixture contains two example profile jobs:
 
 ```text
 profileId: python-linux
 workflowPath: .github/workflows/ci-coordinator-bootstrap.yml
 jobId: selected-python-linux
+
+profileId: python-postgres
+workflowPath: .github/workflows/ci-coordinator-bootstrap.yml
+jobId: selected-python-postgres
 ```
 
-Its runner, permissions, credentials, fixtures, and services are static YAML.
-Only the signed shard document enters its profile-specific matrix. Its visible
-job name is the derived `providerSignal.jobName`, allowing reconciliation to
-observe the exact same run and attempt.
+Their runners, permissions, credentials, fixtures, and services are static YAML.
+Only the signed shard documents enter their profile-specific matrices. The
+visible job name is the derived `providerSignal.jobName`, allowing
+reconciliation to observe the exact same run and attempt.
+
+`selected-python-postgres` adds one PostgreSQL service container with
+throwaway credentials. Its steps run directly on the runner, where the service
+name does not resolve, so the job publishes port 5432 and connects to
+`127.0.0.1`. Use the service name only when the job itself runs in a container.
 
 For more than one profile, the target workflow adds one static selected job per
 registry binding. The validator emits canonical maps keyed by those static job
@@ -225,6 +267,9 @@ The fixture must:
    request a selected plan only for direct dynamic events after exact non-empty
    equality between caller and defining-job workflow refs, while manual or
    same-repository reusable invocation reaches native FullCI;
+   the `pull_request` activity types include `edited`, because a changed base
+   branch changes the plan subject without changing the head commit and is not
+   one of the provider's default types;
 2. avoid `pull_request_target`, repository secrets, and write permissions;
 3. grant `id-token: write` only to an exact full-SHA platform reusable workflow
    job that executes no target-controlled bytes;
@@ -269,6 +314,10 @@ The fixture must:
 21. bind plan and gate checkout and validation to `job.workflow_ref` and
     `job.workflow_sha`; reusable caller identity cannot replace the workflow
     file that defines those jobs.
+22. install only Node.js in the plan and gate jobs with
+    `package-manager-cache: false`. The default of the setup action reads the
+    target `package.json` and enables an npm cache there, which fails without a
+    root lock file and otherwise saves an empty cache under the target's key.
 
 ## 6. Control Runtime Decision
 
@@ -302,6 +351,13 @@ CommonJS control bundle. The bundle originates from a visible wheel resource
 and is rendered as a byte-exact `.ci-coordinator` mirror; target repositories
 do not maintain an independent control implementation.
 
+Keep the rendered bytes and exclude these files from code formatters. The
+coordinator and the target controls admit the registry only as canonical JSON
+with one final line feed. After reformatting, workflow discovery reports an
+invalid target, no plan can select jobs, and the aggregate gate fails with
+`target_registry_not_canonical`. The gate prints such a reason for every input
+that it cannot admit; render the artifacts again to repair the registry.
+
 It renders the reviewed plan-signing trust root separately because key rotation
 has a different owner and lifecycle from execution-registry generation:
 
@@ -318,6 +374,9 @@ replace the verifier's trust root.
 It must implement a version-controlled executable `.ci-coordinator/run` with a
 closed mode and witness dispatch table. The `witness` mode reads the bounded
 `CI_COORDINATOR_SHARD_JSON` document as data and never evaluates it as shell.
+The document has at most 131,000 bytes, so on Linux it fits in one variable whose
+name has at most 70 bytes. A larger document selects FullCI with the reason
+`execution_shard_size_exceeded`; reduce `maxItemsPerShard` when this occurs.
 The `full-ci` mode executes the complete repository-owned validation path.
 
 Required repository variables are:

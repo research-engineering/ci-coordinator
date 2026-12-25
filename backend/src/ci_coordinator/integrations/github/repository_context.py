@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -14,6 +15,7 @@ from ci_coordinator.integrations.github._routes import (
 )
 from ci_coordinator.integrations.github.actions_client import ActionsClient
 from ci_coordinator.integrations.github.app_transport_profile import GITHUB_API_VERSION
+from ci_coordinator.integrations.github.capacity_context import CAPACITY_MANIFEST_PATH
 from ci_coordinator.integrations.github.contracts import (
     GitHubPaginationEvidence,
     GitHubQueryParameter,
@@ -46,6 +48,9 @@ from ci_coordinator.repo_context.dependency_graph import (
     build_dependency_graph,
 )
 from ci_coordinator.repo_context.dependency_graph_codec import (
+    DEPENDENCY_GRAPH_PATH as DEPENDENCY_GRAPH_PATH,
+)
+from ci_coordinator.repo_context.dependency_graph_codec import (
     MAX_DEPENDENCY_GRAPH_BYTES,
     parse_dependency_graph_artifact,
 )
@@ -57,7 +62,8 @@ from ci_coordinator.repo_context.planning_input import (
 )
 from ci_coordinator.repo_context.planning_preparation import ContextPreparationOutcome
 
-DEPENDENCY_GRAPH_PATH = ".ci-coordinator/dependency-graph.v1.json"
+# A candidate cannot narrow its own validation by editing either planning input.
+_CANDIDATE_OWNED_INPUTS = frozenset({DEPENDENCY_GRAPH_PATH, CAPACITY_MANIFEST_PATH})
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +95,8 @@ class GitHubRepositoryContext:
     diff: DiffContext
     dependency_graph: DependencyGraphContext
     planning_input: PlanningInput
+    graph_sha256: str | None = None
+    """Digest of the admitted graph bytes, or absent when no graph was admitted."""
 
 
 class GitHubRepositoryContextProvider:
@@ -120,7 +128,11 @@ class GitHubRepositoryContextProvider:
     ) -> GitHubRepositoryContext:
         if type(request) is not PlanRequest:
             raise TypeError("repository context requires an exact PlanRequest")
-        return await self._load_epoch(_repository_epoch(request), _policy_snapshot(projection))
+        return await self._load_epoch(
+            _repository_epoch(request),
+            _policy_snapshot(projection),
+            execution_sha=request.execution_sha,
+        )
 
     async def prepare(
         self, epoch: RepositoryEpoch, policy: PolicySnapshot
@@ -130,16 +142,27 @@ class GitHubRepositoryContextProvider:
         acquired_at = self._cache.acquisition_time()
         if acquired_at is None:
             return "not_cached"
-        context = await self._load_epoch(epoch, policy, use_prepared=False)
-        if context.planning_input.full_ci_invalidating:
+        # No run exists yet. A request compares its executed tree when it uses the entry.
+        context = await self._load_epoch(
+            epoch, policy, execution_sha=epoch.head_sha, use_prepared=False
+        )
+        if context.planning_input.full_ci_invalidating or context.graph_sha256 is None:
             return "invalid"
-        return "prepared" if self._cache.put(context.planning_input, acquired_at) else "not_cached"
+        stored = self._cache.put(
+            context.planning_input, acquired_at, graph_sha256=context.graph_sha256
+        )
+        return "prepared" if stored else "not_cached"
 
     def close_prepared_contexts(self) -> None:
         self._cache.close()
 
     async def _load_epoch(
-        self, epoch: RepositoryEpoch, policy: PolicySnapshot, *, use_prepared: bool = True
+        self,
+        epoch: RepositoryEpoch,
+        policy: PolicySnapshot,
+        *,
+        execution_sha: str,
+        use_prepared: bool = True,
     ) -> GitHubRepositoryContext:
         try:
             transport = self._transport_factory.for_installation(
@@ -154,11 +177,12 @@ class GitHubRepositoryContextProvider:
         except Exception:
             repository = None
 
+        admitted: tuple[DependencyGraphArtifact, str] | None = None
         if repository is None:
             diff = invalid_diff(epoch, self._limits.max_diff_files)
-            graph = self._fallback_graph(epoch, diff, policy)
         else:
             diff_client = DiffClient(transport, api_version=self._api_version)
+            contents_client = WorkflowCatalogClient(transport, api_version=self._api_version)
             cached = self._cache.find(epoch, policy) if use_prepared else None
             if cached is not None:
                 live = await current_pull_request_matches(
@@ -167,14 +191,22 @@ class GitHubRepositoryContextProvider:
                     diff_client,
                     max_response_json_bytes=self._limits.max_response_json_bytes,
                 )
+                executes_graph = live and await self._executes_graph(
+                    contents_client, repository, epoch, execution_sha, cached.graph_sha256
+                )
                 if live and self._cache.current(cached):
                     self._cache_metric("cache_hit")
                     context = cached.planning_input
+                    if not executes_graph:
+                        return self._context(epoch, context.diff, policy, None)
                     return GitHubRepositoryContext(
-                        epoch, context.diff, context.dependency_graph, context
+                        epoch,
+                        context.diff,
+                        context.dependency_graph,
+                        context,
+                        cached.graph_sha256,
                     )
             self._cache_metric("cache_miss")
-            contents_client = WorkflowCatalogClient(transport, api_version=self._api_version)
             diff = await load_diff(
                 epoch,
                 repository,
@@ -183,16 +215,30 @@ class GitHubRepositoryContextProvider:
                 max_diff_pages=self._limits.max_diff_pages,
                 max_response_json_bytes=self._limits.max_response_json_bytes,
             )
-            graph = await self._load_graph(
+            admitted = await self._load_graph(
                 epoch,
                 diff,
-                policy,
+                execution_sha,
                 repository,
                 contents_client,
                 WorkflowDiscoveryClient(transport, api_version=self._api_version),
             )
+        return self._context(epoch, diff, policy, admitted)
+
+    def _context(
+        self,
+        epoch: RepositoryEpoch,
+        diff: DiffContext,
+        policy: PolicySnapshot,
+        admitted: tuple[DependencyGraphArtifact, str] | None,
+    ) -> GitHubRepositoryContext:
+        if admitted is None:
+            graph, graph_sha256 = self._fallback_graph(epoch, diff, policy), None
+        else:
+            artifact, graph_sha256 = admitted
+            graph = build_dependency_graph(epoch, diff, policy, artifact)
         planning_input = build_planning_input(epoch, diff, graph, policy)
-        return GitHubRepositoryContext(epoch, diff, graph, planning_input)
+        return GitHubRepositoryContext(epoch, diff, graph, planning_input, graph_sha256)
 
     def _cache_metric(self, outcome: str) -> None:
         if self._observe is not None:
@@ -237,13 +283,13 @@ class GitHubRepositoryContextProvider:
         self,
         epoch: RepositoryEpoch,
         diff: DiffContext,
-        policy: PolicySnapshot,
+        execution_sha: str,
         repository: GitHubRepository,
         client: WorkflowCatalogClient,
         git_client: WorkflowDiscoveryClient,
-    ) -> DependencyGraphContext:
-        if diff.full_ci_invalidating or DEPENDENCY_GRAPH_PATH in diff.changed_paths:
-            return self._fallback_graph(epoch, diff, policy)
+    ) -> tuple[DependencyGraphArtifact, str] | None:
+        if diff.full_ci_invalidating or not _CANDIDATE_OWNED_INPUTS.isdisjoint(diff.changed_paths):
+            return None
         content = await self._load_content(
             client,
             repository,
@@ -251,22 +297,25 @@ class GitHubRepositoryContextProvider:
             epoch.head_sha,
         )
         if content is None:
-            return self._fallback_graph(epoch, diff, policy)
+            return None
         baseline = await self._load_content(
             client,
             repository,
             DEPENDENCY_GRAPH_PATH,
             epoch.base_sha,
         )
-        if baseline != content:
-            return self._fallback_graph(epoch, diff, policy)
+        graph_sha256 = hashlib.sha256(content).hexdigest()
+        if baseline != content or not await self._executes_graph(
+            client, repository, epoch, execution_sha, graph_sha256
+        ):
+            return None
         artifact = parse_dependency_graph_artifact(
             content,
             retrieved_for_sha=epoch.head_sha,
             trusted=True,
         )
         if artifact is None:
-            return self._fallback_graph(epoch, diff, policy)
+            return None
         if artifact.provenance.generator.startswith("self-ci@") and (
             artifact.provenance.generator != SELF_CI_GENERATOR
             or not await self_ci_inventory_is_current(
@@ -277,8 +326,26 @@ class GitHubRepositoryContextProvider:
                 artifact=artifact,
             )
         ):
-            return self._fallback_graph(epoch, diff, policy)
-        return build_dependency_graph(epoch, diff, policy, artifact)
+            return None
+        return artifact, graph_sha256
+
+    async def _executes_graph(
+        self,
+        client: WorkflowCatalogClient,
+        repository: GitHubRepository,
+        epoch: RepositoryEpoch,
+        execution_sha: str,
+        graph_sha256: str,
+    ) -> bool:
+        """Require the tree that jobs check out to carry the graph the plan relies on.
+
+        A pull request executes a merge commit whose base side may be newer than the
+        reported base commit, so equal base and head graphs do not describe that tree.
+        """
+        if execution_sha == epoch.head_sha:
+            return True
+        content = await self._load_content(client, repository, DEPENDENCY_GRAPH_PATH, execution_sha)
+        return content is not None and hashlib.sha256(content).hexdigest() == graph_sha256
 
     async def _load_content(
         self,

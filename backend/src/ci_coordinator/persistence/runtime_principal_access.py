@@ -44,7 +44,6 @@ RUNTIME_TABLE_PRIVILEGES: Final = (
 )
 RUNTIME_COLUMN_PRIVILEGES: Final = ("SELECT", "INSERT", "UPDATE", "REFERENCES")
 RUNTIME_RELATION_KINDS: Final = ("r", "p", "v", "m", "f")
-_SEQUENCE_PRIVILEGES: Final = ("USAGE", "SELECT", "UPDATE")
 RUNTIME_ACTIVITY_SEQUENCE: Final = "activity_events_sequence_seq"
 
 RUNTIME_TABLE_GRANTS: Final[Mapping[str, tuple[LiteralString, ...]]] = MappingProxyType(

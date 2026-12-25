@@ -76,7 +76,8 @@ UTF-16 canonically ordered.
 
 - select a known omitted obligation at its policy-defined default depth;
 - increase a known obligation to a witness-supported depth no greater than its
-  policy-owned `full_depth`;
+  policy-owned `full_depth`. The requested `minDepth` is a floor: a value at or
+  below the current depth is admitted and leaves that depth unchanged;
 - attach a bounded risk finding to a known obligation, thereby selecting it;
 - recommend FullCI.
 
@@ -93,7 +94,8 @@ Otherwise the result is an audited FullCI fallback, not an expanded plan.
 ## 6. Rejected Effects
 
 - omit or remove checks;
-- lower validation depth;
+- lower validation depth (the schema has no such request, and a low `minDepth`
+  is only a satisfied floor);
 - reference unknown obligations or unsupported depths;
 - introduce fields for credentials, fixtures, policy mutation, or fallback
   suppression;

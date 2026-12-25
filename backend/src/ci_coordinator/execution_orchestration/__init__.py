@@ -9,6 +9,9 @@ from ci_coordinator.execution_orchestration.adapter_bundle import (
     is_adapter_workflow_path,
 )
 from ci_coordinator.execution_orchestration.provider_signal import (
+    SHORTEST_JOB_LIMIT_MINUTES,
+    UNKNOWN_FULL_CI_JOB_LIMITS,
+    FullCiJobLimits,
     ProviderOccurrence,
     ProviderSignal,
 )
@@ -39,10 +42,13 @@ __all__ = [
     "MAX_TARGET_ADAPTER_WORKFLOWS",
     "MAX_TARGET_EXECUTION_REGISTRY_BYTES",
     "MAX_TARGET_SERVICE_PROFILE_IDS",
+    "SHORTEST_JOB_LIMIT_MINUTES",
     "TARGET_CONTROL_FILE_PATHS",
     "TARGET_EXECUTION_REGISTRY_PATH",
     "TARGET_EXECUTION_REGISTRY_SCHEMA_VERSION",
+    "UNKNOWN_FULL_CI_JOB_LIMITS",
     "ExecutionKind",
+    "FullCiJobLimits",
     "ProviderOccurrence",
     "ProviderSignal",
     "TargetAdapterFileBinding",

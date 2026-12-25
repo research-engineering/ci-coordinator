@@ -13,6 +13,7 @@ from ci_coordinator.repo_context.dependency_graph import (
 )
 from ci_coordinator.repo_context.freshness import is_safe_relative_path, validate_path_pattern
 
+DEPENDENCY_GRAPH_PATH: Final = ".ci-coordinator/dependency-graph.v1.json"
 DEPENDENCY_GRAPH_SCHEMA_VERSION: Final = "dependency-graph/v1"
 MAX_DEPENDENCY_GRAPH_BYTES: Final = 1_000_000
 MAX_DEPENDENCY_GRAPH_NODES: Final = 100_000

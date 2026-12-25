@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 
-from ci_coordinator.execution_orchestration import ProviderSignal
+from ci_coordinator.execution_orchestration import FullCiJobLimits, ProviderSignal
 from ci_coordinator.kernel import canonical_json
 from ci_coordinator.persistence._reconciliation_codec_support import (
     ReconciliationStateCodecError,
@@ -15,6 +15,7 @@ from ci_coordinator.persistence._reconciliation_codec_support import (
     _positive,
     _revision,
     _text,
+    _text_list,
 )
 from ci_coordinator.persistence.canonical_row import (
     decode_canonical_object,
@@ -28,11 +29,13 @@ from ci_coordinator.persistence.shadow_reconciliation_state_profile import (
 from ci_coordinator.reconciliation import (
     CandidateEvidenceContext,
     OmittedSignal,
+    OmittedSignalJobs,
     PlanningEvidenceContext,
     ReconciliationContract,
     ReconciliationConvergenceState,
     ReconciliationSubject,
 )
+from ci_coordinator.reconciliation.contract import CANDIDATE_EVIDENCE_SCHEMA_VERSION
 from ci_coordinator.reconciliation.subject import RECONCILIATION_SUBJECT_SCHEMA_VERSION
 
 
@@ -335,21 +338,26 @@ def _provider_signals(value: object) -> tuple[ProviderSignal, ...]:
 
 def _candidate_evidence_from_mapping(value: object) -> CandidateEvidenceContext:
     mapping = _mapping(value, "candidate evidence")
-    require_exact_keys(
-        mapping,
-        {
-            "profileId",
-            "repository",
-            "configEpoch",
-            "policyHash",
-            "diffHash",
-            "graphHash",
-            "baselinePlanId",
-            "candidatePlanId",
-            "omittedSignals",
-        },
-        "candidate evidence",
-    )
+    keys = {
+        "profileId",
+        "repository",
+        "configEpoch",
+        "policyHash",
+        "diffHash",
+        "graphHash",
+        "baselinePlanId",
+        "candidatePlanId",
+        "omittedSignals",
+    }
+    # Only the first retained layout has no version marker; it stays readable unchanged.
+    versioned = "schemaVersion" in mapping
+    if versioned:
+        keys |= {"schemaVersion", "omittedSignalJobs", "jobLimits"}
+    require_exact_keys(mapping, keys, "candidate evidence")
+    if versioned and mapping["schemaVersion"] != CANDIDATE_EVIDENCE_SCHEMA_VERSION:
+        raise ReconciliationStateCodecError(
+            "stored candidate evidence schema version is unsupported"
+        )
     return CandidateEvidenceContext(
         profile_id=_text(mapping["profileId"], "candidate evidence profile id"),
         repository=_text(mapping["repository"], "candidate evidence repository"),
@@ -363,6 +371,53 @@ def _candidate_evidence_from_mapping(value: object) -> CandidateEvidenceContext:
             OmittedSignal(signal_id, name)
             for signal_id, name in _signal_pairs(mapping["omittedSignals"])
         ),
+        omitted_signal_jobs=(
+            _omitted_signal_jobs(mapping["omittedSignalJobs"]) if versioned else None
+        ),
+        job_limits=_job_limits(mapping["jobLimits"]) if versioned else None,
+    )
+
+
+def _omitted_signal_jobs(value: object) -> tuple[OmittedSignalJobs, ...]:
+    if type(value) is not list:
+        raise ReconciliationStateCodecError("stored omitted signal jobs must be a list")
+    bindings: list[OmittedSignalJobs] = []
+    for item in value:
+        mapping = _mapping(item, "omitted signal jobs")
+        require_exact_keys(mapping, {"signalId", "jobNames", "complete"}, "omitted signal jobs")
+        complete = mapping["complete"]
+        if type(complete) is not bool:
+            raise ReconciliationStateCodecError("stored omitted job completeness is invalid")
+        bindings.append(
+            OmittedSignalJobs(
+                signal_id=_text(mapping["signalId"], "omitted signal jobs signal id"),
+                job_names=_text_list(mapping["jobNames"], "omitted signal job names"),
+                complete=complete,
+            )
+        )
+    return tuple(bindings)
+
+
+def _job_limits(value: object) -> FullCiJobLimits:
+    mapping = _mapping(value, "job limits")
+    require_exact_keys(mapping, {"named", "otherMinutes"}, "job limits")
+    raw_named = mapping["named"]
+    if type(raw_named) is not list:
+        raise ReconciliationStateCodecError("stored named job limits must be a list")
+    named: list[tuple[str, int]] = []
+    for item in raw_named:
+        entry = _mapping(item, "named job limit")
+        require_exact_keys(entry, {"jobName", "minutes"}, "named job limit")
+        named.append(
+            (
+                _text(entry["jobName"], "limited job name"),
+                _positive(entry["minutes"], "job limit minutes"),
+            )
+        )
+    other = mapping["otherMinutes"]
+    return FullCiJobLimits(
+        named=tuple(named),
+        other_minutes=None if other is None else _positive(other, "other job limit minutes"),
     )
 
 

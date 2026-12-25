@@ -89,9 +89,12 @@ def test_recursive_object_order_is_invariant_across_deterministic_permutations()
 
 
 def test_orders_keys_by_unicode_codepoint() -> None:
-    value = {"\u00e4": 3, "\U0001f600": 4, "z": 2, "a": 1}
+    # UTF-16 order would put both supplementary characters before U+FFFF.
+    value = {"\u00e4": 3, "\U0001f600": 6, "\U00010000": 5, "\uffff": 4, "z": 2, "a": 1}
 
-    assert canonical_json(value) == '{"a":1,"z":2,"\u00e4":3,"\U0001f600":4}'.encode("utf8")
+    assert canonical_json(value) == (
+        '{"a":1,"z":2,"\u00e4":3,"\uffff":4,"\U00010000":5,"\U0001f600":6}'.encode("utf8")
+    )
 
 
 @pytest.mark.parametrize(

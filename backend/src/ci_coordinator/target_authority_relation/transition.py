@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
-from ._canonical import domain_digest, encode_mapping
+from ._canonical import domain_digest
 from .limits import MAX_REASON_BYTES, MAX_RELATION_ROWS
 from .model import (
     ProducerIdentity,
@@ -34,6 +34,7 @@ class PhaseZeroBaseline:
     producer: ProducerIdentity
     owner_approval_digest: str
     rows: tuple[TargetAuthorityRow, ...]
+    baseline_digest: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.subject) is not TargetAuthoritySubject:
@@ -52,11 +53,9 @@ class PhaseZeroBaseline:
         require_canonical_rows(self.rows, allow_empty=False)
         if any(row.has_unknown for row in self.rows):
             raise ValueError("Phase-0 baseline cannot contain unknown row fields")
-        encode_mapping(self.to_mapping())
-
-    @property
-    def baseline_digest(self) -> str:
-        return domain_digest(PHASE_ZERO_BASELINE_SCHEMA, self.to_mapping())
+        object.__setattr__(
+            self, "baseline_digest", domain_digest(PHASE_ZERO_BASELINE_SCHEMA, self.to_mapping())
+        )
 
     def to_mapping(self) -> dict[str, object]:
         return {
@@ -132,6 +131,7 @@ class AuthorityTransitionDelta:
     owner_approval_digest: str
     dispositions: tuple[BaselineDisposition, ...]
     introductions: tuple[AuthorityIntroduction, ...] = ()
+    delta_digest: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.subject) is not TargetAuthoritySubject:
@@ -171,11 +171,11 @@ class AuthorityTransitionDelta:
         )
         if successor_count > MAX_RELATION_ROWS:
             raise ValueError("authority transition successors exceed the relation bound")
-        encode_mapping(self.to_mapping())
-
-    @property
-    def delta_digest(self) -> str:
-        return domain_digest(AUTHORITY_TRANSITION_DELTA_SCHEMA, self.to_mapping())
+        object.__setattr__(
+            self,
+            "delta_digest",
+            domain_digest(AUTHORITY_TRANSITION_DELTA_SCHEMA, self.to_mapping()),
+        )
 
     def to_mapping(self) -> dict[str, object]:
         return {
@@ -197,6 +197,7 @@ class ExpectedTargetAuthorityRelation:
     baseline_digest: str
     delta_digest: str
     rows: tuple[TargetAuthorityRow, ...]
+    relation_digest: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.subject) is not TargetAuthoritySubject:
@@ -212,11 +213,11 @@ class ExpectedTargetAuthorityRelation:
         require_canonical_rows(self.rows, allow_empty=False)
         if any(row.has_unknown for row in self.rows):
             raise ValueError("expected relation cannot contain unknown row fields")
-        encode_mapping(self.to_mapping())
-
-    @property
-    def relation_digest(self) -> str:
-        return domain_digest(EXPECTED_TARGET_RELATION_SCHEMA, self.to_mapping())
+        object.__setattr__(
+            self,
+            "relation_digest",
+            domain_digest(EXPECTED_TARGET_RELATION_SCHEMA, self.to_mapping()),
+        )
 
     def to_mapping(self) -> dict[str, object]:
         return {
@@ -297,7 +298,10 @@ def apply_transition(
                 )
             successors.extend(disposition.successors)
         elif disposition.kind == "replaced":
-            if any(row.row_digest == predecessor.row_digest for row in disposition.successors):
+            if any(
+                _restores_baseline_member(row, baseline_by_key, dispositions_by_key)
+                for row in disposition.successors
+            ):
                 findings.append(RelationFinding("invalid_replacement", _coordinate(key)))
             successors.extend(disposition.successors)
 
@@ -323,6 +327,19 @@ def apply_transition(
         delta_digest=delta.delta_digest,
         rows=ordered,
     )
+
+
+def _restores_baseline_member(
+    successor: TargetAuthorityRow,
+    baseline_by_key: dict[TargetAuthorityKey, TargetAuthorityRow],
+    dispositions_by_key: dict[TargetAuthorityKey, BaselineDisposition],
+) -> bool:
+    """Only a member's own retention may keep its row, and a retired key stays retired."""
+    member = baseline_by_key.get(successor.key)
+    if member is None:
+        return False
+    own = dispositions_by_key.get(successor.key)
+    return successor.row_digest == member.row_digest or (own is not None and own.kind == "retired")
 
 
 def _coordinate(key: TargetAuthorityKey) -> str:

@@ -30,6 +30,9 @@ class CanonicalJsonError(ValueError):
 
 
 JSON_SEPARATORS: Final = (",", ":")
+_STRING_ENCODER: Final = json.JSONEncoder(
+    ensure_ascii=False, allow_nan=False, separators=JSON_SEPARATORS
+)
 MAX_SAFE_JSON_INTEGER: Final = 9_007_199_254_740_991
 
 
@@ -456,7 +459,7 @@ def _strip_integer_float(text: str) -> str:
 
 
 def _json_string(value: str) -> str:
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=JSON_SEPARATORS)
+    return _STRING_ENCODER.encode(value)
 
 
 def _bounded_json_string(

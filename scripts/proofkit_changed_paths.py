@@ -18,25 +18,6 @@ class ChangedPathContext:
     paths: tuple[str, ...]
 
 
-def changed_paths_from_git_context(
-    *,
-    args: Sequence[str],
-    env: Mapping[str, str],
-    normalize_path: NormalizePath,
-    git_paths: GitPaths,
-    committed_paths_since: CommittedPathsSince,
-) -> list[str]:
-    return list(
-        changed_path_context_from_git_context(
-            args=args,
-            env=env,
-            normalize_path=normalize_path,
-            git_paths=git_paths,
-            committed_paths_since=committed_paths_since,
-        ).paths
-    )
-
-
 def changed_path_context_from_git_context(
     *,
     args: Sequence[str],

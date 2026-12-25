@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import FrozenInstanceError, dataclass, field
+from dataclasses import FrozenInstanceError, dataclass, field, replace
 
 import pytest
 
@@ -33,6 +33,7 @@ from ci_coordinator.reconciliation import (
     SubjectRegistrationDuplicate,
     TickResult,
     append_observation,
+    append_observations,
     reconcile,
     record_result,
     register_subject,
@@ -384,6 +385,36 @@ def test_observation_cas_distinguishes_replay_conflict_and_stale_new_write() -> 
                 workflow_run_id=SUBJECT.workflow_run_id + 1,
             ),
         )
+
+
+def test_observations_of_one_poll_apply_completely_or_not_at_all() -> None:
+    empty = ReconciliationSnapshot(
+        SUBJECT, ReconciliationContract((EXPECTED,), ()), revision=0, observations=()
+    )
+    first, second, third = (
+        completed(f"observation-{index}", EXPECTED.signal_id, 1, "success") for index in (1, 2, 3)
+    )
+
+    appended = append_observations(empty, 0, (first, second))
+    assert isinstance(appended, ObservationAppended)
+    retained = appended.snapshot
+    assert (retained.revision, retained.observations) == (2, (first, second))
+
+    # An exact replay stays a duplicate at the revision its writer still holds.
+    assert append_observations(retained, 0, (first, second)) == ObservationDuplicate(
+        retained, second
+    )
+    extended = append_observations(retained, 2, (first, second, third))
+    assert isinstance(extended, ObservationAppended)
+    assert extended.snapshot.observations == (first, second, third)
+
+    changed = replace(third, conclusion="failure")
+    assert append_observations(retained, 2, (third, changed)) == ObservationConflict(
+        retained, third
+    )
+    assert append_observations(retained, 0, (first, third)) == ObservationRevisionConflict(retained)
+    with pytest.raises(ValueError, match="non-empty tuple"):
+        append_observations(retained, 2, ())
 
 
 def test_result_cas_replays_an_uncertain_commit_but_rejects_a_stale_new_result() -> None:

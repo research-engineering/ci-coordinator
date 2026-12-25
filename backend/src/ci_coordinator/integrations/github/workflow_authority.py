@@ -152,6 +152,8 @@ class GitHubWorkflowAuthorityReader:
         if isinstance(blobs, WorkflowAuthorityUnavailable):
             return blobs
         rebound = await self._repository(client, scope.repository_id)
+        if isinstance(rebound, WorkflowAuthorityUnavailable):
+            return rebound
         if rebound != repository:
             return WorkflowAuthorityUnavailable("provider_binding_mismatch")
         trees = tuple(

@@ -15,6 +15,7 @@ from ci_coordinator.shadow_mode.candidate import (
 class ShadowComparisonClassification(StrEnum):
     SAFE = "safe"
     UNSAFE = "unsafe"
+    UNATTRIBUTED_FAILURE = "unattributed_failure"
     UNKNOWN = "unknown"
     REPLAY_MISMATCH = "replay_mismatch"
 
@@ -87,6 +88,13 @@ def _canonical_comparison_fields(
         return (
             ShadowComparisonClassification.UNSAFE,
             "candidate omits a required validation surface",
+            (),
+        )
+
+    if candidate.actual_full_ci_result is FullCiResult.FAILED_UNATTRIBUTED:
+        return (
+            ShadowComparisonClassification.UNATTRIBUTED_FAILURE,
+            "FullCI failed without an attributable result for the omitted surface",
             (),
         )
 

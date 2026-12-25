@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.workflow_discovery.outcomes import (
+    SnapshotAnalysisOutcome,
     SnapshotReadOutcome,
     WorkflowDiscoveryOutcome,
 )
+from ci_coordinator.workflow_discovery.source import RepositoryWorkflowSnapshot
 
 
 class WorkflowDiscoveryUseCase(Protocol):
@@ -22,9 +26,17 @@ class WorkflowDiscoveryUseCase(Protocol):
 
 
 class WorkflowSnapshotReader(Protocol):
-    async def read(
+    def read(
         self,
         *,
         scope: RepositoryScope,
         revision: str | None,
-    ) -> SnapshotReadOutcome: ...
+    ) -> AbstractAsyncContextManager[SnapshotReadOutcome]:
+        """Hold the snapshot admission until the returned context closes."""
+        ...
+
+
+type WorkflowSnapshotAnalysis = Callable[
+    [RepositoryWorkflowSnapshot, bool],
+    Awaitable[SnapshotAnalysisOutcome],
+]

@@ -40,7 +40,6 @@ from ci_coordinator.kernel.canonical_json import MAX_SAFE_JSON_INTEGER
 GOVERNANCE_COMPARISON_PATH = (
     "/api/v1/workbench/repositories/{installation_id}/{repository_id}/governance-comparison"
 )
-GOVERNANCE_COMPARISON_SUFFIX = "/governance-comparison"
 
 
 def build_governance_comparison_router(

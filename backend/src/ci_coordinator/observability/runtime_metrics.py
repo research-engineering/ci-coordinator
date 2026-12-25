@@ -38,6 +38,14 @@ type PlanningUnavailabilityReason = Literal[
     "reconciliation_registration_unavailable",
     "selected_execution_projection_invalid",
 ]
+type PlannerFallbackReason = Literal[
+    "base_revision_unverified",
+    "context_invalidated",
+    "other",
+    "path_match_limit_exceeded",
+    "unknown_changed_paths",
+]
+type PlannerOmissionState = Literal["not_compared", "path_unmatched", "paths_matched"]
 type MaintenanceOperationName = Literal[
     "activity_cleanup",
     "ci_economics_collection",
@@ -82,6 +90,18 @@ _PLANNING_REASONS: Final[tuple[PlanningUnavailabilityReason, ...]] = (
     "reconciliation_registration_unavailable",
     "selected_execution_projection_invalid",
 )
+_PLANNER_FULL_CI_REASONS: Final[tuple[PlannerFallbackReason, ...]] = (
+    "base_revision_unverified",
+    "context_invalidated",
+    "other",
+    "path_match_limit_exceeded",
+    "unknown_changed_paths",
+)
+_PLANNER_OMISSION_STATES: Final[tuple[PlannerOmissionState, ...]] = (
+    "not_compared",
+    "path_unmatched",
+    "paths_matched",
+)
 
 _PLAN_RESULTS: Final = (
     "cancelled",
@@ -114,6 +134,7 @@ _CONFIG_ACTIVATION_RESULTS: Final = frozenset(
 )
 _PLANNER_FALLBACK_REASONS: Final = frozenset(
     {
+        "base_revision_unverified",
         "dangling_graph_edge",
         "diff_file_count_mismatch",
         "diff_file_limit_exceeded",
@@ -136,6 +157,7 @@ _PLANNER_FALLBACK_REASONS: Final = frozenset(
         "invalid_global_risk_path",
         "invalid_previous_file_path",
         "missing_file_path",
+        "path_match_limit_exceeded",
         "repo_epoch_diff_mismatch",
         "unknown_changed_path",
         "unknown_file_status",
@@ -151,10 +173,16 @@ _FALLBACK_REASONS: Final = _PLANNER_FALLBACK_REASONS | frozenset(
     {
         "deterministic_plan_mismatch",
         "dynamic_enforcement_disabled",
+        "global_risk_changed",
         "omission_proof_mismatch",
         "operator_override",
+        "production_admission_binding_mismatch",
         "production_admission_expired",
+        "production_admission_invalid",
+        "production_admission_key_mismatch",
         "production_admission_mismatch",
+        "production_admission_not_yet_valid",
+        "production_admission_signature_invalid",
         "production_revalidation_failed",
         "override_state_unavailable",
         "planner_rejected",
@@ -200,6 +228,7 @@ _OIDC_REASONS: Final = frozenset(
 _CAPACITY_REASONS: Final = frozenset(
     {
         "capacity_inputs_exception",
+        "capacity_manifest_exceeds_shard_bounds",
         "capacity_manifest_invalid",
         "capacity_manifest_unavailable",
         "execution_authority_revision_unavailable",
@@ -388,6 +417,18 @@ class RuntimeMetrics:
             "ci_coordinator_full_ci_fallbacks_total",
             "Issued FullCI fallback plans by bounded reason.",
             ("reason",),
+            registry=prometheus,
+        )
+        self._planner_fallbacks = Counter(
+            "ci_coordinator_planner_fallbacks_total",
+            "FullCI candidates chosen by the planner and admitted by the verifier, by reason.",
+            ("reason",),
+            registry=prometheus,
+        )
+        self._planner_omissions = Counter(
+            "ci_coordinator_planner_omissions_total",
+            "Omitted checks of admitted candidates, by graph coverage of responsibility paths.",
+            ("state",),
             registry=prometheus,
         )
         self._verifier_rejections = Counter(
@@ -648,6 +689,12 @@ class RuntimeMetrics:
     def full_ci_fallback(self, reason: str) -> None:
         self._safe_increment(self._fallbacks, _prefixed_member(reason, _FALLBACK_REASONS))
 
+    def planner_fallback(self, reason: PlannerFallbackReason) -> None:
+        self._safe_increment(self._planner_fallbacks, reason)
+
+    def planner_omission(self, state: PlannerOmissionState) -> None:
+        self._safe_increment(self._planner_omissions, state)
+
     def verifier_rejection(self, reason: str | None) -> None:
         self._safe_increment(
             self._verifier_rejections,
@@ -673,7 +720,10 @@ class RuntimeMetrics:
             self._safe_increment(self._config_cas_conflicts)
 
     def shadow_comparison(self, classification: str) -> None:
-        category = _member(classification, {"replay_mismatch", "safe", "unknown", "unsafe"})
+        category = _member(
+            classification,
+            {"replay_mismatch", "safe", "unattributed_failure", "unknown", "unsafe"},
+        )
         self._safe_increment(self._shadow_comparisons, category)
         if category == "unsafe":
             self._safe_increment(self._unsafe_omissions)
@@ -950,6 +1000,8 @@ class RuntimeMetrics:
         _initialize(self._planning_preparation, _PREPARATION_OUTCOMES)
         _initialize(self._plan_requests, _PLAN_RESULTS)
         _initialize(self._fallbacks, (*sorted(_FALLBACK_REASONS), "other"))
+        _initialize(self._planner_fallbacks, _PLANNER_FULL_CI_REASONS)
+        _initialize(self._planner_omissions, _PLANNER_OMISSION_STATES)
         _initialize(self._verifier_rejections, (*sorted(_FALLBACK_REASONS), "other"))
         _initialize(self._signed_envelopes, ("created", "duplicate"))
         _initialize(self._invalid_oidc, (*sorted(_OIDC_REASONS), "other"))
@@ -958,7 +1010,7 @@ class RuntimeMetrics:
             self._safe_initialize(self._config_activations, result)
         _initialize(
             self._shadow_comparisons,
-            ("other", "replay_mismatch", "safe", "unknown", "unsafe"),
+            ("other", "replay_mismatch", "safe", "unattributed_failure", "unknown", "unsafe"),
         )
         _initialize(self._runner_snapshots, ("fresh", "missing", "other", "stale"))
         _initialize(self._database_readiness_results, (*DATABASE_READINESS_REASONS, "other"))

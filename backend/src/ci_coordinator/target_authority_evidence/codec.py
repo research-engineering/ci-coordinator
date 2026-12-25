@@ -4,14 +4,12 @@ from __future__ import annotations
 
 from typing import cast
 
-from ci_coordinator.kernel.canonical_json import bounded_canonical_json
 from ci_coordinator.kernel.strict_json import StrictJsonError, load_strict_json
 from ci_coordinator.target_authority_relation import decode_expected_relation
 
 from .model import (
     EVIDENCE_JSON_LIMITS,
     EVIDENCE_ROLES,
-    MAX_ARTIFACT_DOCUMENT_BYTES,
     MAX_EVIDENCE_BUNDLE_BYTES,
     TARGET_AUTHORITY_EVIDENCE_SCHEMA,
     AdmittedTargetAuthorityEvidence,
@@ -36,7 +34,7 @@ def encode_target_authority_evidence(value: AdmittedTargetAuthorityEvidence) -> 
 
 
 def decode_target_authority_evidence(content: bytes) -> AdmittedTargetAuthorityEvidence:
-    mapping = _canonical_mapping(content)
+    mapping = _bundle_mapping(content)
     _exact_keys(
         mapping,
         {
@@ -83,12 +81,13 @@ def decode_target_authority_evidence(content: bytes) -> AdmittedTargetAuthorityE
             "bundle_digest_mismatch",
             "evidence bundle digest does not bind its exact body",
         )
+    # Every member is canonical on its own, so this equality closes the received bytes.
     if bundle.canonical_bytes != content:
-        raise _codec_error("bundle_round_trip_mismatch", "evidence bundle round trip changed")
+        raise _codec_error("bundle_not_canonical", "evidence bundle must already be canonical")
     return replay_target_authority_evidence(bundle)
 
 
-def _canonical_mapping(content: bytes) -> dict[str, object]:
+def _bundle_mapping(content: bytes) -> dict[str, object]:
     if type(content) is not bytes:
         raise TypeError("evidence codec requires exact bytes")
     try:
@@ -97,20 +96,12 @@ def _canonical_mapping(content: bytes) -> dict[str, object]:
             max_bytes=MAX_EVIDENCE_BUNDLE_BYTES,
             resource_limits=EVIDENCE_JSON_LIMITS,
         )
-        mapping = _object(value, "evidence bundle")
-        canonical = bounded_canonical_json(
-            mapping,
-            max_bytes=MAX_EVIDENCE_BUNDLE_BYTES,
-            resource_limits=EVIDENCE_JSON_LIMITS,
-        )
+        return _object(value, "evidence bundle")
     except (StrictJsonError, TypeError, ValueError) as error:
         raise _codec_error(
             "bundle_json_rejected",
             "evidence bundle is not admitted JSON",
         ) from error
-    if canonical != content:
-        raise _codec_error("bundle_not_canonical", "evidence bundle must already be canonical")
-    return mapping
 
 
 def _artifact(value: object) -> EvidenceArtifact:
@@ -131,16 +122,11 @@ def _artifact(value: object) -> EvidenceArtifact:
     owner_schema = _string(mapping["ownerSchema"], "artifact owner schema")
     document = _object(mapping["document"], "artifact document")
     try:
-        content = bounded_canonical_json(
-            document,
-            max_bytes=MAX_ARTIFACT_DOCUMENT_BYTES,
-            resource_limits=EVIDENCE_JSON_LIMITS,
-        )
-        artifact = EvidenceArtifact(role, owner_schema, content)
+        artifact = EvidenceArtifact.from_document(role, owner_schema, document)
     except (TypeError, ValueError) as error:
         raise _codec_error("artifact_rejected", "evidence artifact values are invalid") from error
     if (
-        _integer(mapping["byteCount"], "artifact byte count") != len(content)
+        _integer(mapping["byteCount"], "artifact byte count") != len(artifact.content)
         or _string(mapping["sha256"], "artifact SHA-256") != artifact.sha256
         or _string(mapping["artifactDigest"], "artifact digest") != artifact.artifact_digest
     ):

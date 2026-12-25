@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, NoReturn, cast
@@ -22,14 +23,18 @@ from ci_coordinator.integrations.github.contracts import (
     GitHubSuccess,
 )
 from ci_coordinator.integrations.github.reconciliation_observer_decoding import (
+    JobPage,
     ProviderJob,
     decode_attempt_status,
     decode_job_page,
+    decode_job_page_facts,
     decode_repository,
 )
 from ci_coordinator.integrations.github.reconciliation_observer_pagination import (
     JOBS_PAGE_SIZE,
+    REDUCED_JOBS_PAGE_SIZE,
     next_page_number,
+    page_exceeded_provider_capacity,
     pagination_count_matches,
     terminal_pagination,
 )
@@ -38,8 +43,13 @@ from ci_coordinator.integrations.github.request_admission import (
 )
 from ci_coordinator.integrations.github.transport import InstallationTransportFactory
 from ci_coordinator.kernel import hash_object
-from ci_coordinator.reconciliation.observation import SignalConclusion, SignalObservation
+from ci_coordinator.reconciliation.observation import (
+    ProviderJobOutcome,
+    SignalConclusion,
+    SignalObservation,
+)
 from ci_coordinator.reconciliation.poll_outcome import (
+    ProviderAttemptObservation,
     ProviderSignalAmbiguity,
     ReconciliationPollOutcome,
 )
@@ -69,14 +79,12 @@ class GitHubReconciliationObservationError(ReconciliationPollUnavailable):
 
 @dataclass(frozen=True, slots=True)
 class ReconciliationObserverLimits:
-    max_pages: int = 20
     max_jobs: int = 2_000
     max_repository_response_bytes: int = 1_048_576
     max_total_response_bytes: int = 8_388_608
 
     def __post_init__(self) -> None:
         values = (
-            self.max_pages,
             self.max_jobs,
             self.max_repository_response_bytes,
             self.max_total_response_bytes,
@@ -121,7 +129,11 @@ class GitHubActionsReconciliationObserver:
         self,
         subject: ReconciliationSubject,
     ) -> tuple[ProviderJob, ...]:
-        """Load one complete bounded provider view for an exact run attempt."""
+        """Load one complete bounded provider view for an exact run attempt.
+
+        Outcome matching never reads job times. A job that never started may report an end
+        before its start, and that must not hide the outcomes of the other jobs.
+        """
         if type(subject) is not ReconciliationSubject:
             raise TypeError("reconciliation observer requires an exact subject")
         transport = self._transport_factory.for_installation(
@@ -129,11 +141,14 @@ class GitHubActionsReconciliationObserver:
         )
         client = ActionsClient(transport, api_version=self._api_version)
         repository, consumed_bytes = await self._resolve_repository(client, subject.repository_id)
-        return await self._load_jobs(client, subject, repository, consumed_bytes)
+        return await self._load_jobs(
+            client, subject, repository, consumed_bytes, decode_job_page_facts
+        )
 
     async def load_attempt_identity(
         self, attempt: AttemptIdentity, *, require_completed: bool = False
     ) -> tuple[ProviderJob, ...]:
+        """Load the same view for duration evidence, without contradictory job times."""
         if type(attempt) is not AttemptIdentity:
             raise TypeError("GitHub attempt reader requires an exact attempt identity")
         transport = self._transport_factory.for_installation(
@@ -145,7 +160,7 @@ class GitHubActionsReconciliationObserver:
         )
         if require_completed:
             consumed_bytes += await self._require_completed(client, attempt, repository)
-        return await self._load_jobs(client, attempt, repository, consumed_bytes)
+        return await self._load_jobs(client, attempt, repository, consumed_bytes, decode_job_page)
 
     def project(
         self,
@@ -179,7 +194,13 @@ class GitHubActionsReconciliationObserver:
                     job_id=matches[0].job_id,
                 )
                 observations.append(_observation(subject, occurrence, matches[0]))
-        return tuple(sorted(observations, key=lambda observation: observation.signal_id))
+        return ProviderAttemptObservation(
+            observations=tuple(sorted(observations, key=lambda observation: observation.signal_id)),
+            job_outcomes=tuple(
+                ProviderJobOutcome(job.name, _signal_conclusion(job.conclusion), _run_seconds(job))
+                for job in jobs
+            ),
+        )
 
     async def _resolve_repository(
         self,
@@ -262,13 +283,21 @@ class GitHubActionsReconciliationObserver:
         client: ActionsClient,
         attempt: ReconciliationSubject | AttemptIdentity,
         repository: GitHubRepository,
-        consumed_bytes: int,
+        repository_bytes: int,
+        decode_page: Callable[..., JobPage | None],
+        page_size: int = JOBS_PAGE_SIZE,
     ) -> tuple[ProviderJob, ...]:
+        """Read every job; restart once with smaller pages if the provider fails on a full one.
+
+        The job and byte limits bound one complete read, whatever its page size is.
+        """
         expected_path = workflow_run_attempt_jobs_path(
             repository,
             attempt.workflow_run_id,
             attempt.run_attempt,
         )
+        consumed_bytes = repository_bytes
+        max_pages = -(-self._limits.max_jobs // page_size)
         page_number = 1
         pages_observed = 0
         expected_total: int | None = None
@@ -276,7 +305,7 @@ class GitHubActionsReconciliationObserver:
         seen_job_ids: set[int] = set()
 
         while True:
-            page = GitHubPage(page_number, JOBS_PAGE_SIZE)
+            page = GitHubPage(page_number, page_size)
             outcome = await client.list_workflow_run_attempt_jobs(
                 repository,
                 attempt.workflow_run_id,
@@ -284,6 +313,15 @@ class GitHubActionsReconciliationObserver:
                 page=page,
             )
             pages_observed += 1
+            if page_size > REDUCED_JOBS_PAGE_SIZE and page_exceeded_provider_capacity(outcome):
+                return await self._load_jobs(
+                    client,
+                    attempt,
+                    repository,
+                    repository_bytes,
+                    decode_page,
+                    REDUCED_JOBS_PAGE_SIZE,
+                )
             if not isinstance(outcome, (GitHubSuccess, GitHubIncomplete)):
                 _fail(ObservationFailureReason.PROVIDER_UNAVAILABLE)
             if not _request_matches(
@@ -302,7 +340,7 @@ class GitHubActionsReconciliationObserver:
                 _fail(ObservationFailureReason.JOBS_TRUNCATED)
             consumed_bytes += len(body)
 
-            decoded = decode_job_page(
+            decoded = decode_page(
                 body,
                 expected_run_id=attempt.workflow_run_id,
                 expected_head_sha=attempt.head_sha,
@@ -333,12 +371,13 @@ class GitHubActionsReconciliationObserver:
                     _fail(ObservationFailureReason.JOBS_TRUNCATED)
                 return tuple(jobs)
 
-            if pages_observed >= self._limits.max_pages or len(jobs) >= expected_total:
+            if pages_observed >= max_pages or len(jobs) >= expected_total:
                 _fail(ObservationFailureReason.JOBS_TRUNCATED)
             next_page = next_page_number(
                 outcome.response.pagination,
                 expected_path=expected_path,
                 current_page=page_number,
+                page_size=page_size,
                 repository_id=attempt.repository_id
                 if isinstance(attempt, ReconciliationSubject)
                 else attempt.scope.repository_id,
@@ -395,6 +434,18 @@ def _observation(
         status=job.status,
         conclusion=_signal_conclusion(job.conclusion),
     )
+
+
+def _run_seconds(job: ProviderJob) -> int | None:
+    """Return how long a job ran; a job that never had a runner reports only its waiting time.
+
+    A rerun repeats an earlier job with its old conclusion and interval. Both describe the same
+    execution of this commit, so the interval still tells why that job was cancelled.
+    """
+    if job.runner.runner_id is None or job.started_at is None or job.completed_at is None:
+        return None
+    seconds = int((job.completed_at - job.started_at).total_seconds())
+    return seconds if seconds >= 0 else None
 
 
 def _signal_conclusion(value: WorkflowConclusion | None) -> SignalConclusion | None:

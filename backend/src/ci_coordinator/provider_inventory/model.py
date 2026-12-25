@@ -23,7 +23,6 @@ type InventoryFailureReason = Literal[
 type InventoryIneligibleReason = Literal["suspended", "unsupported_account_type"]
 type InventoryMode = Literal["restricted", "app"]
 
-_MAX_INSTALLATION_CATALOG_ITEMS = 64
 _MAX_REPOSITORY_PAGE = 10_000
 
 
@@ -267,20 +266,6 @@ class ProviderInstallationPage:
 
 
 @dataclass(frozen=True, slots=True)
-class UserInstallationSet:
-    installations: tuple[InstallationSummary, ...]
-
-    def __post_init__(self) -> None:
-        if type(self.installations) is not tuple or len(self.installations) > (
-            _MAX_INSTALLATION_CATALOG_ITEMS
-        ):
-            raise ValueError("user installation set exceeds its bound")
-        identities = tuple(item.installation_id for item in self.installations)
-        if identities != tuple(sorted(set(identities))):
-            raise ValueError("user installations must have unique canonical identity order")
-
-
-@dataclass(frozen=True, slots=True)
 class ProviderInventoryForbidden:
     pass
 
@@ -300,7 +285,6 @@ type RepositoryReadResult = ProviderRepositoryPage | ProviderInventoryUnavailabl
 type InstallationCatalogResult = (
     InstallationCatalog | ProviderInventoryForbidden | ProviderInventoryUnavailable
 )
-type UserInstallationSetResult = UserInstallationSet | ProviderInventoryUnavailable
 type RepositoryPageResult = (
     RepositoryPage
     | ProviderInventoryForbidden

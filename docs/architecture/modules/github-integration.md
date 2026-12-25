@@ -40,13 +40,20 @@ WorkflowCatalogClient
 - adapters enforce API version configuration at the edge.
 
 Workflow catalogue completeness, duplicate identities and resource bounds cover
-every provider row before source projection. The exact platform paths
-`dynamic/dependabot/update-graph` and `dynamic/github-code-scanning/codeql` count
-toward that population but grant no source or execution authority. Only admitted
-`.github/workflows` source files enter the default-branch inventory and
-exact-revision content checks. Unknown paths or malformed rows reject the
-catalogue; neither a `dynamic/` prefix nor a display-only workflow model admits
-another platform kind.
+every provider row before source projection. Two row forms count toward that
+population but name no repository file and grant no source or execution authority:
+
+- a platform path `dynamic/<name>/<name>` of exactly two plain ASCII names, such
+  as `dynamic/dependabot/dependabot-updates`;
+- an empty path, which the provider returns for some old workflow records.
+
+The provider adds platform workflows whenever a repository enables a feature, so
+the form is closed instead of a list of names. Only admitted `.github/workflows`
+source files enter the default-branch inventory and exact-revision content
+checks. Any other path, including an additional segment, `..` or percent-encoding
+below `dynamic/`, and any malformed row reject the catalogue. A row that wrongly
+lost its source path cannot hide a workflow: the required paths must still be
+listed, and target-authority enumeration compares the inventory with the Git tree.
 
 ## 4. Failure Behavior
 
@@ -81,6 +88,14 @@ disambiguate exactly 300 only when its independently paginated, epoch-stable PR
 file listing is complete and equal to the Compare files; a push request with
 exactly 300 files remains FullCI-invalidating. This rule follows the documented
 provider limit rather than inventing an unavailable `total_files` field.
+
+For a push or merge-group plan that would omit an obligation, the adapter lists
+the runs of the authenticated workflow file on the exact base commit
+(`actions.list_workflow_runs` with `head_sha`). One complete page of at most 20
+runs is admitted; a further page, a count mismatch or a run of another
+repository, commit or workflow leaves the base unverified. The run creation
+time must follow the policy activation by at least 60 seconds, because the
+activation time is read before its transaction commits and on another clock.
 
 For HTTP `403`, rate-limit evidence takes precedence over `GitHubForbidden`:
 GitHub documents both primary exhaustion (`remaining = 0`) and secondary-limit

@@ -84,6 +84,7 @@ class RevisionWorkflowCapability:
     declares_workflow_environment: bool
     declares_workflow_defaults: bool
     job_runner_selectors: tuple[WorkflowJobRunnerSelector, ...] = ()
+    job_timeout_minutes: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         if not is_workflow_path(self.path):
@@ -127,6 +128,7 @@ class RevisionWorkflowCapability:
             job_id not in self.job_ids for job_id in selector_job_ids
         ):
             raise ValueError("workflow runner selectors must be canonical known jobs")
+        _require_job_timeouts(self.job_timeout_minutes, job_ids=self.job_ids)
 
     @property
     def supports_dispatch(self) -> bool:
@@ -146,6 +148,7 @@ class RevisionWorkflowCapability:
         return {"revision": self.revision_sha, **self.to_stable_mapping()}
 
     def to_stable_mapping(self) -> dict[str, object]:
+        """Project the retained identity; the job authorities already bind every job timeout."""
         return {
             "path": self.path,
             "jobIds": list(self.job_ids),
@@ -336,14 +339,14 @@ class ProviderWorkflowInventory:
         def visit(
             path: str,
             depth: int,
-            root_seen: set[str],
+            root_seen: dict[str, int],
             root_visiting: set[str],
         ) -> bool:
             if depth > 10 or len(root_seen) > 51:
                 return False
             if path in root_visiting:
                 return False
-            if path in root_seen:
+            if root_seen.get(path, 0) >= depth:
                 return True
             capability = capabilities.get(path)
             if (
@@ -355,7 +358,8 @@ class ProviderWorkflowInventory:
                 )
             ):
                 return False
-            root_seen.add(path)
+            # A deeper caller moves the whole subtree, so its depth is checked again.
+            root_seen[path] = depth
             reachable.add(path)
             if len(root_seen) > 51:
                 return False
@@ -372,7 +376,7 @@ class ProviderWorkflowInventory:
             return True
 
         for path in root_paths:
-            if not visit(path, 1, set(), set()):
+            if not visit(path, 1, {}, set()):
                 return False
         return reachable == set(expected_paths)
 
@@ -587,6 +591,19 @@ def _require_canonical_text(
         raise ValueError(f"{field_name} contains invalid text")
     if tuple(sorted(set(values), key=utf16_sort_key)) != values:
         raise ValueError(f"{field_name} must be canonical")
+
+
+def _require_job_timeouts(value: object, *, job_ids: tuple[str, ...]) -> None:
+    if type(value) is not tuple or any(
+        type(item) is not tuple or len(item) != 2 or type(item[1]) is not int or item[1] < 1
+        for item in value
+    ):
+        raise TypeError("job_timeout_minutes must contain exact positive limits")
+    limited = tuple(job_id for job_id, _ in value)
+    if tuple(sorted(set(limited), key=utf16_sort_key)) != limited or not set(job_ids).issuperset(
+        limited
+    ):
+        raise ValueError("job_timeout_minutes must be canonical known jobs")
 
 
 def _require_provider_job_names(

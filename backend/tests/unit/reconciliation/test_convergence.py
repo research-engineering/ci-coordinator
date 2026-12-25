@@ -7,6 +7,7 @@ import pytest
 
 from ci_coordinator.execution_orchestration.provider_signal import ProviderSignal
 from ci_coordinator.reconciliation import (
+    DEFAULT_RECONCILIATION_CONVERGENCE_POLICY,
     MAX_RECONCILIATION_DEADLINE_SECONDS,
     ConvergenceTerminalReason,
     ReconciliationClaimLost,
@@ -70,6 +71,18 @@ EMPTY_SNAPSHOT = ReconciliationSnapshot(SUBJECT, CONTRACT, 0, ())
 def test_policy_rejects_unbounded_or_incoherent_lifetimes(changes: dict[str, int]) -> None:
     with pytest.raises(ValueError):
         replace(POLICY, **changes)
+
+
+def test_shipped_attempts_outlast_the_deadline_and_a_job_with_the_default_limit() -> None:
+    policy = DEFAULT_RECONCILIATION_CONVERGENCE_POLICY
+    backoff, shortest_total = policy.initial_backoff_seconds, 0
+    for _ in range(policy.max_attempts - 1):
+        shortest_total += (backoff + 1) // 2
+        backoff = min(backoff * 2, policy.max_backoff_seconds)
+
+    assert shortest_total >= policy.deadline_seconds
+    default_job_limit, start_cleanup_gate_and_last_pause = 6 * 60 * 60, 60 * 60
+    assert policy.deadline_seconds >= default_job_limit + start_cleanup_gate_and_last_pause
 
 
 def test_state_rejects_a_deadline_beyond_the_domain_bound() -> None:

@@ -5,16 +5,27 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
-from package_b_support import PLAN_REQUEST_JOB_ID, PLAN_REQUEST_WORKFLOW_REF
+from package_b_support import (
+    PLAN_REQUEST_JOB_ID,
+    PLAN_REQUEST_WORKFLOW_REF,
+    assert_deterministic_plan,
+    make_input,
+    make_native_execution_projection,
+    make_policy,
+)
 
 from ci_coordinator.execution_orchestration import (
     TARGET_CONTROL_FILE_PATHS,
+    FullCiJobLimits,
+    ProviderSignal,
     TargetAdapterFileBinding,
     TargetExecutionRegistry,
     TargetJobBinding,
     TargetProfileBinding,
     TargetWorkflowBinding,
 )
+from ci_coordinator.planning_core import plan
+from ci_coordinator.repo_context import DiffFileChangeInput
 from ci_coordinator.runner_capacity import (
     MAX_CAPACITY_CLASS_SELECTORS,
     CapacityClassSelector,
@@ -38,6 +49,7 @@ from ci_coordinator.validation_contract import (
     ValidationCatalog,
     ValidationObligation,
 )
+from ci_coordinator.verification_core import verify
 
 NOW = datetime(2026, 7, 17, tzinfo=UTC)
 
@@ -175,6 +187,44 @@ def test_trusted_execution_inputs_admit_absent_capacity_evidence() -> None:
     inputs = TrustedExecutionInputs(_registry(), None)
 
     assert inputs.capacity_manifest is None
+    assert inputs.native_jobs == ()
+
+
+def test_trusted_execution_inputs_admit_only_unique_registered_job_limits() -> None:
+    registry = _registry()
+    path = registry.workflows[0].workflow_path
+    limits = FullCiJobLimits((), 5)
+
+    inputs = TrustedExecutionInputs(registry, None, full_ci_job_limits=((path, limits),))
+
+    assert inputs.full_ci_job_limits == ((path, limits),)
+    for value in (((path, limits),) * 2, ((".github/workflows/other.yml", limits),)):
+        with pytest.raises(ValueError, match="uniquely belong to the target registry"):
+            TrustedExecutionInputs(registry, None, full_ci_job_limits=value)
+
+
+def test_trusted_execution_inputs_admit_only_unique_registered_native_jobs() -> None:
+    planning_input = make_input(DiffFileChangeInput(path="docs/guide.md", status="modified"))
+    policy = make_policy()
+    candidate = assert_deterministic_plan(plan(planning_input, policy))
+    native = make_native_execution_projection(verify(planning_input, policy, candidate))
+    job = ProviderSignal.declared_native(
+        workflow_path=native.workflow_path, job_id="native-python-default", job_name="Python"
+    )
+    foreign = ProviderSignal.declared_native(
+        workflow_path=native.workflow_path, job_id="pr-gate", job_name="Pull Request Gate"
+    )
+
+    assert TrustedExecutionInputs(native.target_registry, None, (), (job,)).native_jobs == (job,)
+    for registry, jobs in (
+        (native.target_registry, (job, job)),
+        (native.target_registry, (foreign,)),
+        (_registry(), (job,)),
+    ):
+        with pytest.raises(ValueError, match="uniquely belong to the target registry"):
+            TrustedExecutionInputs(registry, None, (), jobs)
+    with pytest.raises(TypeError, match="exact provider signals"):
+        TrustedExecutionInputs(native.target_registry, None, (), cast(Any, [job]))
 
 
 @pytest.mark.parametrize(

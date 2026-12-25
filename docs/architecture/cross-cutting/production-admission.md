@@ -51,10 +51,18 @@ ExternalProductionEvidence(A,D,P,F,S,R,G,O) iff
   and FullCIFallbackIsBounded(F)
   and ShadowEvidenceIsNonVacuous(S)
   and UnsafeOmissionCount(S) = 0
+  and UnattributedFullCiFailureCount(S) = 0
   and RollbackSucceeded(R)
   and StableGateIdentityHolds(G)
   and OwnerApprovalIsExplicit(O)
 ```
+
+`UnattributedFullCiFailureCount(S)` counts the retained
+[`unattributed_failure`](../modules/shadow-mode.md) comparisons of the admitted
+surfaces. Such a run failed and nobody can tell whether the omission would have
+hidden the failure, so it is not an unsafe omission but also does not support
+`UnsafeOmissionCount(S) = 0`. For a sharded target, whose FullCI is one job, every
+failure of an omitted check has this form.
 
 Every conjunct is necessary. Removing any one admits a counterexample in which
 the artifact, provider, fallback, omission safety, rollback, stable gate, or
@@ -99,7 +107,11 @@ a code-delivery receipt is not external activation evidence.
 ## 3. Canonical Receipt
 
 The transfer object is one duplicate-free canonical JSON envelope with one
-trailing LF and at most 262,144 bytes:
+trailing LF, at most 262,144 bytes and at most 81 scope grants. No envelope with
+more grants fits the byte bound, and typical grants of about 3.3 KiB reach it
+after about 78 scopes. The published v2 schema cannot change and still permits
+1,024 grants; the byte bound and the reader are stricter, and a v3 schema must
+state 81. The envelope has this form:
 
 ```text
 Envelope := {
@@ -167,7 +179,10 @@ v1 envelope bytes are not accepted as a v2 receipt.
 Every evidence attestation binds the exact `admissionSubjectDigest`, has an
 observation time and positive sample count, and carries its own content digest.
 Shadow evidence additionally has a positive observation duration and exactly
-zero unsafe omissions. Scope grants are unique and canonically ordered.
+zero unsafe omissions. The envelope has no member for unattributed FullCI failures,
+and the runtime cannot check them. The issuer therefore must not attest a shadow
+window that contains one for an admitted surface. Scope grants are unique and
+canonically ordered.
 
 Workflow identity is admitted by exactly one of four non-interchangeable
 namespaces:

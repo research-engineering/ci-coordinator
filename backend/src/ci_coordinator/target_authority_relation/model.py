@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass, field
 from typing import Final, Literal, Self
 
 from ci_coordinator.config_control.contracts import RepositoryScope
@@ -11,7 +11,7 @@ from ci_coordinator.kernel.canonical_json import CanonicalJsonError, bounded_can
 from ci_coordinator.kernel.ordering import utf16_sort_key
 from ci_coordinator.kernel.strict_json import StrictJsonError, load_strict_json
 
-from ._canonical import domain_digest, encode_mapping
+from ._canonical import domain_digest
 from .limits import (
     MAX_FIELD_NAME_BYTES,
     MAX_FIELD_VALUE_BYTES,
@@ -45,13 +45,14 @@ type TargetAuthorityRowFamily = Literal[
     "workflow",
 ]
 
-TARGET_AUTHORITY_ROW_SCHEMA: Final = "ci-coordinator.target-authority-row/v1"
+TARGET_AUTHORITY_ROW_SCHEMA: Final = "ci-coordinator.target-authority-row/v2"
 TARGET_AUTHORITY_SUBJECT_SCHEMA: Final = "ci-coordinator.target-authority-subject/v1"
 TARGET_AUTHORITY_EPOCH_SCHEMA: Final = "ci-coordinator.target-authority-epoch/v1"
 TARGET_AUTHORITY_PRODUCER_SCHEMA: Final = "ci-coordinator.target-authority-producer/v1"
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _FIELD_NAME = re.compile(r"[a-z][A-Za-z0-9]{0,63}")
+_ENCODED_VALUE: Final = object()
 
 _ROW_FIELDS: Final[dict[TargetAuthorityRowFamily, tuple[frozenset[str], frozenset[str]]]] = {
     "consumer_contract_scenario": (
@@ -74,7 +75,7 @@ _ROW_FIELDS: Final[dict[TargetAuthorityRowFamily, tuple[frozenset[str], frozense
         ),
     ),
     "provider_repository": (
-        frozenset({"apiVersion", "defaultBranch", "repositoryIdentity"}),
+        frozenset({"apiVersion", "classicBranchProtection", "defaultBranch", "repositoryIdentity"}),
         frozenset(),
     ),
     "target_policy": (frozenset({"compiledPolicy"}), frozenset()),
@@ -100,17 +101,16 @@ class AuthorityField:
     state: AuthorityFieldState
     canonical_value: bytes | None = None
     reason: str | None = None
+    provenance: InitVar[object] = None
 
     @classmethod
     def present(cls, value: object) -> Self:
-        return cls(
-            "present",
-            bounded_canonical_json(
-                value,
-                max_bytes=MAX_FIELD_VALUE_BYTES,
-                resource_limits=RELATION_JSON_LIMITS,
-            ),
+        canonical_value = bounded_canonical_json(
+            value,
+            max_bytes=MAX_FIELD_VALUE_BYTES,
+            resource_limits=RELATION_JSON_LIMITS,
         )
+        return cls("present", canonical_value, provenance=_ENCODED_VALUE)
 
     @classmethod
     def not_applicable(cls) -> Self:
@@ -120,10 +120,12 @@ class AuthorityField:
     def unknown(cls, reason: str) -> Self:
         return cls("unknown", reason=reason)
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, provenance: object) -> None:
         if self.state == "present":
             if type(self.canonical_value) is not bytes or self.reason is not None:
                 raise TypeError("present authority field requires exact canonical bytes")
+            if provenance is _ENCODED_VALUE:
+                return
             try:
                 value = load_strict_json(
                     self.canonical_value,
@@ -211,6 +213,7 @@ class TargetAuthorityRow:
     semantic_owner: str
     source_locator: str
     fields: tuple[AuthorityFieldEntry, ...]
+    row_digest: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.key) is not TargetAuthorityKey:
@@ -234,19 +237,15 @@ class TargetAuthorityRow:
         for entry in self.fields:
             if entry.name in required and entry.field.state == "not_applicable":
                 raise ValueError("required target-authority field cannot be not applicable")
-        encode_mapping(self.to_mapping(), max_bytes=MAX_ROW_BYTES)
+        object.__setattr__(
+            self,
+            "row_digest",
+            domain_digest(TARGET_AUTHORITY_ROW_SCHEMA, self.to_mapping(), max_bytes=MAX_ROW_BYTES),
+        )
 
     @property
     def has_unknown(self) -> bool:
         return any(entry.field.state == "unknown" for entry in self.fields)
-
-    @property
-    def row_digest(self) -> str:
-        return domain_digest(
-            TARGET_AUTHORITY_ROW_SCHEMA,
-            self.to_mapping(),
-            max_bytes=MAX_ROW_BYTES,
-        )
 
     def to_mapping(self) -> dict[str, object]:
         return {

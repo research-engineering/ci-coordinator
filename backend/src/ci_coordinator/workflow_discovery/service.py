@@ -5,11 +5,12 @@ from __future__ import annotations
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.kernel import CanonicalJsonError, utf16_sort_key
-from ci_coordinator.workflow_discovery._validation import is_full_sha1
+from ci_coordinator.workflow_discovery._validation import MAX_REPORT_JOBS, is_full_sha1
 from ci_coordinator.workflow_discovery.adoption import assess_workflow_adoption
 from ci_coordinator.workflow_discovery.evidence import Provenance, Unknown, YamlLocation
 from ci_coordinator.workflow_discovery.graph import analyze_call_graph
 from ci_coordinator.workflow_discovery.outcomes import (
+    SnapshotAnalysisOutcome,
     WorkflowDiscoveryCompleted,
     WorkflowDiscoveryForbidden,
     WorkflowDiscoveryInvalidRequest,
@@ -18,6 +19,7 @@ from ci_coordinator.workflow_discovery.outcomes import (
 )
 from ci_coordinator.workflow_discovery.parser import parse_workflow
 from ci_coordinator.workflow_discovery.ports import (
+    WorkflowSnapshotAnalysis,
     WorkflowSnapshotReader,
 )
 from ci_coordinator.workflow_discovery.proposal import generate_proposal
@@ -35,9 +37,11 @@ class WorkflowDiscoveryService:
         *,
         authorizer: ScopeAuthorizer,
         reader: WorkflowSnapshotReader,
+        analysis: WorkflowSnapshotAnalysis,
     ) -> None:
         self._authorizer = authorizer
         self._reader = reader
+        self._analysis = analysis
 
     async def __call__(
         self,
@@ -50,20 +54,24 @@ class WorkflowDiscoveryService:
             return WorkflowDiscoveryForbidden()
         if revision is not None and not is_full_sha1(revision):
             return WorkflowDiscoveryInvalidRequest("invalid_revision")
-        snapshot = await self._reader.read(scope=scope, revision=revision)
-        if isinstance(snapshot, WorkflowDiscoveryUnavailable):
-            return snapshot
-        if not isinstance(snapshot, RepositoryWorkflowSnapshot):
-            raise TypeError("workflow snapshot reader returned an unsupported outcome")
-        return _complete(snapshot, default_branch_head=revision is None)
+        outcome: WorkflowDiscoveryOutcome
+        async with self._reader.read(scope=scope, revision=revision) as snapshot:
+            if isinstance(snapshot, WorkflowDiscoveryUnavailable):
+                outcome = snapshot
+            elif isinstance(snapshot, RepositoryWorkflowSnapshot):
+                outcome = await self._analysis(snapshot, revision is None)
+            else:
+                raise TypeError("workflow snapshot reader returned an unsupported outcome")
+        return outcome
 
 
-def _complete(
+def analyze_workflow_snapshot(
     snapshot: RepositoryWorkflowSnapshot,
-    *,
     default_branch_head: bool,
-) -> WorkflowDiscoveryOutcome:
+) -> SnapshotAnalysisOutcome:
+    """Analyze one snapshot synchronously; its CPU cost grows with source size and density."""
     parsed: list[ParsedWorkflow] = []
+    job_count = 0
     unknowns = [_source_failure_unknown(snapshot, failure) for failure in snapshot.failures]
     for source in snapshot.sources:
         outcome = parse_workflow(
@@ -75,9 +83,12 @@ def _complete(
         if isinstance(outcome, WorkflowParseFailure):
             unknowns.append(outcome.unknown)
         else:
+            job_count += len(outcome.summary.jobs)
+            if job_count > MAX_REPORT_JOBS:
+                return WorkflowDiscoveryUnavailable("report_limit_exceeded")
             parsed.append(outcome)
     parsed_tuple = tuple(sorted(parsed, key=lambda item: utf16_sort_key(item.summary.path)))
-    graph = analyze_call_graph(parsed_tuple)
+    graph = analyze_call_graph(parsed_tuple, (item.path for item in snapshot.source_identities))
     facts = tuple(
         sorted(
             (*graph.facts, *(fact for workflow in parsed_tuple for fact in workflow.facts)),

@@ -169,7 +169,7 @@ production_admission_key_id: bounded signing authority identity
 production_admission_public_key_pem: bounded redacted trust input
 deployed_artifact_digest: lowercase SHA-256 artifact identity
 environment_id: canonical bounded environment identity
-enforcement_scope_allowlist: non-empty subset of control_plane_scope_allowlist
+enforcement_scope_allowlist: non-empty subset of control_plane_scope_allowlist, at most 81 scopes
 ```
 
 These fields are necessary inputs to production-admission verification; they

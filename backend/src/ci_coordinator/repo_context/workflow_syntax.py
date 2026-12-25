@@ -12,6 +12,7 @@ from ruamel.yaml.error import YAMLError
 from ruamel.yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from ci_coordinator.kernel import utf16_sort_key
+from ci_coordinator.kernel.yaml_core_profile import use_yaml_core_profile
 from ci_coordinator.repo_context.runner_selector import (
     StaticRunnerSelector,
     WorkflowJobRunnerSelector,
@@ -44,6 +45,8 @@ _EXPRESSION_BARE_CONTEXT: Final = re.compile(
     re.ASCII | re.IGNORECASE,
 )
 _CONTAINER_DIGEST: Final = re.compile(r".+@sha256:[0-9a-f]{64}")
+_LITERAL_MINUTES: Final = re.compile(r"[1-9][0-9]{0,5}")
+_DEFAULT_JOB_TIMEOUT_MINUTES: Final = 360
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +61,7 @@ class _WorkflowNodeProjection:
     declares_workflow_environment: bool
     declares_workflow_defaults: bool
     job_runner_selectors: tuple[WorkflowJobRunnerSelector, ...]
+    job_timeout_minutes: tuple[tuple[str, int], ...]
 
 
 class _WorkflowConstructor(SafeConstructor):
@@ -89,9 +93,13 @@ def parse_workflow_capability(
         yaml.version = (1, 2)
         yaml.allow_duplicate_keys = False
         yaml.max_depth = _MAX_WORKFLOW_DEPTH
+        use_yaml_core_profile(yaml)
         yaml.Constructor = _WorkflowConstructor
         constructor = cast(_WorkflowConstructor, yaml.constructor)
-        loaded = yaml.load(text)
+        try:
+            loaded = yaml.load(text)
+        except (AssertionError, LookupError) as error:
+            raise ValueError("workflow YAML declares an unsupported version") from error
         projection = constructor.node_projection
         if projection is None or type(loaded) is not dict or type(loaded.get("jobs")) is not dict:
             return None
@@ -112,6 +120,7 @@ def parse_workflow_capability(
             declares_workflow_environment=projection.declares_workflow_environment,
             declares_workflow_defaults=projection.declares_workflow_defaults,
             job_runner_selectors=projection.job_runner_selectors,
+            job_timeout_minutes=projection.job_timeout_minutes,
         )
     except (MemoryError, RecursionError, TypeError, ValueError, YAMLError):
         return None
@@ -138,6 +147,7 @@ def _workflow_node_projection(root: Node) -> _WorkflowNodeProjection:
         declares_workflow_environment="env" in root_fields,
         declares_workflow_defaults="defaults" in root_fields,
         job_runner_selectors=_job_runner_selectors(job_fields),
+        job_timeout_minutes=_job_timeout_minutes(job_fields),
     )
 
 
@@ -243,6 +253,32 @@ def _job_runner_selectors(
     return tuple(sorted(selectors, key=lambda item: utf16_sort_key(item.job_id)))
 
 
+def _job_timeout_minutes(jobs: dict[str, Node]) -> tuple[tuple[str, int], ...]:
+    """Project jobs whose time limit is fixed by this revision: a literal or the default."""
+    limits: list[tuple[str, int]] = []
+    for job_id, job_node in jobs.items():
+        if not isinstance(job_node, MappingNode):
+            raise ValueError("workflow job declaration must be a mapping")
+        fields = _mapping_fields(job_node)
+        # The jobs of a called workflow have their own limits.
+        minutes = None if "uses" in fields else _static_timeout(fields.get("timeout-minutes"))
+        if minutes is not None:
+            limits.append((job_id, minutes))
+    return tuple(sorted(limits, key=lambda item: utf16_sort_key(item[0])))
+
+
+def _static_timeout(node: Node | None) -> int | None:
+    if node is None:
+        return _DEFAULT_JOB_TIMEOUT_MINUTES
+    if (
+        not isinstance(node, ScalarNode)
+        or node.tag != f"{_CORE_TAG_PREFIX}int"
+        or _LITERAL_MINUTES.fullmatch(node.value) is None
+    ):
+        return None
+    return int(node.value)
+
+
 def _static_runner_selector(node: Node | None) -> StaticRunnerSelector | None:
     if not isinstance(node, MappingNode):
         labels = _static_runner_labels(node)
@@ -307,7 +343,7 @@ def _local_reusable_workflow_paths(jobs: dict[str, Node]) -> tuple[str, ...]:
             if not _is_immutable_external_reusable_workflow(uses.value):
                 raise ValueError("external reusable workflow target must use an immutable revision")
             continue
-        if not is_workflow_path(path):
+        if "@" in path or not is_workflow_path(path):
             raise ValueError("local reusable workflow target is invalid")
         paths.add(path)
     return tuple(sorted(paths, key=utf16_sort_key))

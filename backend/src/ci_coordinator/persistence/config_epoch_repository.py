@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from typing import Literal, cast
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import exists, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -198,6 +199,9 @@ class _PostgresConfigEpochRepository:
             return _active_snapshot(active, row)
         except StoredConfigEpochInadmissible:
             return InadmissibleActiveConfigEpoch(active)
+        except PersistenceInvariantViolation:
+            self._mark_rollback_required()
+            raise
 
     async def _load_active_row(
         self,
@@ -210,13 +214,39 @@ class _PostgresConfigEpochRepository:
                 select(
                     active_config_epochs.c.epoch_id.label("active_epoch_id"),
                     active_config_epochs.c.revision,
+                    audit_events.c.created_at.label("activated_at"),
                     *config_epochs.c,
                 )
-                .join(
-                    config_epochs,
-                    (active_config_epochs.c.installation_id == config_epochs.c.installation_id)
-                    & (active_config_epochs.c.repository_id == config_epochs.c.repository_id)
-                    & (active_config_epochs.c.epoch_id == config_epochs.c.epoch_id),
+                .select_from(
+                    active_config_epochs.join(
+                        config_epochs,
+                        (active_config_epochs.c.installation_id == config_epochs.c.installation_id)
+                        & (active_config_epochs.c.repository_id == config_epochs.c.repository_id)
+                        & (active_config_epochs.c.epoch_id == config_epochs.c.epoch_id),
+                    )
+                    .outerjoin(
+                        config_epoch_activations,
+                        (
+                            config_epoch_activations.c.installation_id
+                            == active_config_epochs.c.installation_id
+                        )
+                        & (
+                            config_epoch_activations.c.repository_id
+                            == active_config_epochs.c.repository_id
+                        )
+                        & (
+                            config_epoch_activations.c.result_revision
+                            == active_config_epochs.c.revision
+                        )
+                        & (
+                            config_epoch_activations.c.target_epoch_id
+                            == active_config_epochs.c.epoch_id
+                        ),
+                    )
+                    .outerjoin(
+                        audit_events,
+                        audit_events.c.audit_event_id == config_epoch_activations.c.audit_event_id,
+                    )
                 )
                 .where(
                     active_config_epochs.c.installation_id == scope.installation_id,
@@ -357,7 +387,10 @@ class _PostgresConfigEpochRepository:
                 return ConfigEpochActivationOperationConflict(existing=existing)
 
             target = await self._load_draft(command.target_epoch_id, scope=command.scope)
-            if target is None:
+            if target is None or (
+                command.mutation_kind == "rollback"
+                and not await self._was_activated(command.scope, target.epoch_id)
+            ):
                 return ConfigEpochActivationTargetUnavailable()
             previous = await self._load_active_for_update(command.scope)
             if not _revision_matches(previous, command.expected_revision):
@@ -543,6 +576,18 @@ class _PostgresConfigEpochRepository:
             epoch_id=_required_string(fields, "epoch_id"),
             revision=_required_int(fields, "revision"),
         )
+
+    async def _was_activated(self, scope: RepositoryScope, epoch_id: str) -> bool:
+        result = await self._connection.scalar(
+            select(
+                exists().where(
+                    config_epoch_activations.c.installation_id == scope.installation_id,
+                    config_epoch_activations.c.repository_id == scope.repository_id,
+                    config_epoch_activations.c.target_epoch_id == epoch_id,
+                )
+            )
+        )
+        return result is True
 
     async def _load_activation(
         self,
@@ -742,7 +787,16 @@ def _active_snapshot(
     active: ActiveConfigEpoch,
     row: Mapping[str, object],
 ) -> ActiveConfigEpochSnapshot:
-    return ActiveConfigEpochSnapshot(active=active, draft=_draft_from_row(row))
+    draft = _draft_from_row(row)
+    try:
+        activated_at = _optional_string(row, "activated_at")
+        return ActiveConfigEpochSnapshot(
+            active=active,
+            draft=draft,
+            activated_at=None if activated_at is None else datetime.fromisoformat(activated_at),
+        )
+    except (ValueError, TypeError) as error:
+        raise PersistenceInvariantViolation("stored active config epoch is invalid") from error
 
 
 def _summary_from_row(row: Mapping[str, object], scope: RepositoryScope) -> ConfigEpochSummary:

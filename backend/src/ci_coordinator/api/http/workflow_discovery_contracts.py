@@ -134,11 +134,14 @@ class CallEdgeResponse(ProjectedResponseModel):
     status: Literal[
         "resolved",
         "missing",
+        "not_analyzed",
+        "not_callable",
         "remote",
         "dynamic",
         "invalid",
         "cycle",
         "depth_exceeded",
+        "unique_limit_exceeded",
     ]
     target_path: str | None
     remote_ref: str | None

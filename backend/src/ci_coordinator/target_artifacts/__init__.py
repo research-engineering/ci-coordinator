@@ -16,7 +16,6 @@ from ci_coordinator.target_artifacts.source_codec import (
     parse_target_artifacts_source,
 )
 from ci_coordinator.target_artifacts.trust_root import (
-    PLAN_TRUST_ROOT_FILENAME,
     check_plan_trust_root,
     render_plan_trust_root,
     write_plan_trust_root,
@@ -24,7 +23,6 @@ from ci_coordinator.target_artifacts.trust_root import (
 from ci_coordinator.target_artifacts.workflow import check_artifacts, write_artifacts
 
 __all__ = [
-    "PLAN_TRUST_ROOT_FILENAME",
     "DependencyGraphDefinition",
     "GeneratorIdentity",
     "ManifestTestDefinition",

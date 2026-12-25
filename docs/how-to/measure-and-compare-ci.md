@@ -111,10 +111,15 @@ ci-coordinator-target-artifacts check-reporter \
   --output .ci-coordinator/measure.py
 ```
 
-The generated Python file uses the standard library only. Consumer jobs do not
-check out or install the service. Review and commit this optional artifact
-through the repository's normal workflow-change process; the existing four
-control artifacts remain unchanged.
+The generated Python file uses the standard library only and needs Python 3.11
+or newer. An older interpreter, such as the system Python 3.10 of the
+`ubuntu-22.04` runner image, fails before it starts the wrapped command, so the
+check itself does not run. Install a supported version in the job first, for
+example with `actions/setup-python`.
+
+Consumer jobs do not check out or install the service. Review and commit this
+optional artifact through the repository's normal workflow-change process; the
+existing four control artifacts remain unchanged.
 
 ## 3. Measure A Command
 

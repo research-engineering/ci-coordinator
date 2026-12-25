@@ -64,7 +64,11 @@ def test_existing_lexical_projection_and_control_hash_are_unchanged(
 ) -> None:
     capability = _capability(runs_on, condition)
     expected_projection = {
-        "job": {"if": condition, "runs-on": raw_runs_on, "env": {"LIMIT": 1000, "BITS": 5}}
+        "job": {
+            "if": condition,
+            "runs-on": raw_runs_on,
+            "env": {"LIMIT": "1_000", "BITS": "0b101"},
+        }
     }
     expected_hash = sha256(
         json.dumps(expected_projection, sort_keys=True, separators=(",", ":")).encode()

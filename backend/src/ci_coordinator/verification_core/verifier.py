@@ -210,7 +210,7 @@ def _full_ci_fallback_plan(
     repo_epoch_hash = hash_object(input.repo_epoch.to_identity_mapping())
     identity = {
         "schemaVersion": "deterministic-plan/v1",
-        "plannerVersion": "planning-core/v1",
+        "plannerVersion": "planning-core/v2",
         "configEpochId": input.policy.epoch_id,
         "repoEpochHash": repo_epoch_hash,
         "inputHash": input.input_hash,
@@ -228,7 +228,7 @@ def _full_ci_fallback_plan(
     return DeterministicPlan(
         plan_id="dynamic_ci_plan_" + hash_object(identity)[:32],
         schema_version="deterministic-plan/v1",
-        planner_version="planning-core/v1",
+        planner_version="planning-core/v2",
         config_epoch_id=input.policy.epoch_id,
         repo_epoch_hash=repo_epoch_hash,
         input_hash=input.input_hash,

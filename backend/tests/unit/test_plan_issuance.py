@@ -586,7 +586,7 @@ def test_python_envelope_preserves_unsupported_version_diagnostics(field: str) -
 
 
 def test_python_envelope_preserves_public_key_type_diagnostic() -> None:
-    envelope, _public_key = _independently_signed_envelope()
+    envelope, ed25519_key = _independently_signed_envelope()
     public_key = (
         ec.generate_private_key(ec.SECP256R1())
         .public_key()
@@ -600,10 +600,34 @@ def test_python_envelope_preserves_public_key_type_diagnostic() -> None:
     )
     assert (
         verify_signed_plan(
+            envelope,
+            # The algorithm identifier 1.2.3.4 names no key algorithm.
+            public_key_pem=ed25519_key.replace(b"K2Vw", b"KgME", 1),
+            expected_key_id="vector-key",
+            clock=FixedClock(NOW),
+        )
+        == "signed_plan_public_key_invalid"
+    )
+    assert (
+        verify_signed_plan(
             envelope, public_key_pem=b"not PEM", expected_key_id="vector-key", clock=FixedClock(NOW)
         )
         == "signed_plan_signature_invalid"
     )
+
+
+def test_signer_reports_an_unsupported_key_algorithm_as_an_invalid_key() -> None:
+    private_key = Ed25519PrivateKey.generate().private_bytes(
+        Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+    )
+    with pytest.raises(ValueError, match="signed plan key must be Ed25519"):
+        SignedPlanSigner(
+            key_id="test-key",
+            # The algorithm identifier 1.2.3.4 names no key algorithm.
+            private_key_pem=private_key.replace(b"K2Vw", b"KgME", 1),
+            ttl_seconds=60,
+            clock=FixedClock(NOW),
+        )
 
 
 @pytest.mark.parametrize("ttl_seconds", [0, 301, 3600, True])

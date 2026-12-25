@@ -1,4 +1,10 @@
 from ci_coordinator.kernel.path_patterns import (
+    PathMatchLimitExceeded as PathMatchLimitExceeded,
+)
+from ci_coordinator.kernel.path_patterns import (
+    PathPatternMatcher as PathPatternMatcher,
+)
+from ci_coordinator.kernel.path_patterns import (
     is_safe_relative_path as is_safe_relative_path,
 )
 from ci_coordinator.kernel.path_patterns import (

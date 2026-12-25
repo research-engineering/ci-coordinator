@@ -234,11 +234,8 @@ def _manifest_entries(
                     blob.sha256,
                 )
             )
-    expected_tree_paths = {entry.path for entry in entries if entry.object_type == "tree"}
-    retained_nested_tree_paths = {
-        tree.path for tree in trees if tree.path.startswith(f"{_WORKFLOWS_ROOT}/")
-    }
-    if expected_tree_paths != retained_nested_tree_paths or expected_blob_paths != set(blob_index):
+    # The root and `.github` trees only prove the path to the traversed subtree.
+    if {"", ".github", *visited} != set(tree_index) or expected_blob_paths != set(blob_index):
         raise WorkflowAuthorityError(
             "incomplete_workflow_traversal",
             "retained workflow evidence has missing or unreachable descendants",

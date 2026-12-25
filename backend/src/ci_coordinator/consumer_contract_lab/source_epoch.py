@@ -334,9 +334,11 @@ def prepare_consumer_contract(
         registry,
         workflow_contents=workflow_contents,
         revision_sha=execution_authority.coordinate,
+        profile_workflow_path=profile.workflow_path,
+        profile_events=profile.event_surface,
     ):
         raise ConsumerContractSourceError(
-            "target workflow semantics do not match the execution registry"
+            "target workflow semantics do not match the execution registry and profile events"
         )
     return PreparedConsumerContract(
         coordinator_root=coordinator,

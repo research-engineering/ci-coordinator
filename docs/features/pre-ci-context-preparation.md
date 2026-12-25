@@ -71,6 +71,7 @@ Reusable(entry, request, policy, now) :=
   and entry.acquisition_started <= now < entry.expires_at
   and CurrentRepositoryIdentityMatches(request)
   and CurrentPullRequestRangeMatchesIfApplicable(request)
+  and GraphBytesAt(request.execution) = entry.graph_bytes
 ```
 
 Capture acquisition time before the first preparation read using one injected
@@ -85,6 +86,11 @@ current PR number/base/head. The ordinary miss path keeps the existing mutable
 pagination before/after checks and immutable comparison. A hit does not page
 mutable PR files: their already admitted immutable comparison remains bound to
 the same exact range, while a fresh PR observation rejects a changed range.
+
+Preparation cannot know the execution commit. The entry keeps the SHA-256 of
+its graph bytes, and a request whose execution commit differs from its head
+reads the graph there once and compares it. Another or unavailable graph
+returns a FullCI-invalidating context without repeating the acquisition.
 
 The GitHub adapter receives a run-independent epoch for preparation; it must
 not fabricate a `PlanRequest`, workflow run ID, execution SHA or OIDC identity.

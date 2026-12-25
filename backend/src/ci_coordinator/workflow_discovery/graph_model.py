@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal, Self
 
 from ci_coordinator.kernel import hash_object, utf16_sort_key
 from ci_coordinator.workflow_discovery._validation import (
     MAX_CALL_EDGES,
+    MAX_REMOTE_REF_BYTES,
     MAX_TEXT_BYTES,
     require_exact_tuple,
     require_identifier,
@@ -25,11 +27,14 @@ type CallKind = Literal["local", "remote", "dynamic", "unknown"]
 type CallStatus = Literal[
     "resolved",
     "missing",
+    "not_analyzed",
+    "not_callable",
     "remote",
     "dynamic",
     "invalid",
     "cycle",
     "depth_exceeded",
+    "unique_limit_exceeded",
 ]
 
 
@@ -88,23 +93,31 @@ class CallEdge:
         require_identifier(self.edge_id, "edge:", "call edge id")
         require_workflow_path(self.caller_workflow_path)
         require_text(self.caller_job_id, "caller job id", maximum_bytes=128)
-        require_text(self.uses, "call coordinate", maximum_bytes=MAX_TEXT_BYTES)
+        require_text(
+            self.uses,
+            "call coordinate",
+            maximum_bytes=MAX_TEXT_BYTES,
+            allow_surrounding_whitespace=True,
+        )
         if self.kind not in {"local", "remote", "dynamic", "unknown"}:
             raise ValueError("call kind is not admitted")
         if self.status not in {
             "resolved",
             "missing",
+            "not_analyzed",
+            "not_callable",
             "remote",
             "dynamic",
             "invalid",
             "cycle",
             "depth_exceeded",
+            "unique_limit_exceeded",
         }:
             raise ValueError("call status is not admitted")
         if self.target_path is not None:
             require_workflow_path(self.target_path)
         if self.remote_ref is not None:
-            require_text(self.remote_ref, "remote ref", maximum_bytes=256)
+            require_text(self.remote_ref, "remote ref", maximum_bytes=MAX_REMOTE_REF_BYTES)
         if self.remote_ref_immutable is not None and type(self.remote_ref_immutable) is not bool:
             raise TypeError("remote ref immutability must be an exact boolean or absent")
         if type(self.provenance) is not Provenance:
@@ -165,12 +178,19 @@ class GraphAnalysis:
         require_canonical_evidence(self.facts, self.unknowns)
         if type(self.local_graph_closed) is not bool:
             raise TypeError("local graph closure must be an exact boolean")
-        expected_closed = all(
-            edge.kind == "remote" or (edge.kind == "local" and edge.status == "resolved")
-            for edge in self.edges
-        )
-        if self.local_graph_closed != expected_closed:
+        if self.local_graph_closed and not call_graph_is_closed(self.edges, self.unknowns):
             raise ValueError("local graph closure must be derived from every call edge")
+
+
+def call_graph_is_closed(edges: tuple[CallEdge, ...], unknowns: Iterable[Unknown]) -> bool:
+    """Whether every declared call is known and the provider can start it.
+
+    Remote targets stay explicit unknowns. A declared `uses` value that evidence cannot
+    retain has no edge, so only its `job.uses` unknown shows the call.
+    """
+    return all(edge.status in {"remote", "resolved"} for edge in edges) and all(
+        unknown.field != "job.uses" for unknown in unknowns
+    )
 
 
 def _call_edge_id(
@@ -231,7 +251,7 @@ def _call_edge_projection(
 def _require_call_shape(edge: CallEdge) -> None:
     if edge.kind == "remote":
         if (
-            edge.status != "remote"
+            edge.status not in {"remote", "unique_limit_exceeded"}
             or edge.target_path is not None
             or edge.remote_ref is None
             or edge.remote_ref_immutable is None
@@ -242,7 +262,16 @@ def _require_call_shape(edge: CallEdge) -> None:
             edge.target_path is None
             or edge.remote_ref is not None
             or edge.remote_ref_immutable is not None
-            or edge.status not in {"resolved", "missing", "cycle", "depth_exceeded"}
+            or edge.status
+            not in {
+                "resolved",
+                "missing",
+                "not_analyzed",
+                "not_callable",
+                "cycle",
+                "depth_exceeded",
+                "unique_limit_exceeded",
+            }
         ):
             raise ValueError("local call edge shape is inconsistent")
     elif edge.kind == "dynamic":

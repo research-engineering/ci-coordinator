@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from itertools import chain
 from typing import Final
 
 from ci_coordinator.kernel import utf16_sort_key
+from ci_coordinator.workflow_discovery._validation import is_within_text_bound
 from ci_coordinator.workflow_discovery._yaml_nodes import (
     YamlMapping,
     YamlNode,
@@ -14,7 +17,6 @@ from ci_coordinator.workflow_discovery._yaml_nodes import (
     YamlSequence,
     contains_expression,
     scalar_text,
-    walk_scalars,
 )
 from ci_coordinator.workflow_discovery.summary import (
     ConcurrencySummary,
@@ -24,7 +26,8 @@ from ci_coordinator.workflow_discovery.summary import (
     StepSummary,
 )
 
-_SECRET_NAME = re.compile(r"(?<![A-Za-z0-9_])secrets\.([A-Za-z_][A-Za-z0-9_]*)")
+_SECRET_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+_EXPRESSION_TOKEN = re.compile(rf"'[^']*'|{_SECRET_NAME.pattern}|\S")
 _LITERAL_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
 PROPOSAL_EVENT_ACTIONS: Final = (
     ("merge_group", ("checks_requested",)),
@@ -37,13 +40,47 @@ _DEFAULT_EVENT_ACTIONS: Final = {
     "pull_request": ("opened", "reopened", "synchronize"),
     "push": (),
 }
+# Declared keys with their own predicate or a plain value, with the admitted keys of each
+# nested mapping. Every other declared key becomes an explicit unknown.
+type ProjectedKeys = Mapping[str, frozenset[str] | None]
+_CONCURRENCY_KEYS: Final = frozenset({"cancel-in-progress", "group"})
+WORKFLOW_PROJECTED_KEYS: Final[ProjectedKeys] = {
+    "concurrency": _CONCURRENCY_KEYS,
+    **dict.fromkeys(("env", "jobs", "name", "on", "permissions", "run-name")),
+}
+JOB_PROJECTED_KEYS: Final[ProjectedKeys] = {
+    "concurrency": _CONCURRENCY_KEYS,
+    "container": frozenset({"env", "image"}),
+    "environment": frozenset({"name", "url"}),
+    "steps": frozenset({"env", "id", "if", "name", "run", "uses", "with"}),
+    "strategy": frozenset({"matrix"}),
+    **dict.fromkeys(("env", "if", "name", "needs", "outputs", "permissions", "runs-on")),
+    **dict.fromkeys(("secrets", "services", "timeout-minutes", "uses", "with")),
+}
 
 
 @dataclass(frozen=True, slots=True)
 class StepProjection:
     steps: tuple[StepSummary, ...] | None
-    reason: str | None
-    dynamic_uses: bool
+    reason: str | None = None
+    dynamic_uses: bool = False
+    failed_node: YamlNode | None = None
+
+
+def static_name(node: YamlNode | None) -> str | None:
+    """Return the exact declared name, which may be empty or have surrounding whitespace."""
+    value = scalar_text(node)
+    if value is None or contains_expression(value) or not is_within_text_bound(value):
+        return None
+    return value
+
+
+def _is_static_text(value: str) -> bool:
+    return bool(value) and not contains_expression(value) and is_within_text_bound(value)
+
+
+def _is_key_text(value: str) -> bool:
+    return bool(value) and value == value.strip() and len(value.encode("utf-8")) <= 128
 
 
 def triggers(node: YamlNode | None) -> tuple[tuple[str, ...] | None, str | None]:
@@ -62,7 +99,7 @@ def triggers(node: YamlNode | None) -> tuple[tuple[str, ...] | None, str | None]
         values = [key for key, _ in node.entries]
     else:
         return None, "trigger_missing" if node is None else "unsupported_trigger_syntax"
-    if not values or any(not value or contains_expression(value) for value in values):
+    if not values or not all(map(_is_static_text, values)):
         return None, "dynamic_or_empty_trigger"
     return tuple(sorted(set(values), key=utf16_sort_key)), None
 
@@ -160,7 +197,7 @@ def permissions(
     entries: list[PermissionEntry] = []
     for name, value in node.entries:
         level = scalar_text(value)
-        if level is None or contains_expression(level) or level not in {"none", "read", "write"}:
+        if level not in {"none", "read", "write"} or not _is_key_text(name):
             return None, "dynamic_or_unsupported_permission"
         entries.append(PermissionEntry(name, level))
     return (
@@ -180,6 +217,8 @@ def concurrency(
     if isinstance(node, YamlScalar) and type(node.value) is str:
         if contains_expression(node.value):
             return None, "dynamic_concurrency"
+        if not _is_static_text(node.value):
+            return None, "dynamic_or_unsupported_concurrency"
         return ConcurrencySummary(node.value, None), None
     if not isinstance(node, YamlMapping):
         return None, "unsupported_concurrency_syntax"
@@ -189,7 +228,7 @@ def concurrency(
     cancel = cancel_node.value if isinstance(cancel_node, YamlScalar) else None
     if (
         group is None
-        or contains_expression(group)
+        or not _is_static_text(group)
         or (cancel_node is not None and type(cancel) is not bool)
     ):
         return None, "dynamic_or_unsupported_concurrency"
@@ -217,7 +256,7 @@ def text_set(
         values = raw
     else:
         return None, "unsupported_sequence_syntax"
-    if any(not value or contains_expression(value) for value in values):
+    if not all(map(_is_static_text, values)):
         return None, "dynamic_sequence_value"
     return tuple(sorted(set(values), key=utf16_sort_key)), None
 
@@ -240,37 +279,42 @@ def matrix(
             and type(item.value) in {type(None), bool, int, float, str}
         )
         if len(scalars) != len(value.items) or any(
-            type(item) is str and contains_expression(item) for item in scalars
+            type(item) is str and (contains_expression(item) or not is_within_text_bound(item))
+            for item in scalars
         ):
             return None, "dynamic_or_structured_matrix_value"
+        if not _is_key_text(name) or not 1 <= len(scalars) <= 256:
+            return None, "unsupported_matrix_dimension"
         dimensions.append(MatrixDimension(name, scalars))
     return tuple(sorted(dimensions, key=lambda item: utf16_sort_key(item.name))), None
 
 
 def steps(node: YamlNode | None) -> StepProjection:
     if node is None:
-        return StepProjection((), None, False)
+        return StepProjection(())
     if not isinstance(node, YamlSequence):
-        return StepProjection(None, "unsupported_steps_syntax", False)
+        return StepProjection(None, "unsupported_steps_syntax", failed_node=node)
     result: list[StepSummary] = []
     dynamic_uses = False
     for index, item in enumerate(node.items):
         if not isinstance(item, YamlMapping):
-            return StepProjection(None, "unsupported_step_syntax", False)
+            return StepProjection(None, "unsupported_step_syntax", failed_node=item)
         name_node = item.get("name")
         name = scalar_text(name_node)
-        if name_node is not None and name is None:
-            return StepProjection(None, "unsupported_step_name", False)
+        if name_node is not None and (name is None or not is_within_text_bound(name)):
+            return StepProjection(None, "unsupported_step_name", failed_node=name_node)
         uses_node = item.get("uses")
         uses = scalar_text(uses_node)
-        if uses_node is not None and uses is None:
-            return StepProjection(None, "unsupported_step_uses", False)
+        if uses_node is not None and (not uses or not is_within_text_bound(uses)):
+            return StepProjection(None, "unsupported_step_uses", failed_node=uses_node)
         uses_dynamic = uses is not None and contains_expression(uses)
         dynamic_uses = dynamic_uses or uses_dynamic
         condition_node = item.get("if")
         condition = scalar_text(condition_node)
-        if condition_node is not None and condition is None:
-            return StepProjection(None, "unsupported_step_condition", False)
+        if condition_node is not None and (
+            condition is None or not is_within_text_bound(condition)
+        ):
+            return StepProjection(None, "unsupported_step_condition", failed_node=condition_node)
         result.append(
             StepSummary(
                 index=index,
@@ -281,7 +325,7 @@ def steps(node: YamlNode | None) -> StepProjection:
                 condition=condition,
             )
         )
-    return StepProjection(tuple(result), None, dynamic_uses)
+    return StepProjection(tuple(result), dynamic_uses=dynamic_uses)
 
 
 def environment(node: YamlNode | None) -> tuple[str | None, str | None]:
@@ -290,32 +334,117 @@ def environment(node: YamlNode | None) -> tuple[str | None, str | None]:
     value = scalar_text(node)
     if isinstance(node, YamlMapping):
         value = scalar_text(node.get("name"))
-    if value is None or contains_expression(value):
+    if value is None or not _is_static_text(value):
         return None, "dynamic_or_unsupported_environment"
     return value, None
+
+
+def container(node: YamlNode | None) -> tuple[str | None, str | None]:
+    if node is None:
+        return None, None
+    value = scalar_text(node.get("image") if isinstance(node, YamlMapping) else node)
+    if value is None or not _is_static_text(value):
+        return None, "dynamic_or_unsupported_container"
+    return value, None
+
+
+def unprojected_keys(
+    node: YamlMapping,
+    projected: ProjectedKeys,
+) -> tuple[tuple[str, YamlNode], ...]:
+    """Return each declared key without a predicate as its dotted path and first location."""
+    found: dict[str, YamlNode] = {}
+    for key, value in node.entries:
+        if key not in projected:
+            found[key] = value
+        elif (admitted := projected[key]) is not None:
+            for item in value.items if isinstance(value, YamlSequence) else (value,):
+                for nested_key, nested in item.entries if isinstance(item, YamlMapping) else ():
+                    if nested_key not in admitted:
+                        found.setdefault(f"{key}.{nested_key}", nested)
+    return tuple(sorted(found.items(), key=lambda item: utf16_sort_key(item[0])))
 
 
 def service_ids(node: YamlNode | None) -> tuple[tuple[str, ...] | None, str | None]:
     if node is None:
         return (), None
-    if not isinstance(node, YamlMapping):
+    if not isinstance(node, YamlMapping) or not all(
+        _is_static_text(key) for key, _ in node.entries
+    ):
         return None, "unsupported_services_syntax"
     return tuple(sorted((key for key, _ in node.entries), key=utf16_sort_key)), None
 
 
-def secret_names(node: YamlNode) -> tuple[tuple[str, ...] | None, str | None]:
+def secret_names(
+    node: YamlNode,
+    *,
+    jobs: tuple[YamlNode, ...],
+) -> tuple[tuple[str, ...] | None, str | None]:
+    """Prove the names only if every use of the context by the node and its jobs is static."""
     names: set[str] = set()
-    unresolved = False
-    for scalar in walk_scalars(node, skip_mapping_keys=frozenset({"run"})):
-        if type(scalar.value) is not str:
-            continue
-        names.update(_SECRET_NAME.findall(scalar.value))
-        if "secrets[" in scalar.value or "secrets.*" in scalar.value:
-            unresolved = True
-    if isinstance(node, YamlMapping):
-        secrets_node = node.get("secrets")
-        if isinstance(secrets_node, YamlScalar) and secrets_node.value == "inherit":
-            unresolved = True
+    unresolved = any(
+        isinstance(job, YamlMapping) and scalar_text(job.get("secrets")) == "inherit"
+        for job in jobs
+    )
+    for expression in chain(_expressions(node), *map(_bare_conditions, jobs)):
+        for name in (None,) if expression is None else _secret_references(expression):
+            if name is None:
+                unresolved = True
+            else:
+                names.add(name)
     if unresolved:
         return None, "dynamic_or_inherited_secret_names"
     return tuple(sorted(names, key=utf16_sort_key)), None
+
+
+def _expressions(node: YamlNode) -> Iterator[str | None]:
+    """Yield each delimited expression source below a node, or None where one is not closed."""
+    if isinstance(node, YamlScalar):
+        if type(node.value) is str:
+            yield from _delimited_expressions(node.value)
+    elif isinstance(node, YamlSequence):
+        for item in node.items:
+            yield from _expressions(item)
+    elif isinstance(node, YamlMapping):
+        for key, value in node.entries:
+            yield from _delimited_expressions(key)
+            yield from _expressions(value)
+
+
+def _bare_conditions(job: YamlNode) -> Iterator[str]:
+    """Yield the conditions of a job and its steps, which are expressions without delimiters."""
+    steps = job.get("steps") if isinstance(job, YamlMapping) else None
+    for owner in (job, *(steps.items if isinstance(steps, YamlSequence) else ())):
+        condition = scalar_text(owner.get("if")) if isinstance(owner, YamlMapping) else None
+        if condition is not None and not contains_expression(condition):
+            yield condition
+
+
+def _delimited_expressions(text: str) -> Iterator[str | None]:
+    start = text.find("${{")
+    while start >= 0:
+        end = start + 3
+        quoted = False
+        while quoted or not text.startswith("}}", end):
+            if end >= len(text):
+                yield None
+                return
+            quoted ^= text[end] == "'"
+            end += 1
+        yield text[start + 3 : end]
+        start = text.find("${{", end + 2)
+
+
+def _secret_references(expression: str) -> Iterator[str | None]:
+    """Yield the static name of each secrets-context use, or None for any other use."""
+    tokens = ("", *_EXPRESSION_TOKEN.findall(expression), "", "", "")
+    for index, token in enumerate(tokens):
+        if token.lower() != "secrets" or tokens[index - 1] == ".":
+            continue
+        name = ""
+        if tokens[index + 1] == ".":
+            name = tokens[index + 2]
+        elif tokens[index + 1] == "[" and tokens[index + 3] == "]":
+            literal = tokens[index + 2]
+            name = literal[1:-1] if literal.startswith("'") else ""
+        yield name if _SECRET_NAME.fullmatch(name) else None

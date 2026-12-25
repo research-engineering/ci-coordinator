@@ -5,14 +5,24 @@ from datetime import UTC, datetime
 from typing import Never
 
 import pytest
-from package_b_support import make_input, make_policy
+from package_b_support import (
+    NATIVE_WORKFLOW_PATH,
+    make_input,
+    make_job_per_witness_catalog,
+    make_native_workflow_target,
+    make_policy,
+)
 from planning_command_support import dynamic_plan_command as _command
 
-from ci_coordinator.app.reconciliation_registration import DurableReconciliationRegistrar
-from ci_coordinator.execution_orchestration.provider_signal import ProviderSignal
+from ci_coordinator.app.reconciliation_registration import (
+    DurableReconciliationRegistrar,
+    bind_observed_omissions,
+)
+from ci_coordinator.execution_orchestration import FullCiJobLimits, ProviderSignal
 from ci_coordinator.kernel import hash_object
 from ci_coordinator.planning_core import DeterministicPlan, plan
 from ci_coordinator.reconciliation import (
+    OmittedSignalJobs,
     ReconciliationAttemptClaim,
     ReconciliationContract,
     ReconciliationResult,
@@ -23,10 +33,13 @@ from ci_coordinator.reconciliation import (
 )
 from ci_coordinator.reconciliation.observation import SignalObservation
 from ci_coordinator.repo_context import DiffFileChangeInput
+from ci_coordinator.validation_contract import ValidationCatalog
 from ci_coordinator.verification_core import VerifiedPlan, verify
 
 NOW = datetime(2026, 7, 15, tzinfo=UTC)
 ROLLOUT_PROFILE_ID = "c" * 64
+BACKEND_JOBS = OmittedSignalJobs("backend-tests", ("Backend",), True)
+JOB_LIMITS = FullCiJobLimits((("Backend", 30),), 45)
 PROVIDER_SIGNALS = (
     ProviderSignal.derive(
         execution_profile_id="python-314",
@@ -63,13 +76,13 @@ class _Persistence:
         del claim
         raise AssertionError("not used")
 
-    async def append_observation(
+    async def append_observations(
         self,
         claim: ReconciliationAttemptClaim,
         expected_revision: int,
-        observation: SignalObservation,
+        observations: tuple[SignalObservation, ...],
     ) -> Never:
-        del claim, expected_revision, observation
+        del claim, expected_revision, observations
         raise AssertionError("not used")
 
     async def record_result(
@@ -117,8 +130,24 @@ def test_registration_binds_request_to_exact_provider_signals_and_omissions() ->
         _command(NOW).request.identity_mapping()
     )
     assert contract.planning_evidence.verified_plan_id == verified.execution_plan_id
-    assert contract.planning_evidence.planner_version == "planning-core/v1"
+    assert contract.planning_evidence.planner_version == "planning-core/v2"
     assert contract.planning_evidence.verifier_version == "verification-core/v1"
+
+
+@pytest.mark.parametrize(
+    ("foreign_profiles", "measured"),
+    [((), True), (("backend",), False)],
+    ids=["same-workflow", "another-workflow"],
+)
+def test_omission_outside_the_observed_workflow_is_not_measured(
+    foreign_profiles: tuple[str, ...], measured: bool
+) -> None:
+    verified = _verified_plan(make_job_per_witness_catalog())
+    target = make_native_workflow_target(verified, foreign_profiles=foreign_profiles)
+    named = _named_jobs("backend", "default", "docs")
+
+    # backend-tests also needs the shared witness that this workflow does execute.
+    assert bind_observed_omissions(verified, target, named) == ((BACKEND_JOBS,) if measured else ())
 
 
 def test_registration_conflict_withholds_selected_execution() -> None:
@@ -182,6 +211,8 @@ def test_full_ci_contract_expects_candidate_omissions_to_execute() -> None:
             _verified_plan(),
             full_ci=True,
             provider_signals=PROVIDER_SIGNALS,
+            observed_omissions=(BACKEND_JOBS,),
+            job_limits=JOB_LIMITS,
         )
     )
 
@@ -197,11 +228,74 @@ def test_full_ci_contract_expects_candidate_omissions_to_execute() -> None:
     assert tuple(signal.signal_id for signal in contract.candidate_evidence.omitted_signals) == (
         "backend-tests",
     )
+    assert contract.candidate_evidence.omitted_signal_jobs == (BACKEND_JOBS,)
+    assert contract.candidate_evidence.job_limits == JOB_LIMITS
 
 
-def _verified_plan() -> VerifiedPlan:
+@pytest.mark.parametrize(
+    ("full_ci", "observed_omissions"),
+    [(True, ()), (False, (BACKEND_JOBS,))],
+    ids=["unmeasured-full-ci", "counterfactual-selected"],
+)
+def test_only_a_measured_full_ci_run_carries_candidate_evidence(
+    full_ci: bool, observed_omissions: tuple[OmittedSignalJobs, ...]
+) -> None:
+    persistence = _Persistence()
+
+    admitted = asyncio.run(
+        DurableReconciliationRegistrar(persistence, ROLLOUT_PROFILE_ID).register(
+            _command(NOW),
+            _verified_plan(),
+            full_ci=full_ci,
+            provider_signals=PROVIDER_SIGNALS,
+            observed_omissions=observed_omissions,
+        )
+    )
+
+    assert admitted is False
+    assert persistence.calls == []
+
+
+@pytest.mark.parametrize(
+    ("needs", "named", "expected"),
+    [
+        (
+            {},
+            ("backend", "default", "docs"),
+            OmittedSignalJobs("backend-tests", ("Backend",), True),
+        ),
+        ({}, ("default", "docs"), OmittedSignalJobs("backend-tests", (), False)),
+        (
+            {"docs": ("backend",)},
+            ("backend", "default", "docs"),
+            OmittedSignalJobs("backend-tests", (), True),
+        ),
+    ],
+    ids=["own-job", "unnamed-own-job", "job-the-candidate-runs"],
+)
+def test_omission_binds_only_jobs_the_candidate_would_not_run(
+    needs: dict[str, tuple[str, ...]],
+    named: tuple[str, ...],
+    expected: OmittedSignalJobs,
+) -> None:
+    verified = _verified_plan(make_job_per_witness_catalog())
+    target = make_native_workflow_target(verified, needs=needs)
+
+    assert bind_observed_omissions(verified, target, _named_jobs(*named)) == (expected,)
+
+
+def _named_jobs(*job_ids: str) -> tuple[ProviderSignal, ...]:
+    return tuple(
+        ProviderSignal.declared_native(
+            workflow_path=NATIVE_WORKFLOW_PATH, job_id=job_id, job_name=job_id.capitalize()
+        )
+        for job_id in job_ids
+    )
+
+
+def _verified_plan(catalog: ValidationCatalog | None = None) -> VerifiedPlan:
     planning_input = make_input(DiffFileChangeInput(path="docs/guide.md", status="modified"))
-    policy = make_policy()
+    policy = make_policy(catalog=catalog)
     candidate = plan(planning_input, policy)
     assert isinstance(candidate, DeterministicPlan)
     return verify(planning_input, policy, candidate)

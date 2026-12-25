@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import fields, replace
+from functools import partial
 
 import pytest
 from planning_core._support import make_input_value, make_policy_value
@@ -24,9 +26,12 @@ from ci_coordinator.repo_context import (
     PlanningInput,
 )
 from ci_coordinator.repo_context.dependency_graph import _graph_context_hash
+from ci_coordinator.repo_context.freshness import PathPatternMatcher
+from ci_coordinator.validation_contract import ValidationObligation
 from ci_coordinator.verification_core import (
     VerifiedPlan,
     admit_deterministic_plan,
+    deterministic_admission,
     validate_omission_proof,
     verify,
 )
@@ -49,6 +54,25 @@ def test_independent_fixture_admits_a_valid_omission_and_a_conservative_superset
         assert verified.omitted_obligations == candidate.omitted_obligations
 
 
+def test_verifier_rejects_an_omission_it_cannot_rederive_within_its_work_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    input = _input()
+    policy = make_policy_value()
+    candidate = _candidate(input, policy)
+    omitted = candidate.omitted_obligations[0]
+
+    # Two changed paths against two global-risk patterns and one responsibility pattern.
+    for max_steps, reason in ((6, None), (5, "omission_proof_mismatch")):
+        monkeypatch.setattr(
+            deterministic_admission,
+            "PathPatternMatcher",
+            partial(PathPatternMatcher, max_steps=max_steps),
+        )
+        assert admit_deterministic_plan(input, policy, candidate) == reason
+        assert validate_omission_proof(input, policy, omitted) is (reason is None)
+
+
 @pytest.mark.parametrize(
     "fault",
     (
@@ -59,6 +83,7 @@ def test_independent_fixture_admits_a_valid_omission_and_a_conservative_superset
         "file-count",
         "file-limit",
         "stale-graph",
+        "undeclared-risk-class",
         "base-sha",
         "head-sha",
         "admitted_repo_epoch_hash",
@@ -78,6 +103,29 @@ def test_verifier_rejects_invalid_context_with_rebound_candidate_coordinates(fau
     assert admit_deterministic_plan(input, policy, candidate) == "deterministic_plan_mismatch"
     assert validate_omission_proof(input, policy, candidate.omitted_obligations[0]) is False
     _assert_full_ci(verify(input, policy, candidate), "deterministic_plan_mismatch")
+
+
+@pytest.mark.parametrize(
+    "change",
+    (
+        lambda item: replace(item, responsibility_paths=("ci/**",)),
+        lambda item: replace(item, omit_allowed=True),
+    ),
+    ids=("undeclared", "omittable"),
+)
+def test_verifier_rejects_an_omission_without_a_mandatory_graph_check(
+    change: Callable[[ValidationObligation], ValidationObligation],
+) -> None:
+    input = _input()
+    current = make_policy_value()
+    *others, baseline = current.catalog.obligations
+    catalog = replace(current.catalog, obligations=(*others, change(baseline)))
+    policy = replace(current, catalog=catalog)
+    candidate = _candidate(input, policy)
+
+    assert admit_deterministic_plan(input, policy, candidate) == "omission_proof_mismatch"
+    assert validate_omission_proof(input, policy, candidate.omitted_obligations[0]) is False
+    _assert_full_ci(verify(input, policy, candidate), "omission_proof_mismatch")
 
 
 @pytest.mark.parametrize("field_name", ("config_epoch_id", "compiled_policy_hash", "policy_hash"))
@@ -174,11 +222,77 @@ def test_verifier_checks_each_omission_coordinate_after_identity_resealing(field
 
 
 @pytest.mark.parametrize(
+    ("defect", "reason"),
+    (
+        ("forbidden-omission", "omission_proof_mismatch"),
+        ("lowered-depth", "deterministic_plan_mismatch"),
+        ("foreign-witnesses", "deterministic_plan_mismatch"),
+        ("unclassified-obligation", "deterministic_plan_mismatch"),
+    ),
+)
+def test_verifier_rejects_a_resealed_plan_that_weakens_required_coverage(
+    defect: str,
+    reason: str,
+) -> None:
+    input = _input()
+    policy = make_policy_value()
+    candidate = _candidate(input, policy)
+    docs, baseline = candidate.selected_obligations
+    witnesses = {item.witness_id: item for item in candidate.selected_witnesses}
+    omitted = candidate.omitted_obligations
+    selected: tuple[SelectedObligation, ...] = (docs,)
+    assert baseline.obligation_id == "required-baseline"
+    if defect == "forbidden-omission":
+        proof = omitted[0].proof
+        del witnesses["baseline-witness"]
+        omitted = (
+            *omitted,
+            OmittedObligation(
+                "required-baseline",
+                baseline.required_witness_ids,
+                replace(
+                    proof,
+                    obligation_id="required-baseline",
+                    rule_id="required-baseline:no-impact",
+                ),
+            ),
+        )
+    elif defect == "lowered-depth":
+        selected = (docs, replace(baseline, depth="smoke"))
+        witnesses["baseline-witness"] = replace(witnesses["baseline-witness"], depth="smoke")
+    elif defect == "foreign-witnesses":
+        selected = (docs, replace(baseline, required_witness_ids=("backend-witness",)))
+        del witnesses["baseline-witness"]
+        witnesses["backend-witness"] = SelectedWitness(
+            "backend-witness", "standard", ("required-baseline",)
+        )
+    else:
+        del witnesses["baseline-witness"]
+    unsafe = _reclassified(
+        candidate,
+        selected=selected,
+        witnesses=tuple(witnesses[key] for key in sorted(witnesses)),
+        omitted=omitted,
+    )
+
+    assert {item.obligation_id for item in unsafe.evidence} == {
+        "backend-tests",
+        "docs-lint",
+        "required-baseline",
+    }
+    assert admit_deterministic_plan(input, policy, unsafe) == reason
+    _assert_full_ci(verify(input, policy, unsafe), reason)
+
+
+@pytest.mark.parametrize(
     ("changed_path", "nodes", "global_risk_paths"),
     (
         (
             "docs/guide.md",
-            (DependencyGraphNode("docs/guide.md", (), ("docs",)),),
+            (
+                DependencyGraphNode("docs/guide.md", (), ("docs",)),
+                DependencyGraphNode("src/service.py", (), ("backend",)),
+            ),
             ("docs/**",),
         ),
         (
@@ -202,7 +316,14 @@ def test_verifier_checks_each_omission_coordinate_after_identity_resealing(field
             ),
             (),
         ),
-        ("docs/unknown.md", (DependencyGraphNode("docs/guide.md", (), ("docs",)),), ()),
+        (
+            "docs/unknown.md",
+            (
+                DependencyGraphNode("docs/guide.md", (), ("docs",)),
+                DependencyGraphNode("src/service.py", (), ("backend",)),
+            ),
+            (),
+        ),
     ),
     ids=("global-risk", "direct-risk-only", "transitive-risk-only", "transitive-path", "unknown"),
 )
@@ -226,13 +347,67 @@ def test_verifier_rederives_impact_instead_of_trusting_current_omission_coordina
     _assert_full_ci(verify(input, policy, candidate), "omission_proof_mismatch")
 
 
+@pytest.mark.parametrize(
+    ("global_risk_paths", "reason"),
+    (((), None), (("docs/**",), "global_risk_changed")),
+    ids=("ordinary-path", "global-risk"),
+)
+def test_verifier_names_a_global_risk_change_when_the_plan_omits_nothing(
+    global_risk_paths: tuple[str, ...],
+    reason: str | None,
+) -> None:
+    policy = make_policy_value()
+    input = make_input_value(
+        DiffFileChangeInput(path="docs/guide.md", status="modified"),
+        graph_nodes=(DependencyGraphNode("docs/guide.md", (), ("docs",)),),
+        global_risk_paths=global_risk_paths,
+    )
+    candidate = _candidate(input, policy, include_backend=True)
+
+    assert not candidate.omitted_obligations
+    assert admit_deterministic_plan(input, policy, candidate) == reason
+    if reason is not None:
+        _assert_full_ci(verify(input, policy, candidate), reason)
+
+
+@pytest.mark.parametrize(
+    ("node", "admitted"),
+    (
+        (DependencyGraphNode("server/app.py", (), ()), False),
+        (DependencyGraphNode("src/service.py", (), ()), True),
+        (DependencyGraphNode("lib/service.py", (), ("backend",)), True),
+    ),
+    ids=("absent", "path", "risk-class"),
+)
+def test_verifier_requires_a_graph_node_in_the_omitted_responsibility_surface(
+    node: DependencyGraphNode,
+    admitted: bool,
+) -> None:
+    policy = make_policy_value()
+    input = make_input_value(
+        DiffFileChangeInput(path="docs/guide.md", status="modified"),
+        graph_nodes=(DependencyGraphNode("docs/guide.md", (), ("docs",)), node),
+    )
+    candidate = _candidate(input, policy)
+
+    assert validate_omission_proof(input, policy, candidate.omitted_obligations[0]) is admitted
+    if admitted:
+        assert admit_deterministic_plan(input, policy, candidate) is None
+        assert verify(input, policy, candidate).source_plan == candidate
+    else:
+        assert admit_deterministic_plan(input, policy, candidate) == "omission_proof_mismatch"
+        _assert_full_ci(verify(input, policy, candidate), "omission_proof_mismatch")
+
+
 def _input() -> PlanningInput:
     return make_input_value(
         DiffFileChangeInput(path="docs/extra.md", status="modified"),
         DiffFileChangeInput(path="docs/guide.md", status="modified"),
         graph_nodes=(
+            DependencyGraphNode("ci/pipeline.yml", (), ("test",)),
             DependencyGraphNode("docs/extra.md", (), ("docs",)),
             DependencyGraphNode("docs/guide.md", (), ("docs",)),
+            DependencyGraphNode("src/service.py", (), ("backend",)),
         ),
     )
 
@@ -252,6 +427,17 @@ def _invalid_context(input: PlanningInput, fault: str) -> PlanningInput:
                     input.dependency_graph,
                     fresh=False,
                     invalidating_reasons=("graph_head_mismatch",),
+                ),
+            )
+        )
+    if fault == "undeclared-risk-class":
+        graph = input.dependency_graph
+        return _seal_input(
+            replace(
+                input,
+                dependency_graph=_graph(
+                    graph,
+                    nodes=(*graph.nodes, DependencyGraphNode("web/service.py", (), ("server",))),
                 ),
             )
         )
@@ -352,7 +538,9 @@ def _candidate(
             policy.catalog_hash,
             OmissionPredicates(),
             (
+                "base revision is admitted for the triggering event",
                 "dependency graph includes all known dependents for changed paths",
+                "required graph check rebuilds the dependency graph of the executed tree",
                 "validation catalog is closed over obligation and witness identities",
             ),
             (
@@ -382,7 +570,7 @@ def _candidate(
     fallback = PlanFallback(policy.fallback_timeout_seconds, False, None)
     identity = {
         "schemaVersion": "deterministic-plan/v1",
-        "plannerVersion": "planning-core/v1",
+        "plannerVersion": "planning-core/v2",
         "configEpochId": input.policy.epoch_id,
         "repoEpochHash": repo_epoch_hash,
         "inputHash": input.input_hash,
@@ -400,7 +588,7 @@ def _candidate(
     return DeterministicPlan(
         plan_id="dynamic_ci_plan_" + hash_object(identity)[:32],
         schema_version="deterministic-plan/v1",
-        planner_version="planning-core/v1",
+        planner_version="planning-core/v2",
         config_epoch_id=input.policy.epoch_id,
         repo_epoch_hash=repo_epoch_hash,
         input_hash=input.input_hash,
@@ -413,6 +601,33 @@ def _candidate(
         selected_witnesses=witnesses,
         omitted_obligations=omissions,
         fallback=fallback,
+        evidence=evidence,
+    )
+
+
+def _reclassified(
+    candidate: DeterministicPlan,
+    *,
+    selected: tuple[SelectedObligation, ...],
+    witnesses: tuple[SelectedWitness, ...],
+    omitted: tuple[OmittedObligation, ...],
+) -> DeterministicPlan:
+    selected_ids = {item.obligation_id for item in selected}
+    evidence = tuple(
+        replace(item, kind="selected" if item.obligation_id in selected_ids else "omitted")
+        for item in candidate.evidence
+    )
+    identity = candidate.identity_mapping()
+    identity["selectedObligations"] = [item.to_identity_mapping() for item in selected]
+    identity["selectedWitnesses"] = [item.to_identity_mapping() for item in witnesses]
+    identity["omittedObligations"] = [item.to_identity_mapping() for item in omitted]
+    identity["evidence"] = [item.to_identity_mapping() for item in evidence]
+    return replace(
+        candidate,
+        plan_id="dynamic_ci_plan_" + hash_object(identity)[:32],
+        selected_obligations=selected,
+        selected_witnesses=witnesses,
+        omitted_obligations=omitted,
         evidence=evidence,
     )
 

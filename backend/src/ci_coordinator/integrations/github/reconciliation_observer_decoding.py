@@ -119,7 +119,7 @@ def decode_job_page(
     expected_run_id: int,
     expected_head_sha: str,
 ) -> JobPage | None:
-    """Decode one bounded jobs page bound to an exact workflow run."""
+    """Decode one bound jobs page for duration evidence, which uses only ordered job times."""
     page = decode_job_page_facts(
         body, expected_run_id=expected_run_id, expected_head_sha=expected_head_sha
     )
@@ -147,6 +147,7 @@ def decode_job_page_facts(
     expected_run_id: int,
     expected_head_sha: str,
 ) -> JobPage | None:
+    """Decode one bounded jobs page bound to an exact run, keeping job times as reported."""
     value = _json_object(body)
     if value is None:
         return None

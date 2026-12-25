@@ -229,6 +229,42 @@ def test_synthetic_mixed_population_preserves_source_inventory_and_hashes(
     assert [(item.name, item.value) for item in content_request.query] == [("ref", REVISION)]
 
 
+def test_real_platform_rows_do_not_hide_the_source_inventory() -> None:
+    # Row identities, paths and order as GitHub returned them for a public repository.
+    platform_rows = [
+        _row(160056, ""),
+        _row(281296085, "dynamic/agents/copilot-pull-request-reviewer"),
+        _row(144632828, "dynamic/codespaces/create_codespaces_prebuilds"),
+        _row(206663142, "dynamic/copilot-pull-request-reviewer/copilot-pull-request-reviewer"),
+        _row(181276480, "dynamic/copilot-swe-agent/copilot"),
+        _row(66248818, "dynamic/dependabot/dependabot-updates"),
+        _row(171930101, "dynamic/dependency-graph/auto-submission"),
+    ]
+    source_rows = [_row(101, WORKFLOW_PATH), _row(102, ".github/workflows/extra.yml")]
+    ordinary, _ = _load_catalogue((_page(source_rows, total=2),))
+    mixed, _ = _load_catalogue((_page([*source_rows, *platform_rows], total=9),))
+
+    assert ordinary is not None
+    assert mixed == ordinary
+    assert mixed.inventory.default_branch_workflows == (
+        DefaultBranchWorkflow(101, WORKFLOW_PATH, True),
+        DefaultBranchWorkflow(102, ".github/workflows/extra.yml", True),
+    )
+
+
+@pytest.mark.parametrize(
+    "legacy_ids,admitted", [((301, 302), True), ((301, 301), False), ((101, 302), False)]
+)
+def test_rows_without_a_path_stay_distinct_by_identity(
+    legacy_ids: tuple[int, ...], admitted: bool
+) -> None:
+    rows = [_row(101, WORKFLOW_PATH), *(_row(identity, "") for identity in legacy_ids)]
+    result, _ = _load_catalogue((_page(rows, total=3),))
+    assert (result is not None) is admitted
+    result, _ = _load_catalogue((_page(rows, total=2),))
+    assert result is None
+
+
 @pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize(
     "duplicate",
@@ -262,19 +298,25 @@ def test_duplicates_cover_the_complete_provider_population(
 @pytest.mark.parametrize(
     "path",
     [
-        "dynamic/dependabot/dependabot-updates",
-        "dynamic/pages/pages-build-deployment",
-        "dynamic/unknown/workflow",
+        "dynamic",
+        "dynamic/dependabot",
+        "dynamic/dependabot/",
+        "dynamic//update-graph",
         "dynamic/dependabot/update-graph/extra",
         "dynamic/dependabot/../update-graph",
+        "dynamic/dependabot/..",
         "dynamic/dependabot/%75pdate-graph",
+        "dynamic/dependabot/update graph",
+        "dynamic/dependabot/update-graph\n",
+        "dynamic/dependabot/upd\u0430te-graph",
+        "/dynamic/dependabot/update-graph",
         "Dynamic/dependabot/update-graph",
         ".github/workflows/not-yaml.txt",
         ".github/workflows/../outside.yml",
         "outside.yml",
     ],
 )
-def test_unknown_paths_are_not_silently_skipped(path: str) -> None:
+def test_paths_outside_the_two_known_forms_reject_the_whole_index(path: str) -> None:
     result, transport = _load_catalogue(
         (_page([_row(101, WORKFLOW_PATH), _row(201, path)], total=2),)
     )

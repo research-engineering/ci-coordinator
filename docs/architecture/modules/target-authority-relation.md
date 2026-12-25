@@ -108,21 +108,21 @@ Each row has an exact key, disposition, semantic owner, source locator, and a
 closed family-specific field set. Every field is explicitly `present`,
 `not_applicable`, or `unknown`.
 
-| Family                       | Required fields                                                          | Conditional fields                                                               |
-|------------------------------|--------------------------------------------------------------------------|----------------------------------------------------------------------------------|
-| `consumer_contract_scenario` | `definition`, `sourceIdentity`                                           | none                                                                             |
-| `job`                        | `needs`, `roleSet`, `semanticProjection`, `workflowIdentity`             | `executionKind`, `profileSet`                                                    |
-| `provider_gate`              | `enforcementState`, `providerProjection`                                 | `bypassActors`, `checkAppBinding`, `mergeQueueRelation`, `requiredCheckIdentity` |
-| `provider_repository`        | `apiVersion`, `defaultBranch`, `repositoryIdentity`                      | none                                                                             |
-| `target_policy`              | `compiledPolicy`                                                         | none                                                                             |
-| `target_registry_adapter`    | `definition`                                                             | none                                                                             |
-| `target_registry_metadata`   | `definition`                                                             | none                                                                             |
-| `target_registry_profile`    | `definition`                                                             | none                                                                             |
-| `target_registry_workflow`   | `definition`                                                             | none                                                                             |
-| `validation_obligation`      | `definition`                                                             | none                                                                             |
-| `validation_profile`         | `definition`, `evidenceIdentity`                                         | none                                                                             |
-| `validation_witness`         | `definition`                                                             | none                                                                             |
-| `workflow`                   | `activeState`, `contentIdentity`, `semanticProjection`, `triggerSurface` | none                                                                             |
+| Family                       | Required fields                                                                | Conditional fields                                                               |
+|------------------------------|--------------------------------------------------------------------------------|----------------------------------------------------------------------------------|
+| `consumer_contract_scenario` | `definition`, `sourceIdentity`                                                 | none                                                                             |
+| `job`                        | `needs`, `roleSet`, `semanticProjection`, `workflowIdentity`                   | `executionKind`, `profileSet`                                                    |
+| `provider_gate`              | `enforcementState`, `providerProjection`                                       | `bypassActors`, `checkAppBinding`, `mergeQueueRelation`, `requiredCheckIdentity` |
+| `provider_repository`        | `apiVersion`, `classicBranchProtection`, `defaultBranch`, `repositoryIdentity` | none                                                                             |
+| `target_policy`              | `compiledPolicy`                                                               | none                                                                             |
+| `target_registry_adapter`    | `definition`                                                                   | none                                                                             |
+| `target_registry_metadata`   | `definition`                                                                   | none                                                                             |
+| `target_registry_profile`    | `definition`                                                                   | none                                                                             |
+| `target_registry_workflow`   | `definition`                                                                   | none                                                                             |
+| `validation_obligation`      | `definition`                                                                   | none                                                                             |
+| `validation_profile`         | `definition`, `evidenceIdentity`                                               | none                                                                             |
+| `validation_witness`         | `definition`                                                                   | none                                                                             |
+| `workflow`                   | `activeState`, `contentIdentity`, `semanticProjection`, `triggerSurface`       | none                                                                             |
 
 Required fields cannot be `not_applicable`. Unknown fields are representable in
 observed evidence so uncertainty is retained, but are forbidden in the
@@ -137,6 +137,21 @@ EqualRow(a, b) := CanonicalBytes(a) = CanonicalBytes(b)
 
 Changing a key, disposition, semantic owner, source locator, field state, or
 field value changes the row digest or is rejected by the closed schema.
+
+The field sets belong to the row schema version
+`ci-coordinator.target-authority-row/v2`, and a change of any field set requires
+a new version. Version 1 rows had no `classicBranchProtection` in
+`provider_repository`. The observation candidate set carries the same field sets
+and has the same history: its current version is
+`ci-coordinator.observation-candidate-set/v2`. Registration declares no provider
+repository, so its candidate set keeps version 1.
+
+The decoders read only the current versions. A version 1 row cannot be converted,
+because it does not say whether classic branch protection was read. Rebuild a
+bundle that contains such rows from the target sources, with an attributed value
+for that field, and stage it as a new generation. An unmodified old bundle is
+rejected and changes no authority. A generation that is already active keeps its
+retained evidence, because activation and issuance do not decode it again.
 
 ## 5. Transition Conservation
 
@@ -159,6 +174,20 @@ replaced -> one or more successors and no successor equals predecessor
 retired  -> no successor
 introduced(k) -> k not in Keys(B)
 ```
+
+A replacement may use the key of another baseline member, for example in a chain
+of renames, but it cannot undo or hide the decision about that member:
+
+```text
+forall d in D.dispositions where d.kind = replaced, s in d.successors:
+  s.key in Keys(B) ->
+    s != B[s.key]
+    and Disposition(s.key) != retired
+```
+
+Therefore a retired key never returns, not even with changed fields, and an
+unchanged baseline row survives only through its own `retained` disposition. The
+delta names the member that was really removed or changed.
 
 Every produced successor key must be unique across all dispositions and
 introductions. An introduction cannot reuse a baseline key because that would
@@ -304,6 +333,7 @@ The current unit witness set covers:
 - adapted-epoch completeness;
 - missing, extra, invalid, colliding, and vacuous transition counterexamples;
 - retirement-plus-reintroduction relabelling and aggregate-bound counterexamples;
+- a retired key or an unchanged row returning through another member's replacement;
 - transition recomputation inside the closure operation;
 - exact inventory equality and agreed-omission rejection;
 - source-domain digest and count binding;
@@ -327,7 +357,10 @@ the companion modules governed by `REQ-CI-RUNTIME-032`.
 
 1. pre-adaptation native baseline capture from independent owner and provider
    inventories;
-2. strict live provider-governance evidence;
+2. strict live provider-governance evidence and attributed confirmation of the
+   workflow and job facts that discovery always leaves unknown; until then the
+   [built-in observation producer](target-authority-producers.md#4-observation-producer)
+   cannot close this relation for any repository;
 3. durable evidence retention and dormant shadow comparison;
 4. successor receipt, generation-fenced persistence, replica drain, and atomic
    production cutover; and

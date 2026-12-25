@@ -13,11 +13,16 @@ from ci_coordinator.app.override_resolution import (
 )
 from ci_coordinator.app.reconciliation_registration import (
     ReconciliationRegistrar,
+    bind_observed_omissions,
     reconciliation_subject,
 )
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.config_epochs import ActiveConfigEpochSnapshot
-from ci_coordinator.execution_orchestration import ProviderSignal
+from ci_coordinator.execution_orchestration import (
+    UNKNOWN_FULL_CI_JOB_LIMITS,
+    FullCiJobLimits,
+    ProviderSignal,
+)
 from ci_coordinator.identity_admission import TrustedActionsRun, workflow_path_from_ref
 from ci_coordinator.observability import (
     PlanningStage,
@@ -36,6 +41,7 @@ from ci_coordinator.plan_issuance import (
 )
 from ci_coordinator.production_admission import (
     AuthorizedProductionAdmission,
+    ProductionAdmissionRejection,
     project_candidate_subject,
     project_plan_subject,
 )
@@ -43,6 +49,7 @@ from ci_coordinator.production_admission.request_authority import (
     PreparedProductionAuthority,
     ProductionRequestAuthority,
 )
+from ci_coordinator.reconciliation import OmittedSignalJobs
 from ci_coordinator.runner_capacity import TrustedExecutionProjection
 from ci_coordinator.verification_core import VerifiedPlan
 
@@ -122,7 +129,8 @@ class DynamicPlanService:
             if active_epoch is None
             else await self._candidates.build_candidate(command, active_epoch)
         )
-        prepared_authority = await self._prepare_authority(scope, verified_plan, command.identity)
+        authority = await self._prepare_authority(scope, verified_plan, command.identity)
+        prepared_authority = authority if type(authority) is PreparedProductionAuthority else None
         candidate_admitted = prepared_authority is not None
         execution_planning = await self._execution_planning(
             verified_plan,
@@ -193,15 +201,21 @@ class DynamicPlanService:
                 execution_projection = None
         elif (
             verified_plan is not None
-            and verified_plan.omitted_obligations
             and self._reconciliation is not None
             and execution_planning is not None
+            and (
+                observed_omissions := bind_observed_omissions(
+                    verified_plan, execution_planning.target, execution_planning.native_jobs
+                )
+            )
         ):
             await self._register_reconciliation(
                 command,
                 verified_plan,
                 full_ci=True,
                 provider_signals=(execution_planning.target.provider_signal,),
+                observed_omissions=observed_omissions,
+                job_limits=execution_planning.job_limits,
             )
         return await self._issuer.issue(
             request,
@@ -225,7 +239,9 @@ class DynamicPlanService:
                 ),
                 forced_fallback_reason=(
                     override.reason
-                    if override is not None
+                    if override is not None and override.force_full_ci
+                    else authority.code
+                    if type(authority) is ProductionAdmissionRejection
                     else "selected_execution_unavailable"
                     if candidate_admitted and execution_projection is None
                     else None
@@ -305,7 +321,7 @@ class DynamicPlanService:
         scope: RepositoryScope,
         verified_plan: VerifiedPlan | None,
         identity: TrustedActionsRun,
-    ) -> PreparedProductionAuthority | None:
+    ) -> PreparedProductionAuthority | ProductionAdmissionRejection | None:
         if (
             self._enforcement_authority is None
             or verified_plan is None
@@ -322,7 +338,7 @@ class DynamicPlanService:
             admitted = None
         if type(admitted) is not PreparedProductionAuthority:
             self._observe_unavailable("authority", "authority_not_admitted")
-            return None
+            return admitted if type(admitted) is ProductionAdmissionRejection else None
         return admitted
 
     def _authorize(
@@ -385,6 +401,8 @@ class DynamicPlanService:
         full_ci: bool,
         provider_signals: tuple[ProviderSignal, ...],
         authorization: AuthorizedProductionAdmission | None = None,
+        observed_omissions: tuple[OmittedSignalJobs, ...] = (),
+        job_limits: FullCiJobLimits = UNKNOWN_FULL_CI_JOB_LIMITS,
     ) -> bool:
         if self._reconciliation is None:
             return False
@@ -395,6 +413,8 @@ class DynamicPlanService:
                 full_ci=full_ci,
                 provider_signals=provider_signals,
                 production_guard=None if authorization is None else authorization.issuance_guard(),
+                observed_omissions=observed_omissions,
+                job_limits=job_limits,
             )
         except asyncio.CancelledError:
             raise

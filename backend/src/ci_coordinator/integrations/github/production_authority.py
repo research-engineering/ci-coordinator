@@ -52,7 +52,12 @@ class GitHubCurrentProductionSourcesReader:
                 ),
                 api_version=GITHUB_API_VERSION,
             )
-        ).load(lookup.repository, revision_sha=revisions[0], required_paths=lookup.provider_paths)
+        ).load(
+            lookup.repository,
+            revision_sha=revisions[0],
+            required_paths=lookup.provider_paths,
+            include_disabled=True,
+        )
         if inventory is None:
             return None
         return CurrentProductionSources(

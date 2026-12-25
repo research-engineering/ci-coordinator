@@ -20,6 +20,15 @@ a deployment, GitHub App change, or live webhook request.
   its exact scope, next generation, target workflow relation, and evidence.
 - The complete canonical evidence bundle, its exact provider path inventory,
   and an authorized independent owner able to attest the external drain facts.
+  The built-in observation producer cannot supply this bundle yet: it leaves
+  safety facts of every workflow and job unknown, and the relation admits no
+  unknown field. See the
+  [producer contract](../architecture/modules/target-authority-producers.md#4-observation-producer).
+  Without separately owned, attributed values for those fields, stop here and
+  keep FullCI. The observed candidates must also
+  [cover the retained workflow manifest](../architecture/modules/target-authority-evidence.md#manifest-coverage);
+  staging rejects a bundle that omits a workflow file, all jobs of a workflow,
+  or the provider repository.
 - A short-lived workload token with the exact API audience, scope permission,
   and the operation-specific roles below. Browser sessions additionally use
   the configured CSRF and origin admission; a static operator token is not a
@@ -65,10 +74,15 @@ different operation id for a different logical command.
 
 For stage, `envelope` and `evidence` are UTF-8 strings containing the exact
 canonical signed receipt and evidence bytes, including their final newline.
-`providerPaths` is the complete admitted array of workflow paths, not a sample.
+`providerPaths` is the complete admitted array of workflow paths, not a sample;
+it includes the workflows that are disabled in GitHub.
 Use a structured JSON encoder, such as `jq --rawfile`, rather than shell
-interpolation. The complete HTTP body, including escaping and metadata, must
-fit within 8 MiB; a bundle that fits alone may still exceed that request bound.
+interpolation. The evidence must fit within 3 MiB of canonical bytes, and the
+complete HTTP body, including escaping and metadata, within 8 MiB. Replay has a
+ten-second deadline, so keep `CI_COORDINATOR_REQUEST_TIMEOUT_SECONDS` at 15 or
+more. A repeated `unavailable` for the same bundle on an otherwise healthy
+service means that the host replays more slowly than this profile assumes;
+retrying does not help.
 
 After each successful command, retain its receipt and use the returned revision
 for the next command. Stage checks active configuration and replays the supplied
@@ -93,6 +107,10 @@ local reconciliation state, retained leases, unexpired signed plans, fresh
 provider evidence, and active configuration under the generation fence.
 A terminal reconciliation result alone does not prove that its signed plan has
 expired or that a target execution has ended.
+
+A selected run whose gate never reports a result, for example after a cancellation,
+stays unresolved until its retained reconciliation deadline, seven hours after
+registration with the shipped policy. Activation reports `drain_incomplete` until then.
 
 ## Handle Retries And Rejections
 

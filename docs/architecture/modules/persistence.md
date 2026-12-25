@@ -130,10 +130,11 @@ then CAS claim_generation and write attempt/generation/token/expiry
 The due index is exactly `(next_attempt_at, subject_id)`. The row lock excludes
 simultaneous acquisition; the retained lease excludes later acquisition while
 active; token and generation fence every post-poll mutation. Provider I/O is
-outside the transaction. Observation persistence atomically inserts the
-observation and advances revision. Terminal persistence atomically inserts the
-result, clears the lease, appends the audit event, and records any derived
-shadow evidence. A conflict in any member rolls back the complete effect.
+outside the transaction. Observation persistence atomically inserts every new
+observation of one poll and advances revision by their number. Terminal
+persistence atomically inserts the result, clears the lease, appends the audit
+event, and records any derived shadow evidence. A conflict in any member rolls
+back the complete effect.
 The lease bound is measured from `lease_acquired_at`; measuring it from the
 subject deadline would make terminal claims impossible after a sufficiently
 long service outage.

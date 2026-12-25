@@ -6,7 +6,7 @@ from ci_coordinator.config_control import ValidatedEpochDraft
 from ci_coordinator.config_control.planning_projection import project_dynamic_ci_planning
 from ci_coordinator.identity_admission import workflow_path_identity_from_ref
 from ci_coordinator.production_admission.evidence_lookup import ProductionEvidenceLookup
-from ci_coordinator.production_admission.limits import MAX_PRODUCTION_STAGE_BYTES
+from ci_coordinator.production_admission.limits import MAX_PRODUCTION_EVIDENCE_BYTES
 from ci_coordinator.production_admission.model import ProductionScopeGrant, ProductionScopeSubject
 from ci_coordinator.production_admission.relation import ProductionRelationBinding
 from ci_coordinator.target_authority_evidence.codec import decode_target_authority_evidence
@@ -61,7 +61,7 @@ def admit_staged_production_evidence(
     active_epoch: ValidatedEpochDraft,
     provider_paths: tuple[str, ...],
 ) -> StagedProductionEvidence:
-    if type(content) is not bytes or not 1 <= len(content) <= MAX_PRODUCTION_STAGE_BYTES:
+    if type(content) is not bytes or not 1 <= len(content) <= MAX_PRODUCTION_EVIDENCE_BYTES:
         raise ValueError("staged production evidence exceeds its byte envelope")
     if type(scope_grant) is not ProductionScopeGrant:
         raise TypeError("staged production evidence requires the exact scope grant")

@@ -763,6 +763,23 @@ describe("workflow discovery client", () => {
     await expect(fetchWorkflowDiscovery(scope)).resolves.toEqual({ kind: "invalid-response" });
   });
 
+  test.each([
+    [5_242_880, "ready"],
+    [5_242_881, "invalid-response"],
+  ] as const)("classifies a discovery response of %i bytes as %s", async (size, kind) => {
+    const report = JSON.stringify(workflowDiscoveryFixture());
+    expect(new TextEncoder().encode(report)).toHaveLength(report.length);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(report.padEnd(size), { headers: { "content-type": "application/json" } }),
+      ),
+    );
+
+    await expect(fetchWorkflowDiscovery(scope)).resolves.toMatchObject({ kind });
+  });
+
   test("rejects invalid revisions before transport", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);

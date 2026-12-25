@@ -79,7 +79,8 @@ def test_only_the_direct_capability_runtime_principal_is_admitted(
                 assert await load_test_audit_records(unit_of_work.audit_events) == ()
                 await unit_of_work.rollback()
             async with PostgresShadowReconciliationUnitOfWork(runtime_engine) as unit_of_work:
-                assert await unit_of_work.shadow_evidence.list_records("shadow-profile/v1") == ()
+                evidence = await unit_of_work.shadow_evidence.list_records("shadow-profile/v1", 202)
+                assert evidence.records == ()
                 await unit_of_work.rollback()
         finally:
             await runtime_engine.dispose()

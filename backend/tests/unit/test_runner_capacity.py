@@ -14,6 +14,7 @@ from ci_coordinator.execution_orchestration import (
     TargetProfileBinding,
     TargetWorkflowBinding,
 )
+from ci_coordinator.kernel import hash_object
 from ci_coordinator.runner_capacity import (
     ManifestTest,
     ProfileShardPlan,
@@ -29,6 +30,7 @@ from ci_coordinator.runner_capacity import (
 from ci_coordinator.runner_capacity import (
     TestManifest as _TestManifest,
 )
+from ci_coordinator.runner_capacity import model as capacity_model
 from ci_coordinator.validation_contract import (
     ExecutableWitness,
     ExecutionProfile,
@@ -351,6 +353,132 @@ def test_shared_pool_oversubscription_is_explicit_when_profiles_exceed_slots() -
         ("optimized", None),
         ("conservative", "runner_capacity_shared_pool_exhausted"),
     ]
+
+
+def _optimize_single_profile(
+    policy: ShardingPolicy,
+    durations: tuple[float, ...],
+    *,
+    free_slots: int,
+) -> ProfileShardPlan:
+    tests = tuple(
+        ManifestTest(f"test/{index:04}", "python-tests") for index in range(len(durations))
+    )
+    manifest = build_test_manifest(
+        verified_plan_id="verified-plan",
+        target_registry_hash="a" * 64,
+        selected_witness_ids=("python-tests",),
+        tests=tests,
+        catalog=_single_profile_catalog(policy),
+    )
+    result = optimize_shards(
+        manifest,
+        RunnerSnapshot(NOW, 60, (RunnerCapacity("linux", free_slots),), "operator"),
+        {item.test_id: duration for item, duration in zip(tests, durations, strict=True)},
+        now=NOW,
+    )
+    return result.profile_plans[0]
+
+
+def test_optimization_hashes_only_the_manifest_and_the_issued_shards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hashed: list[object] = []
+
+    def count_hash(value: object) -> str:
+        hashed.append(value)
+        return hash_object(value)
+
+    monkeypatch.setattr(capacity_model, "hash_object", count_hash)
+
+    profile_plan = _optimize_single_profile(
+        _policy(max_shards=32, max_parallel=32, max_items_per_shard=1_000),
+        tuple(float(1 + index % 97) for index in range(1_000)),
+        free_slots=32,
+    )
+
+    assert len(profile_plan.shards) == 32
+    manifest_hashes = [item for item in hashed if type(item) is dict and "tests" in item]
+    assert len(manifest_hashes) == 1
+    assert len(hashed) - len(manifest_hashes) <= 3 * len(profile_plan.shards)
+
+
+@pytest.mark.parametrize(
+    ("policy", "durations", "free_slots", "expected_shards", "expected_parallel"),
+    (
+        # Wall time only, cost 40/n: every lane helps.
+        (ShardingPolicy(8, 8, 100, 0.0, 0.0, 1.0, 0.0), (10.0,) * 4, 8, 4, 4),
+        # Setup is paid per shard, 100 + 100 against 160 + 80.
+        (ShardingPolicy(8, 8, 100, 60.0, 1.0, 1.0, 0.0), (10.0,) * 4, 8, 1, 1),
+        # 110, 96, 102 and 98 for one to four shards.
+        (ShardingPolicy(8, 8, 100, 60.0, 0.1, 1.0, 0.0), (10.0,) * 4, 8, 2, 2),
+        # Operator weight 5: 45, 30, 35 and 30; the equal cost keeps fewer shards.
+        (ShardingPolicy(8, 8, 100, 0.0, 0.0, 1.0, 5.0), (10.0,) * 4, 8, 2, 2),
+        # Operator weight 50: 90, 120, 170 and 210.
+        (ShardingPolicy(8, 8, 100, 0.0, 0.0, 1.0, 50.0), (10.0,) * 4, 8, 1, 1),
+        # One lane: more shards add only setup.
+        (ShardingPolicy(8, 1, 100, 5.0, 0.0, 1.0, 0.0), (10.0,) * 4, 8, 1, 1),
+        # A profile is allocated no more free runners than its policy runs in parallel.
+        (ShardingPolicy(8, 2, 100, 0.0, 0.0, 1.0, 0.0), (10.0,) * 4, 8, 2, 2),
+        # On two runners four shards need 6 seconds and two shards 7, but two would wait.
+        (ShardingPolicy(8, 8, 100, 0.0, 0.0, 1.0, 0.0), (3.0, 3.0, 2.0, 2.0, 2.0), 2, 2, 2),
+        # The item bound requires six shards; only two of them may run at once.
+        (ShardingPolicy(8, 8, 1, 0.0, 0.0, 1.0, 0.0), (10.0,) * 6, 2, 6, 2),
+    ),
+    ids=(
+        "wall-time",
+        "setup-cost",
+        "setup-against-wall-time",
+        "operator-cost-tie",
+        "operator-cost",
+        "one-lane",
+        "policy-parallelism",
+        "free-runners-bound-shards",
+        "free-runners-bound-parallelism",
+    ),
+)
+def test_shard_count_and_parallelism_match_the_hand_computed_optimum(
+    policy: ShardingPolicy,
+    durations: tuple[float, ...],
+    free_slots: int,
+    expected_shards: int,
+    expected_parallel: int,
+) -> None:
+    profile_plan = _optimize_single_profile(policy, durations, free_slots=free_slots)
+
+    assert len(profile_plan.shards) == expected_shards
+    assert profile_plan.max_parallel == expected_parallel
+
+
+def test_longest_tests_are_assigned_first() -> None:
+    profile_plan = _optimize_single_profile(
+        _policy(max_shards=2, max_parallel=2),
+        (1.0, 1.0, 1.0, 9.0, 6.0, 6.0),
+        free_slots=2,
+    )
+
+    # Identity order would give 14 and 10 seconds of tests; each shard adds one of setup.
+    assert [item.expected_seconds for item in profile_plan.shards] == [13.0, 13.0]
+
+
+def test_mandatory_shards_of_two_profiles_stay_within_their_shared_runners() -> None:
+    base = _catalog(python_policy=_policy(max_shards=4, max_parallel=3, max_items_per_shard=1))
+    catalog = replace(
+        base,
+        execution_profiles=tuple(
+            replace(profile, capacity_class_id="shared") for profile in base.execution_profiles
+        ),
+    )
+
+    result = optimize_shards(
+        _manifest(catalog),
+        RunnerSnapshot(NOW, 60, (RunnerCapacity("shared", 2),), "operator"),
+        _history(),
+        now=NOW,
+    )
+
+    assert [len(item.shards) for item in result.profile_plans] == [1, 4]
+    assert [item.max_parallel for item in result.profile_plans] == [1, 1]
 
 
 def test_lpt_optimization_is_deterministic_for_equivalent_history_mappings() -> None:

@@ -5,6 +5,7 @@ const {
   MAX_PROFILES,
   canonicalStrings,
   compareUtf16CodeUnits,
+  oneLine,
 } = require("./validation_core.cjs");
 const {
   dependencyClosure,
@@ -14,6 +15,7 @@ const {
 
 const JOB_RESULTS = new Set(["cancelled", "failure", "skipped", "success"]);
 const MAX_GATE_INPUT_BYTES = 131_072;
+const RUN_ATTEMPT = /^[1-9]\d*$/;
 
 function parseJsonEnvironment(name, fallback) {
   const text = process.env[name] || fallback;
@@ -59,6 +61,11 @@ function loadSelectedJobs() {
   return value;
 }
 
+function planBelongsToCurrentAttempt() {
+  const planRunAttempt = process.env.CI_PLAN_RUN_ATTEMPT ?? "";
+  return RUN_ATTEMPT.test(planRunAttempt) && planRunAttempt === process.env.CI_RUN_ATTEMPT;
+}
+
 function main() {
   try {
     const { jobIds, results } = loadStaticJobResults();
@@ -83,8 +90,15 @@ function main() {
       process.env.CI_PLAN_RESULT === "success" &&
       process.env.CI_PLAN_VALID === "true" &&
       process.env.CI_FALLBACK === "false";
+    const selectedPlanIsCurrent = selectedMode && planBelongsToCurrentAttempt();
+    if (selectedMode && !selectedPlanIsCurrent) {
+      // A partial re-run keeps the outputs of the plan job from an earlier attempt.
+      console.log(
+        "::error::The selected plan belongs to another run attempt. Use Re-run all jobs.",
+      );
+    }
     const selectedAdmitted =
-      selectedMode &&
+      selectedPlanIsCurrent &&
       selected.size > 0 &&
       registry.workflow.requiredJobIds.every((jobId) => selected.has(jobId)) &&
       selectedIsClosed &&
@@ -101,7 +115,9 @@ function main() {
         : fullCiResult === "success" &&
           jobIds.every((jobId) => results[jobId] === "skipped"));
     process.exitCode = selectedAdmitted || fallbackAdmitted ? 0 : 1;
-  } catch {
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "gate_validation_failed";
+    console.log(`::error::The aggregate gate rejected its input: ${oneLine(reason)}`);
     process.exitCode = 1;
   }
 }

@@ -375,9 +375,12 @@ proposal review share one capability-owned no-queue snapshot-reader admission
 before credential or provider I/O; the direct route's local limiter only sheds
 earlier and is not the resource invariant. Saturation is a distinct typed
 unavailable outcome. Discovery therefore cannot consume the complete shared
-GitHub exchange budget through an alternate entry point. Its DTO omits source
-bytes, scripts, credentials, durable review state, and internal policy compiler
-objects.
+GitHub exchange budget through an alternate entry point. CPU-bound analysis of
+the acquired snapshot executes in one cancellable worker process while that
+admission is still held, so the absolute request deadline terminates a long
+analysis with the typed unavailable outcome and other requests stay served. Its
+DTO omits source bytes, scripts, credentials, durable review state, and internal
+policy compiler objects.
 
 The governance-observation route resolves an exact current repository read
 grant before provider access and projects only a bounded, re-bound,

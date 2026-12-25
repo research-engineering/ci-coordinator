@@ -17,7 +17,7 @@ from ci_coordinator.execution_orchestration.target_registry import (
     TargetProfileBinding,
     TargetWorkflowBinding,
 )
-from ci_coordinator.kernel import StrictJsonError, load_strict_json
+from ci_coordinator.kernel import StrictJsonError, canonical_json, load_strict_json
 
 TARGET_EXECUTION_REGISTRY_SCHEMA_VERSION: Final = "dynamic-ci-target-execution-registry/v1"
 TARGET_EXECUTION_REGISTRY_PATH: Final = ".ci-coordinator/execution-registry.v1.json"
@@ -54,7 +54,7 @@ def parse_target_execution_registry(content: bytes) -> TargetExecutionRegistry |
             MAX_TARGET_ADAPTER_FILES
         ):
             return None
-        return TargetExecutionRegistry(
+        registry = TargetExecutionRegistry(
             generator_id=_matching_text(generator["id"], _IDENTIFIER),
             generator_version=_matching_text(generator["version"], _VERSION),
             adapter_files=tuple(_adapter_file(item) for item in raw_adapter_files),
@@ -63,6 +63,10 @@ def parse_target_execution_registry(content: bytes) -> TargetExecutionRegistry |
         )
     except (KeyError, StrictJsonError, TypeError, ValueError):
         return None
+    # The target-side controls reject every other formatting of the same registry.
+    if content != canonical_json(registry.to_identity_mapping()) + b"\n":
+        return None
+    return registry
 
 
 def _adapter_file(value: object) -> TargetAdapterFileBinding:

@@ -53,6 +53,7 @@ from ci_coordinator.ci_economics import load_bundled_ci_economics_profile
 from ci_coordinator.ci_economics.observation_ports import ObservationClaimStore, ObservationProvider
 from ci_coordinator.ci_economics.report_ingestion import measurement_report_audience
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.control_plane_identity import MachineIdentityService
 from ci_coordinator.control_plane_identity.activity_query import ActivityReadService
 from ci_coordinator.identity_admission import (
@@ -138,6 +139,7 @@ from ci_coordinator.runtime.reconciliation_service import (
 )
 from ci_coordinator.runtime.shutdown_budget import partition_shutdown_budget
 from ci_coordinator.runtime.webhook_admission import ProcessWebhookAdmission
+from ci_coordinator.runtime.workflow_analysis import analyze_workflow_snapshot_in_worker
 from ci_coordinator.runtime_settings import (
     BuildIdentity,
     EnforcingRuntimeSettings,
@@ -151,6 +153,10 @@ from ci_coordinator.runtime_settings.contracts import (
     is_workflow_path_identity as settings_workflow_path_is_admitted,
 )
 from ci_coordinator.workflow_discovery import WorkflowDiscoveryService
+from ci_coordinator.workflow_discovery.ports import (
+    WorkflowSnapshotAnalysis,
+    WorkflowSnapshotReader,
+)
 
 EXAMPLE_KEYCLOAK_ISSUER = "https://auth.example.test/realms/coordinator"
 GITHUB_REVIEWER_CLIENT_ID = "Iv1SyntheticClient01"
@@ -381,7 +387,8 @@ def test_only_round_transactions_carry_the_round_bound_and_its_progress(
     monkeypatch.setattr(runtime_composition, "DurableReconciliationRegistrar", registrar)
     # noinspection PyUnresolvedReferences
     monkeypatch.setattr(runtime_composition, "BoundedMaintenanceOperation", bounded)
-    _, resources = runtime_composition.compose_non_enforcing_dependencies(_non_enforcing_settings())
+    settings = _non_enforcing_settings()
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(settings)
     asyncio.run(resources.aclose())
 
     assert type(resources.background) is RuntimeBackgroundGroup
@@ -399,6 +406,8 @@ def test_only_round_transactions_carry_the_round_bound_and_its_progress(
 
     monkeypatch.setattr(progress, "transaction", lambda unit: ("bounded", type(unit)))
     parts = round_service.call_args.kwargs
+    assert parts["startup_bound_seconds"] == primary._startup_timeout_seconds
+    assert parts["startup_bound_seconds"] == settings.reconciliation_startup_timeout_seconds
     for part in (parts["source"], parts["persistence"], parts["terminal_persistence"]):
         assert part._unit_of_work() == ("bounded", PostgresShadowReconciliationUnitOfWork)
     registration = registrar.call_args.args[0]._unit_of_work()
@@ -536,6 +545,28 @@ def test_connected_composition_uses_the_github_runner_snapshot_provider(
     github, clock = captured[0]
     assert github is resources.github
     assert type(clock) is SystemClock
+
+
+def test_connected_composition_isolates_workflow_analysis_from_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analyses: list[WorkflowSnapshotAnalysis] = []
+
+    def capture_service(
+        *,
+        authorizer: ScopeAuthorizer,
+        reader: WorkflowSnapshotReader,
+        analysis: WorkflowSnapshotAnalysis,
+    ) -> WorkflowDiscoveryService:
+        analyses.append(analysis)
+        return WorkflowDiscoveryService(authorizer=authorizer, reader=reader, analysis=analysis)
+
+    monkeypatch.setattr(runtime_composition, "WorkflowDiscoveryService", capture_service)
+
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(_non_enforcing_settings())
+    asyncio.run(resources.aclose())
+
+    assert analyses == [analyze_workflow_snapshot_in_worker]
 
 
 def test_oidc_claim_namespaces_flow_from_settings_through_composition_to_authentication(
@@ -799,8 +830,17 @@ def test_production_receipt_must_outlive_one_request_and_its_issued_plan(
         runtime_composition.compose_enforcing_dependencies(settings)
 
 
-def test_non_enforcing_runtime_rejects_invalid_cryptographic_material_without_leaking_it() -> None:
-    settings = _non_enforcing_settings(github_private_key="github-private-key")
+@pytest.mark.parametrize("unsupported_algorithm", (False, True))
+def test_non_enforcing_runtime_rejects_invalid_cryptographic_material_without_leaking_it(
+    unsupported_algorithm: bool,
+) -> None:
+    github_private_key = "github-private-key"
+    if unsupported_algorithm:
+        # The algorithm identifier 1.2.3.4 names no key algorithm.
+        github_private_key = _private_key_pem(ed25519.Ed25519PrivateKey.generate()).replace(
+            "K2Vw", "KgME", 1
+        )
+    settings = _non_enforcing_settings(github_private_key=github_private_key)
 
     result = compose_runtime_application(settings)
 
@@ -808,7 +848,7 @@ def test_non_enforcing_runtime_rejects_invalid_cryptographic_material_without_le
         "runtime_dependencies_unavailable",
         ("runtime_configuration",),
     )
-    assert "github-private-key" not in repr(result)
+    assert github_private_key not in repr(result)
 
 
 @pytest.mark.parametrize("key_field", ["github_private_key", "plan_signing_private_key"])

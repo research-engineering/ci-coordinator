@@ -13,7 +13,7 @@ from ci_coordinator.integrations.github._routes import (
     workflow_run_created_query,
     workflow_run_path,
 )
-from ci_coordinator.integrations.github.contracts import GitHubOutcome
+from ci_coordinator.integrations.github.contracts import GitHubOutcome, GitHubQueryParameter
 
 
 class ActionsClient(GitHubProtocolClient):
@@ -49,12 +49,14 @@ class ActionsClient(GitHubProtocolClient):
         repository: GitHubRepository,
         workflow_id: str,
         *,
+        head_sha: str | None = None,
         page: GitHubPage = DEFAULT_GITHUB_PAGE,
     ) -> GitHubOutcome:
+        head = () if head_sha is None else (GitHubQueryParameter("head_sha", head_sha),)
         return await self._get(
             operation="actions.list_workflow_runs",
             path=f"{repository.path}/actions/workflows/{path_value(workflow_id)}/runs",
-            query=page.query(),
+            query=(*head, *page.query()),
         )
 
     async def list_workflow_run_attempt_jobs(

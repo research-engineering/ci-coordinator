@@ -14,7 +14,7 @@ from ci_coordinator.workflow_discovery._validation import (
     require_identifier,
     require_sha1,
     require_text,
-    require_workflow_path,
+    require_workflow_source_path,
 )
 
 type EvidenceCategory = Literal[
@@ -66,7 +66,7 @@ class Provenance:
         if type(self.scope) is not RepositoryScope:
             raise TypeError("provenance requires an exact RepositoryScope")
         require_sha1(self.revision, "provenance revision")
-        require_workflow_path(self.workflow_path)
+        require_workflow_source_path(self.workflow_path)
         require_sha1(self.blob_sha, "provenance blob SHA")
         require_text(self.parser_version, "parser version", maximum_bytes=128)
         if type(self.location) is not YamlLocation:

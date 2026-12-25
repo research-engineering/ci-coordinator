@@ -19,7 +19,6 @@ from scripts.repository_paths import read_repository_regular_file
 from scripts.self_ci_source import NATIVE_PATH
 
 PROFILE_PATH = Path("proofkit/ci-risk-coverage.v1.json")
-BLUEPRINT_SHA256 = "a5c4d775207a6de30ab392bbd7ed9c70c427f596a5d5c849889dd6e83d05556f"
 _CLASS_COUNTS = {
     "PY": 8,
     "API": 4,

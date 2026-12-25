@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
-from typing import cast
+from importlib import import_module
+from typing import Any, cast
 
 import pytest
 
 import ci_coordinator.target_authority_evidence.codec as evidence_codec
 import ci_coordinator.target_authority_evidence.model as evidence_model
-from ci_coordinator.kernel import canonical_json
+from ci_coordinator.kernel import canonical_json, sha256_hex
 from ci_coordinator.kernel.canonical_json import JsonResourceLimits
 from ci_coordinator.target_authority_evidence import (
     EVIDENCE_ROLES,
@@ -18,6 +20,7 @@ from ci_coordinator.target_authority_evidence import (
     encode_target_authority_evidence,
     replay_target_authority_evidence,
 )
+from ci_coordinator.target_authority_evidence.model import TARGET_AUTHORITY_EVIDENCE_SCHEMA
 from ci_coordinator.target_authority_producers import encode_registration_candidates
 from ci_coordinator.target_authority_relation import (
     EpochComponent,
@@ -114,12 +117,102 @@ def test_duplicate_json_key_and_activation_claim_are_rejected(fixture: EvidenceF
     assert activation_error.value.code == "authority_state_rejected"
 
 
-def test_noncanonical_bundle_bytes_are_rejected(fixture: EvidenceFixture) -> None:
+@pytest.mark.parametrize("defect", ["trailing-newline", "bundle-order", "document-order"])
+def test_noncanonical_bundle_bytes_are_rejected(fixture: EvidenceFixture, defect: str) -> None:
+    content = encode_target_authority_evidence(fixture.admitted)
+    mapping = json.loads(content)
+    if defect == "trailing-newline":
+        mutant = content + b"\n"
+    else:
+        if defect == "bundle-order":
+            mapping = dict(reversed(mapping.items()))
+        else:
+            artifact = mapping["artifacts"][-1]
+            artifact["document"] = dict(reversed(artifact["document"].items()))
+        mutant = json.dumps(mapping, ensure_ascii=False, separators=(",", ":")).encode()
+        assert mutant != content
+        assert canonical_json(json.loads(mutant)) == content
 
     with pytest.raises(TargetAuthorityEvidenceError) as raised:
-        decode_target_authority_evidence(encode_target_authority_evidence(fixture.admitted) + b"\n")
+        decode_target_authority_evidence(mutant)
 
     assert raised.value.code == "bundle_not_canonical"
+
+
+def test_composed_bundle_bytes_equal_one_canonical_encoding(fixture: EvidenceFixture) -> None:
+    bundle = fixture.admitted.bundle
+
+    assert bundle.canonical_bytes == canonical_json(bundle.to_mapping())
+    assert bundle.bundle_digest == sha256_hex(
+        TARGET_AUTHORITY_EVIDENCE_SCHEMA.encode() + b"\0" + canonical_json(bundle.body_mapping())
+    )
+    for artifact in bundle.artifacts:
+        assert artifact.content == canonical_json(artifact.document)
+        assert (
+            EvidenceArtifact.from_document(artifact.role, artifact.owner_schema, artifact.document)
+            == artifact
+        )
+
+
+@pytest.mark.parametrize(("depth", "admitted"), [(21, True), (22, False)])
+def test_artifact_depth_leaves_room_for_its_bundle(depth: int, admitted: bool) -> None:
+    nested: object = 1
+    for _ in range(depth - 1):
+        nested = [nested]
+    document: dict[str, object] = {"schemaVersion": "example/v1", "value": nested}
+
+    def from_bytes() -> EvidenceArtifact:
+        return EvidenceArtifact("source_binding", "example/v1", canonical_json(document))
+
+    def from_document() -> EvidenceArtifact:
+        return EvidenceArtifact.from_document("source_binding", "example/v1", document)
+
+    for construct in (from_bytes, from_document):
+        if admitted:
+            assert construct().content == canonical_json(document)
+        else:
+            with pytest.raises(ValueError):
+                construct()
+
+
+def test_artifact_document_must_name_its_owner_schema(fixture: EvidenceFixture) -> None:
+    artifact = fixture.admitted.bundle.artifacts[0]
+
+    with pytest.raises(ValueError, match="schema does not match"):
+        EvidenceArtifact.from_document(artifact.role, "example/v1", artifact.document)
+    with pytest.raises(ValueError, match="must already be canonical"):
+        replace(artifact, content=artifact.content + b"\n")
+
+
+def test_bundle_admission_does_a_bounded_amount_of_work_per_byte(
+    fixture: EvidenceFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    content = encode_target_authority_evidence(fixture.admitted)
+    strict_json = import_module("ci_coordinator.kernel.strict_json")
+    canonical = import_module("ci_coordinator.kernel.canonical_json")
+    scan = strict_json._JsonResourcePreflight.run
+    finish = canonical._BoundedBytesOutput.finish
+    scanned = 0
+    encoded = 0
+
+    def counted_scan(preflight: Any) -> None:
+        nonlocal scanned
+        scanned += len(preflight.text)
+        scan(preflight)
+
+    def counted_finish(output: Any) -> bytes:
+        nonlocal encoded
+        result: bytes = finish(output)
+        encoded += len(result)
+        return result
+
+    monkeypatch.setattr(strict_json._JsonResourcePreflight, "run", counted_scan)
+    monkeypatch.setattr(canonical._BoundedBytesOutput, "finish", counted_finish)
+
+    assert decode_target_authority_evidence(content) == fixture.admitted
+    assert len(content) <= scanned <= 2 * len(content)
+    assert len(content) <= encoded <= 6 * len(content)
 
 
 @pytest.mark.parametrize(

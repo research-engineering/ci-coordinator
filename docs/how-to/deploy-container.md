@@ -334,7 +334,9 @@ CI_COORDINATOR_ENFORCEMENT_SCOPE_ALLOWLIST=<installation:repository,...>
 ```
 
 The enforcement scope must be a subset of
-`CI_COORDINATOR_CONTROL_PLANE_SCOPE_ALLOWLIST`. Provision the real multiline
+`CI_COORDINATOR_CONTROL_PLANE_SCOPE_ALLOWLIST` and names at most 81 repositories.
+One receipt covers all of them within 262,144 bytes; with typical workflow paths
+that is about 78 repositories. Provision the real multiline
 public-key PEM at the file path above, without also configuring its direct
 environment form. Mount the receipt read-only and restart the exact image
 digest. `CI_COORDINATOR_SHUTDOWN_TIMEOUT_SECONDS` is required and has no default;
@@ -534,6 +536,15 @@ current database capability profile proves that artifact compatible. Do not
 downgrade retained production data or rewrite an applied migration. If
 compatibility is not proved, keep the current artifact in non-enforcing mode
 and perform a forward repair.
+
+The capability profile does not describe stored reconciliation contracts. An image
+without the `ci-reconciliation-candidate-evidence/v2` layout cannot read a FullCI run
+that a newer image registered. Until the newer image records a terminal result for the
+run, about seven hours after registration at the latest, the older image fails its
+startup or its readiness. After that it serves, but the workbench of the repository
+and the automatic CI-economics collection still fail on the run. If the newer image
+registered any FullCI run, keep it and perform a forward repair. Such a run is
+registered only when the active policy has a `dynamicCi` section.
 
 For immediate CI safety, apply a repository `disable_omission` latch or restart
 the current compatible artifact with `CI_COORDINATOR_RUNTIME_MODE=non_enforcing`.

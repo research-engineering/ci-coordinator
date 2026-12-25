@@ -3,6 +3,7 @@
 from ci_coordinator.reconciliation.check_summary import CheckSummary, summarize_check
 from ci_coordinator.reconciliation.contract import (
     CandidateEvidenceContext,
+    OmittedSignalJobs,
     PlanningEvidenceContext,
     ReconciliationContract,
 )
@@ -34,11 +35,13 @@ from ci_coordinator.reconciliation.findings import (
 )
 from ci_coordinator.reconciliation.observation import (
     OmittedSignal,
+    ProviderJobOutcome,
     SignalConclusion,
     SignalObservation,
     SignalStatus,
 )
 from ci_coordinator.reconciliation.poll_outcome import (
+    ProviderAttemptObservation,
     ProviderSignalAmbiguity,
     ReconciliationPollOutcome,
     provider_signal_ambiguity_failure,
@@ -47,7 +50,6 @@ from ci_coordinator.reconciliation.ports import (
     ReconciliationPersistence,
     ReconciliationPoller,
     ReconciliationPollUnavailable,
-    ReconciliationPublisher,
 )
 from ci_coordinator.reconciliation.reconciler import reconcile
 from ci_coordinator.reconciliation.scheduler import (
@@ -81,6 +83,7 @@ from ci_coordinator.reconciliation.state_machine import (
 )
 from ci_coordinator.reconciliation.state_store import (
     append_observation,
+    append_observations,
     record_result,
     register_subject,
 )
@@ -106,7 +109,10 @@ __all__ = [
     "ObservationDuplicate",
     "ObservationRevisionConflict",
     "OmittedSignal",
+    "OmittedSignalJobs",
     "PlanningEvidenceContext",
+    "ProviderAttemptObservation",
+    "ProviderJobOutcome",
     "ProviderSignalAmbiguity",
     "ReconciliationAttemptClaim",
     "ReconciliationClaimAcquired",
@@ -121,7 +127,6 @@ __all__ = [
     "ReconciliationPollOutcome",
     "ReconciliationPollUnavailable",
     "ReconciliationPoller",
-    "ReconciliationPublisher",
     "ReconciliationResult",
     "ReconciliationRound",
     "ReconciliationScheduler",
@@ -146,6 +151,7 @@ __all__ = [
     "TickResult",
     "acquire_reconciliation_claim",
     "append_observation",
+    "append_observations",
     "classify_observed_state",
     "convergence_failure",
     "defer_reconciliation_claim",

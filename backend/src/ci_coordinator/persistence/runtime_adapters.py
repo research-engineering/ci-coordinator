@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
+from datetime import datetime
 
 from ci_coordinator.config_control import RepositoryScope, ValidatedEpochDraft
 from ci_coordinator.config_epochs import (
@@ -68,6 +69,7 @@ from ci_coordinator.reconciliation import (
 )
 from ci_coordinator.reconciliation.observation import SignalObservation
 from ci_coordinator.shadow_mode import (
+    RepositoryShadowEvidence,
     ShadowEvidenceConflict,
     ShadowEvidenceRecord,
     ShadowEvidenceStored,
@@ -239,9 +241,9 @@ class TransactionalShadowEvidenceStore:
             await transaction.commit()
             return result
 
-    async def list_records(self, profile_id: str) -> tuple[ShadowEvidenceRecord, ...]:
+    async def list_records(self, profile_id: str, repository_id: int) -> RepositoryShadowEvidence:
         async with self._unit_of_work() as transaction:
-            return await transaction.shadow_evidence.list_records(profile_id)
+            return await transaction.shadow_evidence.list_records(profile_id, repository_id)
 
 
 class TransactionalReconciliationStore(ReconciliationPersistence):
@@ -282,17 +284,17 @@ class TransactionalReconciliationStore(ReconciliationPersistence):
         async with self._unit_of_work() as transaction:
             return await transaction.reconciliation.load_snapshot(claim)
 
-    async def append_observation(
+    async def append_observations(
         self,
         claim: ReconciliationAttemptClaim,
         expected_revision: int,
-        observation: SignalObservation,
+        observations: tuple[SignalObservation, ...],
     ) -> ObservationAppend | ReconciliationClaimLost:
         async with self._unit_of_work() as transaction:
-            result = await transaction.reconciliation.append_observation(
+            result = await transaction.reconciliation.append_observations(
                 claim,
                 expected_revision,
-                observation,
+                observations,
             )
             await transaction.commit()
             return result
@@ -379,11 +381,14 @@ class TransactionalReconciliationClaimSource:
         self._worker_id = worker_id
         self._convergence_policy = convergence_policy
 
-    async def claim_next(self) -> ReconciliationAttemptClaim | None:
+    async def claim_next(
+        self, *, due_by: datetime | None = None
+    ) -> ReconciliationAttemptClaim | None:
         async with self._unit_of_work() as transaction:
             claim = await transaction.reconciliation.claim_next(
                 worker_id=self._worker_id,
                 policy=self._convergence_policy,
+                due_by=due_by,
             )
             if claim is not None:
                 await transaction.commit()

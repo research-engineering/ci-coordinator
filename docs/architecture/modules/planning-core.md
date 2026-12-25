@@ -102,10 +102,32 @@ For an obligation `o`, define:
 CanOmit(I, P, o) iff
   PlannerAdmitted(I, P)
   and o.omit_allowed
+  and GraphCheckRequired(P)
+  and KnownSurface(o, I)
   and GlobalRiskChanged(I) = false
   and PathAffected(o, I) = false
   and ResponsibilityRisks(o) intersects ImpactRisks(I) = empty
 ```
+
+```text
+KnownSurface(o, I) iff
+  exists node in GraphNodes(I):
+    (exists pattern in ResponsibilityPaths(o):
+       matches_path_pattern(pattern, node.path))
+    or ResponsibilityRisks(o) intersects node.risk_classes != empty
+```
+
+A surface without any graph node is unknown: the graph cannot show that a
+change does not affect it, for example after a directory rename that the policy
+does not follow. One node is necessary, not sufficient. Requiring every pattern
+to match would reject legal patterns for future files, so a partly lost surface
+remains omittable. The composition owner reports it after planning: the counter
+`ci_coordinator_planner_omissions_total` uses the state `path_unmatched` for an
+omitted check with a responsibility path that matches no graph node. This
+comparison covers every such pattern, which the proof does not need. It therefore
+has its own work limit, reports `not_compared` above it, and cannot change the
+plan. The counter names no check or pattern; the policy or graph owner compares
+the policy with the graph to find them.
 
 ```text
 PathAffected(o, I) iff
@@ -114,15 +136,83 @@ PathAffected(o, I) iff
 ```
 
 ```text
+GraphCheckRequired(P) iff
+  exists c in O(P):
+    not c.omit_allowed
+    and ".ci-coordinator/dependency-graph.v1.json" in ResponsibilityPaths(c)
+```
+
+The graph artifact cannot prove which tree it was built from. An edge that an
+earlier change introduced without rebuilding the graph is invisible in the
+current diff, and the base, head and execution commits then agree on the same
+outdated bytes. The policy must therefore name one check that owns the
+artifact: an obligation that cannot be omitted and lists that exact path. A
+pattern that merely covers the path does not declare ownership. The check
+rebuilds the graph from the tree it runs on and fails on any difference, as the
+[target contract](../../bootstrap-workflow-contract.md) requires. Every plan
+with an omission then also runs this check on the executed tree, so an outdated
+graph fails the same gate that would have accepted the omission. Without such an
+obligation no obligation is omitted.
+
+The rollback comparator in this module therefore treats a target policy that
+permits omission as a reduction of coverage when the active policy does not:
+
+```text
+PermitsOmission(P) iff
+  GraphCheckRequired(P)
+  and exists o in O(P): o.omit_allowed
+
+PermitsOmission(target) and not PermitsOmission(active)
+  => CoverageRelation(target, active) in {less, incomparable}
+```
+
+The declarations of single obligations cannot show this, because an active
+policy without the required graph check may allow an omission that it never
+makes. Such a target needs a reviewed activation instead of a rollback.
+
+```text
 CanOmit(I, P, o) => exactly one OmissionProof(o)
 not CanOmit(I, P, o) => o is selected at o.default_depth
 ```
+
+When `GlobalRiskChanged(I)` holds, the candidate therefore selects every
+obligation at its default depth and omits nothing. Independent verification
+escalates this candidate to FullCI with the reason `global_risk_changed`.
 
 An omission proof contains the obligation identity, predicate truths,
 assumptions, invalidators, and hashes for repository epoch, diff, policy,
 dependency graph, and configured validation catalog. A selected obligation
 carries its nominal identity, depth, and required witness identities. Witness
 closure chooses the strongest requested depth for every required witness.
+
+No-impact evidence only compares the head with its base. It says nothing about
+the base itself, so every proof records one assumption that this pure module
+cannot check: the base revision is admitted for the triggering event. The
+callers check it before an omission can leave the application layer:
+
+- repository context admits a pull request only on the default branch;
+- `app.candidate_planning` admits the base of a push or merge group only when
+  the provider lists runs of the same workflow on that exact commit, every
+  push or merge-group run among them succeeded, and at least one was created
+  after the active policy epoch was activated.
+
+A failed, cancelled, superseded, unfinished, missing or unreadable base run
+selects FullCI with the reason `base_revision_unverified`. By induction, a
+green selective push or merge-group run then means the same as a green FullCI
+run of that commit: the first run on a commit without evidence is FullCI, and
+each later omission is relative to a commit that passed. This rule holds for a
+merge queue in any provider mode, because a group built on an unfinished or
+failed group has no admitted base. The provider, not a coordinator table, owns
+this evidence, so runs that never had a reconciliation subject also count.
+
+The proof likewise states what this module verified about the graph and what it
+only assumes. The predicate `graphCheckRequired` is a fact of the policy. That
+the required check really rebuilds the graph is an assumption, because its
+program belongs to the target repository.
+
+`planning-core/v2` introduced the base assumption, the graph-check assumption
+and `graphCheckRequired`. The latter replaced `graphFresh`, a claim about the
+target tree that no component had verified. Version 1 proofs do not carry them.
 
 ## 5. Determinism And Monotonicity
 
@@ -148,7 +238,17 @@ its own owner and may not weaken its selected coverage.
 | malformed raw policy                         | rejected before this boundary          | config admission/composition |
 | unknown changed path                         | FullCI candidate                       | repository-context refresh   |
 | policy prevents omission                     | selected obligation at default depth   | none                         |
+| policy has no required graph check           | selected obligation at default depth   | policy owner                 |
 | responsibility intersects impact             | selected obligation at default depth   | none                         |
+| global-risk path changed                     | all obligations at default depth       | verification, as FullCI      |
+| responsibility surface has no graph node     | selected obligation at default depth   | policy or graph owner        |
+| path matching exceeds its work limit         | FullCI candidate                       | policy or graph owner        |
+
+Planning runs synchronously on the service event loop, where no request deadline
+can interrupt it. One planning pass therefore shares one bounded
+`PathPatternMatcher`. Reaching its limit returns FullCI with the reason
+`path_match_limit_exceeded` instead of finishing a comparison whose size is
+controlled only by the policy and the graph.
 
 The planner returns a candidate for every valid value object. It does not throw
 for a recoverable coverage uncertainty. Construction-time type violations remain

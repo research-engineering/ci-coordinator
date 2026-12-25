@@ -15,6 +15,7 @@ from ci_coordinator.execution_orchestration import (
     LOCAL_PLAN_REQUEST_WORKFLOW_REF,
     TARGET_CONTROL_FILE_PATHS,
     TARGET_EXECUTION_REGISTRY_PATH,
+    FullCiJobLimits,
 )
 from ci_coordinator.integrations.github._routes import GitHubRepository
 from ci_coordinator.integrations.github.adapter_snapshot import (
@@ -28,11 +29,14 @@ from ci_coordinator.integrations.github.capacity_context import (
 from ci_coordinator.integrations.github.contracts import (
     GitHubRequest,
     GitHubResponse,
+    GitHubTransportFailure,
+    GitHubTransportResult,
 )
 from ci_coordinator.integrations.github.transport import GitHubTransport
 from ci_coordinator.integrations.github.workflow_discovery_client import (
     WorkflowDiscoveryClient,
 )
+from ci_coordinator.kernel import canonical_json
 from ci_coordinator.plan_issuance import PlanRequest
 from ci_coordinator.runner_capacity import parse_test_manifest
 from ci_coordinator.target_artifacts.requester import render_plan_requester
@@ -146,6 +150,13 @@ def test_native_target_uses_only_the_exact_git_object_snapshot() -> None:
 
     assert result is not None
     assert result.capacity_manifest is None
+    assert [(job.workflow_path, job.job_id, job.job_name) for job in result.native_jobs] == [
+        (NATIVE_WORKFLOW_PATH, "lint", "Lint"),
+        (NATIVE_WORKFLOW_PATH, "test", "Test"),
+    ]
+    assert result.full_ci_job_limits == (
+        (NATIVE_WORKFLOW_PATH, FullCiJobLimits((("Lint", 10), ("Test", 10)), None)),
+    )
     assert factory.installation_ids == [100]
     assert factory.bindings == [(100, 200)]
     assert [request.operation for request in transport.requests] == [
@@ -162,7 +173,84 @@ def test_native_target_uses_only_the_exact_git_object_snapshot() -> None:
     )
 
 
-def test_sharded_target_loads_only_its_manifest_from_the_head_revision() -> None:
+class _RevisionTransport:
+    """Serve a different tree for one commit, as a merge commit does for its head."""
+
+    def __init__(self, default: GitHubTransport, other: dict[str, GitHubTransport]) -> None:
+        self._default = default
+        self._other = other
+        self._current = default
+
+    async def send(self, request: GitHubRequest) -> GitHubTransportResult:
+        if request.operation == "workflow_discovery.get_commit":
+            self._current = self._other.get(request.path.rsplit("/", 1)[-1], self._default)
+        return await self._current.send(request)
+
+
+@pytest.mark.parametrize("executed", [True, False], ids=["other-manifest", "no-manifest"])
+def test_shards_cover_the_tests_of_the_executed_tree(executed: bool) -> None:
+    workflow = _workflow_bytes()
+    registry = _registry_bytes(workflow_content=workflow)
+    head_manifest = _manifest_bytes()
+    executed_manifest = head_manifest.replace(b"backend/test-b", b"backend/test-from-base")
+    request = _request()
+    transport = _RevisionTransport(
+        _transport(registry=registry, workflow=workflow, manifest=head_manifest),
+        {
+            request.execution_sha: _transport(
+                registry=registry,
+                workflow=workflow,
+                manifest=executed_manifest if executed else None,
+            )
+        },
+    )
+
+    result = asyncio.run(
+        GitHubCapacityInputsProvider(_Factory(transport)).load(request, REVISION_SHA)
+    )
+
+    assert result is not None
+    assert (
+        None
+        if result.capacity_manifest is None
+        else tuple(test.test_id for test in result.capacity_manifest.tests)
+    ) == (("backend/test-a", "backend/test-from-base") if executed else None)
+
+
+class _ManifestReadTransport:
+    def __init__(self, failure_kind: str) -> None:
+        self._failure_kind = failure_kind
+
+    async def send(self, _request: GitHubRequest) -> GitHubTransportResult:
+        if self._failure_kind == "exception":
+            raise RuntimeError("injected manifest read defect")
+        return GitHubTransportFailure(kind="unavailable", message="provider unavailable")
+
+
+@pytest.mark.parametrize("failure_kind", ["exception", "provider-failure"])
+def test_only_a_provider_failure_is_reported_as_a_missing_manifest(failure_kind: str) -> None:
+    workflow = _workflow_bytes()
+    request = _request()
+    transport = _RevisionTransport(
+        _transport(
+            registry=_registry_bytes(workflow_content=workflow),
+            workflow=workflow,
+            manifest=_manifest_bytes(),
+        ),
+        {request.execution_sha: _ManifestReadTransport(failure_kind)},
+    )
+    load = GitHubCapacityInputsProvider(_Factory(transport)).load(request, REVISION_SHA)
+
+    if failure_kind == "exception":
+        with pytest.raises(RuntimeError, match="injected manifest read defect"):
+            asyncio.run(load)
+        return
+    result = asyncio.run(load)
+    assert result is not None
+    assert result.capacity_manifest is None
+
+
+def test_sharded_target_loads_only_its_manifest_from_the_executed_revision() -> None:
     workflow = _workflow_bytes()
     transport = _transport(
         registry=_registry_bytes(workflow_content=workflow),
@@ -179,6 +267,10 @@ def test_sharded_target_loads_only_its_manifest_from_the_head_revision() -> None
 
     assert result is not None
     assert result.capacity_manifest is not None
+    assert result.native_jobs == ()
+    assert result.full_ci_job_limits == (
+        (WORKFLOW_PATH, FullCiJobLimits((("ci/full-ci/ed96dc58121d215d5431", 60),), None)),
+    )
     assert tuple(selector.to_identity_mapping() for selector in result.capacity_selectors) == (
         {
             "capacityClassId": "self-hosted-default",
@@ -193,7 +285,7 @@ def test_sharded_target_loads_only_its_manifest_from_the_head_revision() -> None
         "workflow_discovery.get_tree",
         "workflow_discovery.get_blob",
     ]
-    assert manifest_requests[0].path.endswith(f"/git/commits/{_request().head_sha}")
+    assert manifest_requests[0].path.endswith(f"/git/commits/{_request().execution_sha}")
     assert all(request.query == () for request in manifest_requests)
 
 
@@ -342,6 +434,88 @@ def test_capacity_authority_requires_safe_reusable_workflow_closure(
     )
 
     assert (result is not None) is expected
+    if result is not None:
+        assert [job.job_id for job in result.native_jobs] == ["test"]
+        assert result.full_ci_job_limits == (
+            (NATIVE_WORKFLOW_PATH, FullCiJobLimits((("Test", 10),), 1)),
+        )
+
+
+@pytest.mark.parametrize(
+    ("declaration", "native_job_ids", "limits"),
+    [
+        (
+            "timeout-minutes: ${{ vars.LIMIT }}",
+            ["lint", "test"],
+            FullCiJobLimits((("Test", 10),), 1),
+        ),
+        (
+            "timeout-minutes: 5\n    strategy: {matrix: {part: [a, b]}}",
+            ["test"],
+            FullCiJobLimits((("Test", 10),), 5),
+        ),
+        (
+            "strategy: {fail-fast: true}",
+            ["lint", "test"],
+            FullCiJobLimits((("Lint", 360), ("Test", 10)), None),
+        ),
+    ],
+    ids=["dynamic-limit", "matrix", "default-limit"],
+)
+def test_job_is_named_without_a_known_limit_and_its_limit_stays_unknown(
+    declaration: str, native_job_ids: list[str], limits: FullCiJobLimits
+) -> None:
+    source = _workflow_bytes(execution_kind="native-job-set")
+    start, end = source.index(b"  lint:\n"), source.index(b"\n  test:\n")
+    workflow = (
+        source[:start]
+        + source[start:end].replace(b"timeout-minutes: 10", declaration.encode())
+        + source[end:]
+    )
+    transport = _transport(
+        registry=_registry_bytes(execution_kind="native-job-set", workflow_content=workflow),
+        workflow=workflow,
+    )
+
+    result = asyncio.run(
+        GitHubCapacityInputsProvider(_Factory(transport)).load(_request(), REVISION_SHA)
+    )
+
+    assert workflow != source
+    assert result is not None
+    assert [job.job_id for job in result.native_jobs] == native_job_ids
+    assert result.full_ci_job_limits == ((NATIVE_WORKFLOW_PATH, limits),)
+
+
+@pytest.mark.parametrize(
+    ("minutes", "limits"),
+    [
+        (b"7", FullCiJobLimits((("Test", 7),), None)),
+        (b"${{ vars.LIMIT }}", FullCiJobLimits((), 1)),
+    ],
+    ids=["both-known", "one-unknown"],
+)
+def test_jobs_with_one_name_share_the_shorter_limit(
+    minutes: bytes, limits: FullCiJobLimits
+) -> None:
+    workflow = _workflow_bytes(execution_kind="native-job-set").replace(
+        b"    name: Lint\n", b"    name: Test\n"
+    )
+    start = workflow.index(b"  lint:\n")
+    workflow = workflow[:start] + workflow[start:].replace(
+        b"timeout-minutes: 10", b"timeout-minutes: " + minutes, 1
+    )
+    transport = _transport(
+        registry=_registry_bytes(execution_kind="native-job-set", workflow_content=workflow),
+        workflow=workflow,
+    )
+
+    result = asyncio.run(
+        GitHubCapacityInputsProvider(_Factory(transport)).load(_request(), REVISION_SHA)
+    )
+
+    assert result is not None
+    assert result.full_ci_job_limits == ((NATIVE_WORKFLOW_PATH, limits),)
 
 
 def test_capacity_authority_rejects_inherited_reusable_workflow_secrets() -> None:
@@ -602,14 +776,14 @@ def test_adapter_failure_cancels_and_joins_sibling_blob_reads(failure_kind: str)
         rejected_blob_content=failed_content if failure_kind == "provider-rejection" else None,
     )
 
-    result = asyncio.run(
-        GitHubCapacityInputsProvider(_Factory(transport)).load(
-            _request(),
-            REVISION_SHA,
-        )
-    )
+    load = GitHubCapacityInputsProvider(_Factory(transport)).load(_request(), REVISION_SHA)
+    if failure_kind == "exception":
+        with pytest.raises(ExceptionGroup) as raised:
+            asyncio.run(load)
+        assert raised.group_contains(RuntimeError, match="injected Git blob failure")
+    else:
+        assert asyncio.run(load) is None
 
-    assert result is None
     assert transport.maximum_concurrent_blobs == 4
     assert transport.active_blob_reads == 0
     assert transport.cancelled_blob_reads >= 3
@@ -739,7 +913,7 @@ def _native_reusable_workflow_bytes() -> bytes:
         b"  lint:\n"
         b"    name: Lint\n"
         b"    needs: plan\n"
-        b"    if: ${{ always() && (needs.plan.result != 'success' || "
+        b"    if: ${{ !cancelled() && (needs.plan.result != 'success' || "
         b"needs.plan.outputs.plan_valid != 'true' || "
         b"needs.plan.outputs.fallback != 'false' || "
         b"contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'lint')) }}\n"
@@ -775,7 +949,7 @@ def _manifest_bytes() -> bytes:
 
 
 def _json(value: object) -> bytes:
-    return json.dumps(value, separators=(",", ":")).encode()
+    return canonical_json(value) + b"\n"
 
 
 def _request() -> PlanRequest:

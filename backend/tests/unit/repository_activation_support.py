@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from ci_coordinator.config_control import RepositoryScope, ValidatedEpochDraft
@@ -22,8 +20,8 @@ from ci_coordinator.workflow_discovery import (
     RepositoryIdentity,
     RepositoryWorkflowSnapshot,
     WorkflowDiscoveryCompleted,
-    WorkflowDiscoveryService,
     WorkflowSource,
+    analyze_workflow_snapshot,
 )
 from ci_coordinator.workflow_discovery.source import git_blob_sha1
 
@@ -62,13 +60,7 @@ jobs:
         revision=revision,
         sources=(source,),
     )
-    result = asyncio.run(
-        WorkflowDiscoveryService(authorizer=_Allow(), reader=_Reader(snapshot))(
-            actor=ACTOR,
-            scope=SCOPE,
-            revision=None,
-        )
-    )
+    result = analyze_workflow_snapshot(snapshot, True)
     assert isinstance(result, WorkflowDiscoveryCompleted)
     assert result.proposal.state == "reviewable"
     return result
@@ -155,24 +147,3 @@ def attestation_for(
             expires_at=expiry,
         ),
     )
-
-
-@dataclass
-class _Allow:
-    async def allows_scope(self, *, actor: str, scope: RepositoryScope) -> bool:
-        return actor == ACTOR and scope == SCOPE
-
-
-@dataclass
-class _Reader:
-    snapshot: RepositoryWorkflowSnapshot
-
-    async def read(
-        self,
-        *,
-        scope: RepositoryScope,
-        revision: str | None,
-    ) -> RepositoryWorkflowSnapshot:
-        assert scope == SCOPE
-        assert revision is None
-        return self.snapshot

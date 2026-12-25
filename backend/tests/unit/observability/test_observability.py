@@ -7,9 +7,11 @@ import re
 from collections import Counter as Counts
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from functools import partial
 from inspect import getsource
 from io import StringIO
+from pathlib import Path
 from threading import Barrier
 from typing import Any, Literal, cast, get_args
 
@@ -17,6 +19,7 @@ import pytest
 from _pytest.logging import LogCaptureHandler, catching_logs
 from prometheus_client import Counter
 from prometheus_support import SampleKey, prometheus_samples
+from ruamel.yaml import YAML
 from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
@@ -46,6 +49,7 @@ from ci_coordinator.observability.runtime_metrics import (
 from ci_coordinator.repo_context import dependency_graph, diff_builder, planning_input
 from ci_coordinator.runner_capacity.optimizer import CapacityFallbackReason
 
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 _ACTIVATION_STATES = (
     "applied",
     "attestation_invalid",
@@ -468,7 +472,15 @@ def test_unresolved_metric_failure_is_contained(monkeypatch: pytest.MonkeyPatch)
     )
 
 
-@pytest.mark.parametrize("reason", ("deterministic_plan_mismatch", "omission_proof_mismatch"))
+@pytest.mark.parametrize(
+    "reason",
+    (
+        "deterministic_plan_mismatch",
+        "global_risk_changed",
+        "omission_proof_mismatch",
+        "path_match_limit_exceeded",
+    ),
+)
 def test_deterministic_verifier_reasons_keep_their_bounded_metric_identity(reason: str) -> None:
     metrics = RuntimeMetrics()
     metrics.full_ci_fallback(reason)
@@ -545,6 +557,48 @@ def test_unknown_capacity_reason_and_github_surface_stay_bounded() -> None:
     }
 
 
+def test_every_alert_has_one_rule_and_selects_only_series_that_the_runtime_exports() -> None:
+    metrics = RuntimeMetrics()
+    metrics.production_admission_expiry(datetime(2026, 12, 25, tzinfo=UTC))
+    for lane in runtime_metrics._HISTORY_LANES:
+        metrics.ci_history_worker_running(lane, True)
+    routes = ("/api/v1/dynamic-ci/plan", "/webhooks/github")
+    metrics.bind_http_route_templates(frozenset(routes))
+    for route in routes:
+        for status_code in (200, 503):
+            metrics.http_request(
+                method="POST", route=route, status_code=status_code, duration_seconds=0.1
+            )
+    exported: dict[str, list[dict[str, str]]] = {}
+    for name, labels in prometheus_samples(metrics):
+        exported.setdefault(name, []).append(dict(labels))
+    rules_path = _REPOSITORY_ROOT / "deploy/observability/ci-coordinator.rules.yml"
+    groups = YAML(typ="safe", pure=True).load(rules_path.read_text("utf-8"))["groups"]
+    rules = [rule for group in groups for rule in group["rules"]]
+    names = [rule["alert"] for rule in rules]
+    assert len(names) == len(set(names))
+
+    selected: set[str] = set()
+    unknown: list[tuple[str, str]] = []
+    for rule in rules:
+        assert (_REPOSITORY_ROOT / rule["annotations"]["runbook"]).is_file()
+        for metric, selector in re.findall(r"\b(ci_coordinator_\w+)(\{[^}]*\})?", rule["expr"]):
+            selected.add(metric)
+            series = exported.get(metric, [])
+            wanted = [
+                (label, value)
+                for label, values in re.findall(r'(\w+)=~?"([^"]*)"', selector)
+                if label != "job"
+                for value in values.split("|")
+            ]
+            if not series or any(
+                all(labels.get(label) != value for labels in series) for label, value in wanted
+            ):
+                unknown.append((rule["alert"], metric + selector))
+    assert unknown == []
+    assert len(selected) >= 15
+
+
 def test_runtime_metrics_project_bounded_operational_signals() -> None:
     metrics = RuntimeMetrics()
 
@@ -558,6 +612,7 @@ def test_runtime_metrics_project_bounded_operational_signals() -> None:
     metrics.config_activation("coverage_unproven")
     metrics.shadow_comparison("unsafe")
     metrics.shadow_comparison("replay_mismatch")
+    metrics.shadow_comparison("unattributed_failure")
     metrics.runner_snapshot("fresh")
     metrics.capacity_decision("conservative", "runner_capacity_stale")
     metrics.planning_unavailable("candidate", "candidate_exception")
@@ -578,6 +633,10 @@ def test_runtime_metrics_project_bounded_operational_signals() -> None:
     assert samples[("ci_coordinator_config_activation_cas_conflicts_total", ())] == 1
     assert samples[("ci_coordinator_shadow_unsafe_omissions_total", ())] == 1
     assert samples[("ci_coordinator_shadow_replay_mismatches_total", ())] == 1
+    assert (
+        samples[("ci_coordinator_shadow_comparisons_total", (("result", "unattributed_failure"),))]
+        == 1
+    )
     assert samples[("ci_coordinator_runner_snapshots_total", (("state", "fresh"),))] == 1
     assert (
         samples[

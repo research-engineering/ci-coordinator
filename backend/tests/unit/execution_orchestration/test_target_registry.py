@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -32,19 +33,43 @@ from ci_coordinator.kernel import canonical_json
 from ci_coordinator.validation_contract import ValidationCatalog
 
 
+def _document(value: object) -> bytes:
+    return canonical_json(value) + b"\n"
+
+
 def test_target_registry_round_trips_and_admits_exact_profile_authority() -> None:
     catalog = make_catalog()
     expected = make_target_registry(catalog)
 
-    parsed = parse_target_execution_registry(
-        json.dumps(expected.to_identity_mapping(), separators=(",", ":")).encode()
-    )
+    parsed = parse_target_execution_registry(_document(expected.to_identity_mapping()))
 
     assert parsed == expected
     assert parsed is not None and parsed.admits(catalog)
 
 
-def test_target_registry_rejects_authority_relabeling_and_noncanonical_source() -> None:
+@pytest.mark.parametrize(
+    "encode",
+    [
+        lambda value: json.dumps(value, indent=2, sort_keys=True).encode() + b"\n",
+        lambda value: json.dumps(value, separators=(",", ":")).encode() + b"\n",
+        lambda value: canonical_json(value),
+        lambda value: canonical_json(value) + b"\r\n",
+        lambda value: canonical_json(value).replace(b"python", b"pyt\\u0068on") + b"\n",
+    ],
+    ids=["indented", "key-order", "no-final-newline", "crlf", "escaped-character"],
+)
+def test_target_registry_rejects_another_encoding_of_admitted_content(
+    encode: Callable[[object], bytes],
+) -> None:
+    mapping = make_target_registry(make_catalog()).to_identity_mapping()
+    content = encode(mapping)
+
+    assert json.loads(content) == mapping and content != _document(mapping)
+    assert parse_target_execution_registry(_document(mapping)) is not None
+    assert parse_target_execution_registry(content) is None
+
+
+def test_target_registry_rejects_authority_relabeling_and_unknown_fields() -> None:
     catalog = make_catalog()
     registry = make_target_registry(catalog)
     profile = catalog.execution_profiles[0]
@@ -58,7 +83,7 @@ def test_target_registry_rejects_authority_relabeling_and_noncanonical_source() 
     mapping["unexpected"] = True
 
     assert not registry.admits(broadened_catalog)
-    assert parse_target_execution_registry(json.dumps(mapping).encode()) is None
+    assert parse_target_execution_registry(_document(mapping)) is None
 
 
 def test_target_registry_cannot_add_an_execution_profile_outside_the_catalog() -> None:
@@ -99,7 +124,7 @@ def test_target_registry_rejects_duplicate_keys_and_duplicate_profiles() -> None
         )
         is None
     )
-    assert parse_target_execution_registry(json.dumps(duplicate_profile).encode()) is None
+    assert parse_target_execution_registry(_document(duplicate_profile)) is None
 
 
 def test_target_registry_rejects_two_profiles_bound_to_one_static_job() -> None:
@@ -109,7 +134,7 @@ def test_target_registry_rejects_two_profiles_bound_to_one_static_job() -> None:
     second_profile = {**profiles[0], "profileId": "python-other"}
     registry["profiles"] = [profiles[0], second_profile]
 
-    assert parse_target_execution_registry(json.dumps(registry).encode()) is None
+    assert parse_target_execution_registry(_document(registry)) is None
 
 
 def test_target_registry_hash_seals_static_workflow_and_job_binding() -> None:
@@ -219,10 +244,7 @@ def test_local_requester_requires_the_exact_adapter_path() -> None:
         workflows=(workflow,),
         adapter_files=make_adapter_files(workflow.workflow_path, LOCAL_PLAN_REQUEST_WORKFLOW_PATH),
     )
-    assert (
-        parse_target_execution_registry(canonical_json(current.to_identity_mapping()) + b"\n")
-        == current
-    )
+    assert parse_target_execution_registry(_document(current.to_identity_mapping())) == current
 
 
 def test_target_registry_rejects_mutable_requester_refs_and_binds_exact_identity() -> None:
@@ -253,7 +275,7 @@ def test_target_registry_rejects_mutable_requester_refs_and_binds_exact_identity
     encoded_workflow["planRequestWorkflowRef"] = (
         PLAN_REQUEST_WORKFLOW_REF.rsplit("@", 1)[0] + "@main"
     )
-    assert parse_target_execution_registry(json.dumps(mapping).encode()) is None
+    assert parse_target_execution_registry(_document(mapping)) is None
 
 
 def test_target_registry_hash_seals_every_adapter_file_digest() -> None:
@@ -293,15 +315,10 @@ def test_target_registry_codec_matches_the_gate_signal_byte_bound() -> None:
     assert isinstance(rejected_workflow, dict)
     rejected_workflow["gateSignalName"] = "g" * 257
 
-    parsed = parse_target_execution_registry(
-        json.dumps(admitted.to_identity_mapping(), separators=(",", ":")).encode()
-    )
+    parsed = parse_target_execution_registry(_document(admitted.to_identity_mapping()))
 
     assert parsed == admitted
-    assert (
-        parse_target_execution_registry(json.dumps(rejected, separators=(",", ":")).encode())
-        is None
-    )
+    assert parse_target_execution_registry(_document(rejected)) is None
 
 
 def test_target_registry_declares_native_gate_without_shard_coordinates() -> None:
@@ -429,9 +446,7 @@ def test_target_registry_scopes_duplicate_gate_names_by_workflow_identity() -> N
         profiles=(first_profile, second_profile),
     )
 
-    parsed = parse_target_execution_registry(
-        json.dumps(combined.to_identity_mapping(), separators=(",", ":")).encode()
-    )
+    parsed = parse_target_execution_registry(_document(combined.to_identity_mapping()))
 
     assert parsed == combined
     assert first_workflow.gate_signal_name == second_workflow.gate_signal_name

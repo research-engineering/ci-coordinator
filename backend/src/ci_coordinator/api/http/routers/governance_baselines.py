@@ -42,7 +42,6 @@ from ci_coordinator.kernel.canonical_json import MAX_SAFE_JSON_INTEGER
 GOVERNANCE_BASELINES_PATH = (
     "/api/v1/workbench/repositories/{installation_id}/{repository_id}/governance-baselines"
 )
-GOVERNANCE_BASELINES_SUFFIX = "/governance-baselines"
 MAX_GOVERNANCE_BASELINE_BODY_BYTES = 4_096
 GOVERNANCE_BASELINE_BODY_LIMIT = BodyLimitPolicy(
     path=GOVERNANCE_BASELINES_PATH,

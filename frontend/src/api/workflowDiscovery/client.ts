@@ -10,6 +10,8 @@ import {
 } from "./schema";
 
 const DISCOVERY_TIMEOUT_MS = 30_000;
+// The served report bound is 4.5 MiB; the response repeats unknown ids and nests scopes.
+const DISCOVERY_RESPONSE_BYTES = 5 * 1024 * 1024;
 type RepositoryScope = components["schemas"]["RepositoryScopeResponse"];
 
 export type WorkflowDiscoveryResult =
@@ -50,6 +52,7 @@ export async function fetchWorkflowDiscovery(
         headers: { accept: "application/json" },
         signal: combinedSignal(signal, timeoutMs),
       }),
+      DISCOVERY_RESPONSE_BYTES,
     );
     if (response.status !== 200) return await discoveryFailure(response);
     const report = workflowDiscoverySchema.parse(await response.json());

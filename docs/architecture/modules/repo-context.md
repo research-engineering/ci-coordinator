@@ -89,23 +89,50 @@ paths rather than accepting a weaker artifact-side replacement.
 The GitHub adapter cannot take a candidate's graph as its own trust authority.
 It rejects a diff changing `.ci-coordinator/dependency-graph.v1.json` (including
 rename/deletion evidence), and otherwise requires the exact artifact bytes at
-the requested base and head to be equal. An absent, malformed, unavailable or
-different baseline cannot authorize omission. This guard is coordinator-owned,
+the requested base, head and execution commits to be equal. An absent,
+malformed, unavailable or different baseline cannot authorize omission. This
+guard is coordinator-owned,
 not a removable `invalidatesWhenChanged` entry in the artifact. The admitted
 artifact remains bound to the current head; self-CI inventory checks still
 apply in addition to baseline equality.
 
+The execution commit is a separate coordinate. A pull request runs on a merge
+commit, and the provider does not promise that the reported base commit is a
+parent of that merge. When the base branch moved on, base and head can still
+agree on an old graph while the executed tree already contains new edges. The
+adapter therefore reads the graph at the execution commit too. A prepared
+context is built before any run exists, so it keeps the digest of its graph
+bytes, and each request compares that digest with its own execution commit. No
+rule requires the merge parents to equal the requested base and head.
+
+The same guard covers `.ci-coordinator/test-manifest.v1.json`: a candidate that
+edits its own test inventory selects FullCI, whether or not the graph lists the
+manifest or its policy names it as a global risk path.
+
 Equality establishes non-replacement by this candidate, not approval of the
 baseline, completeness of its dependency edges, or protected-branch governance.
 Those remain independent input-closure and production-admission obligations.
+The artifact-owned invalidators also see only the current diff. Neither rule
+notices an edge that an earlier change introduced without rebuilding the graph.
+`planning_core` therefore permits an omission only under a policy whose every
+plan runs a required check that rebuilds the graph on the executed tree.
 Changing or first introducing a graph therefore requires FullCI for that
 transition; an unchanged graph retains selective eligibility under the other
 existing predicates. Each Contents read retains its own byte bounds and the
 outer acquisition deadline; no unbounded history scan or new cache is added.
 
+A pull request is plannable only while its live provider record names the
+repository default branch as the base branch. The provider keys a required
+check by workflow, check name and head commit; it does not key it by base. Two
+pull requests with one head and different bases therefore share one check, and
+an omission proved against another base could answer for the default branch.
+Every other base branch selects FullCI. The prepared-context path repeats this
+check on the live record, and target workflows subscribe to
+`pull_request.edited` so that a changed base starts a new run.
+
 The pure path language and matcher are owned by `kernel.path_patterns`.
-`repo_context.freshness` retains explicit re-exports of its four public
-functions for existing consumers. Repository/graph freshness and fallback
+`repo_context.freshness` retains explicit re-exports of its public
+names for existing consumers. Repository/graph freshness and fallback
 decisions remain here; moving syntax does not reinterpret persisted paths.
 
 Path-pattern admission is bounded to 512 pattern characters and 4,096 path
@@ -113,13 +140,17 @@ characters. Matching uses explicit reachable path offsets rather than a regex
 engine. For pattern length `P` and path length `S`, tokenization is `O(P)`, each
 literal character participates in at most `S` prefix comparisons, and wildcard
 closures scan at most `S + 1` offsets per token. The resulting worst-case time
-is `O(P * S)` and retained matcher state is `O(P + S)`.
+is `O(P * S)` and retained matcher state is `O(P + S)`. Comparing the artifact
+invalidators with the changed paths also has the kernel matcher's total work
+limit. A comparison above that limit invalidates the graph with
+`graph_invalidated_by_diff`, exactly as a match does.
 
 ## 4. Failure Behavior
 
 ```text
 TruncatedDiff => FullCI-invalidating context
 PullRequestEpochMismatch => FullCI-invalidating context
+PullRequestBaseIsNotDefaultBranch => FullCI-invalidating context
 MutablePullRequestFilesDifferFromImmutableCompare => FullCI-invalidating context
 UnboundOrInconsistentComparisonMetadata => FullCI-invalidating context
 NonPullRequestBehindOrDivergedComparison => FullCI-invalidating context
@@ -129,6 +160,7 @@ UnsafePath => FullCI-invalidating context
 UnsafePatch => FullCI-invalidating context without a patch hash
 IncompleteRenameEvidence => FullCI-invalidating context
 StaleGraph => FullCI-invalidating context
+ExecutedTreeHasAnotherGraph => FullCI-invalidating context
 UnknownWorkflowInventory => no target execution authority
 UnboundStaticGateName => no target execution authority
 StaticJobDependencyMismatch => no target execution authority
@@ -156,7 +188,8 @@ pagination fallback remain. See the provider's
 | Diff ordering is canonical.                              | Reordered files change `diffHash`.                                                                              |
 | Source metadata is hash-bound.                           | Same files with incomplete pagination keep same hash.                                                           |
 | GitHub reads retain immutable repository identity.       | Repository A is renamed and its old owner/name is reused by B, then B's diff is admitted for A.                 |
-| Stale graph never enables omission.                      | Old graph omits affected check.                                                                                 |
+| Stale graph never enables omission.                      | Old graph omits affected check in a plan that does not run the required graph check.                            |
+| The graph describes the executed tree.                   | Base and head agree on an old graph while the merge commit carries a new edge.                                  |
 | Context cannot be replayed for another diff.             | Graph admitted for diff A accepts invalidating diff B.                                                          |
 | Contents transport does not narrow graph admission.      | A valid near-limit graph is rejected only because its base64 JSON envelope exceeds the ordinary response limit. |
 | Admitted path patterns have a polynomial resource bound. | Repeated wildcard/literal prefixes invoke a regex engine or require more than `O(P * S)` transitions.           |

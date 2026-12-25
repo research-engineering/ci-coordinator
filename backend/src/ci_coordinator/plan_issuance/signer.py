@@ -44,7 +44,9 @@ class SignedPlanSigner:
             raise ValueError("signer requires a trust-root key id and target-compatible TTL")
         try:
             key = load_pem_private_key(private_key_pem, password=None)
-        except (TypeError, UnsupportedAlgorithm, ValueError):
+        except UnsupportedAlgorithm:
+            raise ValueError("signed plan key must be Ed25519") from None
+        except (TypeError, ValueError):
             raise ValueError("signed plan private key is invalid") from None
         if not isinstance(key, Ed25519PrivateKey):
             raise ValueError("signed plan key must be Ed25519")
@@ -136,6 +138,8 @@ def verify_signed_plan(
         valid = verify_canonical_ed25519_signature(
             key, signature=envelope.signature, payload=canonical_json(unsigned)
         )
+    except UnsupportedAlgorithm:
+        return "signed_plan_public_key_invalid"
     except (ValueError, TypeError):
         return "signed_plan_signature_invalid"
     return None if valid else "signed_plan_signature_invalid"

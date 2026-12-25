@@ -176,6 +176,7 @@ def test_consumer_contract_lab_round_trips_real_control_plane(
         workflow_path=projection.workflow_path,
         workflow_job_ids=workflow.execution_job_ids,
         outputs=outputs,
+        run_attempt=request_environment["CI_RUN_ATTEMPT"],
         selected=selected,
         execution_kind=execution_kind,
     )
@@ -379,6 +380,7 @@ def _run_gate(
     workflow_path: str,
     workflow_job_ids: tuple[str, ...],
     outputs: dict[str, str],
+    run_attempt: str,
     selected: bool,
     execution_kind: str,
 ) -> subprocess.CompletedProcess[str]:
@@ -399,8 +401,10 @@ def _run_gate(
         env={
             **os.environ,
             "CI_PLAN_RESULT": "success",
+            "CI_PLAN_RUN_ATTEMPT": run_attempt,
             "CI_PLAN_VALID": outputs["plan_valid"],
             "CI_FALLBACK": outputs["fallback"],
+            "CI_RUN_ATTEMPT": run_attempt,
             "CI_SELECTED_JOBS_JSON": outputs["selected_jobs"],
             "CI_STATIC_JOB_RESULTS_JSON": json.dumps(
                 static_results,

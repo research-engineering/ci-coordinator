@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Final, Literal, cast
+from dataclasses import InitVar, dataclass
+from typing import Final, Literal, Self, cast
 
-from ci_coordinator.kernel.canonical_json import JsonResourceLimits, bounded_canonical_json
+from ci_coordinator.kernel.canonical_json import (
+    JsonResourceLimits,
+    bounded_canonical_json,
+    canonical_json,
+)
 from ci_coordinator.kernel.hashing import sha256_hex
 from ci_coordinator.kernel.strict_json import StrictJsonError, load_strict_json
 from ci_coordinator.target_authority_producers.model import (
@@ -66,6 +70,12 @@ MAX_ARTIFACT_DOCUMENT_BYTES: Final = 67_108_864
 MAX_AGGREGATE_ARTIFACT_BYTES: Final = 100_663_296
 MAX_EVIDENCE_BUNDLE_BYTES: Final = 134_217_728
 EVIDENCE_JSON_LIMITS: Final = JsonResourceLimits(max_depth=24, max_nodes=8_388_608)
+# A document sits below the bundle object, its artifact array, and its artifact object.
+_ARTIFACT_JSON_LIMITS: Final = JsonResourceLimits(
+    max_depth=EVIDENCE_JSON_LIMITS.max_depth - 3,
+    max_nodes=EVIDENCE_JSON_LIMITS.max_nodes,
+)
+_ENCODED_DOCUMENT: Final = object()
 
 
 class TargetAuthorityEvidenceError(ValueError):
@@ -79,8 +89,27 @@ class EvidenceArtifact:
     role: EvidenceRole
     owner_schema: str
     content: bytes
+    provenance: InitVar[object] = None
 
-    def __post_init__(self) -> None:
+    @classmethod
+    def from_document(
+        cls,
+        role: EvidenceRole,
+        owner_schema: str,
+        document: dict[str, object],
+    ) -> Self:
+        """Encode one decoded object; its canonical bytes need no second admission."""
+
+        if document.get("schemaVersion") != owner_schema:
+            raise ValueError("evidence artifact schema does not match its document")
+        content = bounded_canonical_json(
+            document,
+            max_bytes=MAX_ARTIFACT_DOCUMENT_BYTES,
+            resource_limits=_ARTIFACT_JSON_LIMITS,
+        )
+        return cls(role, owner_schema, content, _ENCODED_DOCUMENT)
+
+    def __post_init__(self, provenance: object) -> None:
         if self.role not in EVIDENCE_ROLES:
             raise ValueError("evidence artifact role is not admitted")
         if (
@@ -97,11 +126,13 @@ class EvidenceArtifact:
             or len(self.content) > MAX_ARTIFACT_DOCUMENT_BYTES
         ):
             raise ValueError("evidence artifact content is not bounded exact bytes")
+        if provenance is _ENCODED_DOCUMENT:
+            return
         try:
             document = load_strict_json(
                 self.content,
                 max_bytes=MAX_ARTIFACT_DOCUMENT_BYTES,
-                resource_limits=EVIDENCE_JSON_LIMITS,
+                resource_limits=_ARTIFACT_JSON_LIMITS,
             )
             if type(document) is not dict:
                 raise TypeError("evidence artifact document must be an exact object")
@@ -111,7 +142,7 @@ class EvidenceArtifact:
             canonical = bounded_canonical_json(
                 mapping,
                 max_bytes=MAX_ARTIFACT_DOCUMENT_BYTES,
-                resource_limits=EVIDENCE_JSON_LIMITS,
+                resource_limits=_ARTIFACT_JSON_LIMITS,
             )
         except (StrictJsonError, TypeError, ValueError) as error:
             raise ValueError("evidence artifact is not admitted canonical JSON") from error
@@ -136,11 +167,7 @@ class EvidenceArtifact:
 
     @property
     def document(self) -> dict[str, object]:
-        value = load_strict_json(
-            self.content,
-            max_bytes=MAX_ARTIFACT_DOCUMENT_BYTES,
-            resource_limits=EVIDENCE_JSON_LIMITS,
-        )
+        value = load_strict_json(self.content, max_bytes=MAX_ARTIFACT_DOCUMENT_BYTES)
         if type(value) is not dict:
             raise AssertionError("validated evidence artifact lost its object document")
         return cast(dict[str, object], value)
@@ -154,6 +181,19 @@ class EvidenceArtifact:
             "artifactDigest": self.artifact_digest,
             "document": self.document,
         }
+
+    @property
+    def canonical_bytes(self) -> bytes:
+        return _canonical_object(
+            {
+                "role": canonical_json(self.role),
+                "ownerSchema": canonical_json(self.owner_schema),
+                "byteCount": canonical_json(len(self.content)),
+                "sha256": canonical_json(self.sha256),
+                "artifactDigest": canonical_json(self.artifact_digest),
+                "document": self.content,
+            }
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,23 +226,26 @@ class UnactivatedEvidenceBundle:
 
     @property
     def bundle_digest(self) -> str:
-        return sha256_hex(
-            TARGET_AUTHORITY_EVIDENCE_SCHEMA.encode("ascii")
-            + b"\0"
-            + bounded_canonical_json(
-                self.body_mapping(),
-                max_bytes=MAX_EVIDENCE_BUNDLE_BYTES,
-                resource_limits=EVIDENCE_JSON_LIMITS,
-            )
-        )
+        return _bundle_digest(_canonical_object(self._canonical_body()))
 
     @property
     def canonical_bytes(self) -> bytes:
-        return bounded_canonical_json(
-            self.to_mapping(),
-            max_bytes=MAX_EVIDENCE_BUNDLE_BYTES,
-            resource_limits=EVIDENCE_JSON_LIMITS,
-        )
+        body = self._canonical_body()
+        digest = canonical_json(_bundle_digest(_canonical_object(body)))
+        content = _canonical_object({**body, "bundleDigest": digest})
+        if len(content) > MAX_EVIDENCE_BUNDLE_BYTES:
+            raise ValueError("evidence bundle exceeds its canonical byte bound")
+        return content
+
+    def _canonical_body(self) -> dict[str, bytes]:
+        artifacts = b",".join(artifact.canonical_bytes for artifact in self.artifacts)
+        return {
+            "schemaVersion": canonical_json(TARGET_AUTHORITY_EVIDENCE_SCHEMA),
+            "authorityState": canonical_json("unactivated"),
+            "subject": canonical_json(self.subject.to_mapping()),
+            "epoch": canonical_json(self.epoch.to_mapping()),
+            "artifacts": b"[" + artifacts + b"]",
+        }
 
     def body_mapping(self) -> dict[str, object]:
         return {
@@ -215,6 +258,20 @@ class UnactivatedEvidenceBundle:
 
     def to_mapping(self) -> dict[str, object]:
         return {**self.body_mapping(), "bundleDigest": self.bundle_digest}
+
+
+def _bundle_digest(canonical_body: bytes) -> str:
+    return sha256_hex(TARGET_AUTHORITY_EVIDENCE_SCHEMA.encode("ascii") + b"\0" + canonical_body)
+
+
+def _canonical_object(members: dict[str, bytes]) -> bytes:
+    """Compose one canonical object from members that are already canonical JSON."""
+
+    return (
+        b"{"
+        + b",".join(canonical_json(name) + b":" + members[name] for name in sorted(members))
+        + b"}"
+    )
 
 
 @dataclass(frozen=True, slots=True)

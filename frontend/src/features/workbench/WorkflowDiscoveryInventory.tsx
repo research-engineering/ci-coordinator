@@ -13,6 +13,7 @@ type SourceItem = WorkflowDiscoveryReport["sources"][number];
 type AdoptionItem = WorkflowDiscoveryReport["adoptionAssessments"][number];
 
 interface JobRow {
+  readonly isUnknown: (field: string) => boolean;
   readonly job: JobItem;
   readonly workflowPath: string;
 }
@@ -73,12 +74,12 @@ const WORKFLOW_COLUMNS: readonly DataColumn<WorkflowItem>[] = [
     header: "Workflow",
     render: (item) => (
       <span className="discovery-primary-cell">
-        <strong>{item.name ?? "Unnamed workflow"}</strong>
+        <strong>{item.name?.trim() || "Unnamed workflow"}</strong>
         <code>{item.path}</code>
       </span>
     ),
   },
-  { header: "Triggers", render: (item) => formatList(item.triggers, "Unknown") },
+  { header: "Triggers", render: (item) => formatList(item.triggers) },
   { header: "Jobs", render: (item) => item.jobs.length },
   { header: "Permissions", render: (item) => formatPermissions(item.permissions) },
   {
@@ -87,7 +88,7 @@ const WORKFLOW_COLUMNS: readonly DataColumn<WorkflowItem>[] = [
   },
   {
     header: "Secret names",
-    render: (item) => formatList(item.staticSecretNames, "Unknown"),
+    render: (item) => formatList(item.staticSecretNames),
   },
 ];
 
@@ -96,7 +97,7 @@ const JOB_COLUMNS: readonly DataColumn<JobRow>[] = [
     header: "Job",
     render: ({ job, workflowPath }) => (
       <span className="discovery-primary-cell">
-        <strong>{job.name ?? job.jobId}</strong>
+        <strong>{job.name?.trim() || job.jobId}</strong>
         <code>
           {workflowPath} / {job.jobId}
         </code>
@@ -114,36 +115,39 @@ const JOB_COLUMNS: readonly DataColumn<JobRow>[] = [
   },
   {
     header: "Execution",
-    render: ({ job }) => (
+    render: ({ isUnknown, job }) => (
       <CompactFacts
         values={[
-          ["Runs on", formatList(job.runsOn, "Unknown")],
+          ["Runs on", formatList(job.runsOn)],
           ["Matrix", formatMatrix(job.matrix)],
-          ["Services", formatList(job.serviceIds, "None")],
-          ["Timeout", job.timeoutMinutes === null ? "Unknown" : `${job.timeoutMinutes} min`],
+          ["Services", formatList(job.serviceIds)],
+          ["Timeout", formatTimeout(job.timeoutMinutes, isUnknown("job.timeout_minutes"))],
         ]}
       />
     ),
   },
   {
     header: "Authority",
-    render: ({ job }) => (
+    render: ({ isUnknown, job }) => (
       <CompactFacts
         values={[
           ["Permissions", formatPermissions(job.permissions)],
-          ["Environment", job.environment ?? "None"],
-          ["Secret names", formatList(job.staticSecretNames, "Unknown")],
+          [
+            "Environment",
+            job.environment ?? (isUnknown("job.environment.declared") ? "Unknown" : "None"),
+          ],
+          ["Secret names", formatList(job.staticSecretNames)],
         ]}
       />
     ),
   },
   {
     header: "Invocation",
-    render: ({ job }) => (
+    render: ({ isUnknown, job }) => (
       <CompactFacts
         values={[
-          ["Workflow call", job.uses ?? "None"],
-          ["Needs", formatList(job.needs, "None")],
+          ["Workflow call", job.uses ?? (isUnknown("job.uses") ? "Unknown" : "None")],
+          ["Needs", formatList(job.needs)],
           ["Actions", formatActions(job)],
           ["Run steps", formatRunSteps(job)],
         ]}
@@ -183,8 +187,15 @@ const CALL_EDGE_COLUMNS: readonly DataColumn<CallEdge>[] = [
 ];
 
 export function WorkflowDiscoveryInventory({ report }: WorkflowDiscoveryInventoryProps) {
+  const unknownPredicates = new Set(
+    report.unknowns.map((item) => `${item.subjectId} ${item.field}`),
+  );
   const jobs: JobRow[] = report.workflows.flatMap((workflowItem) =>
-    workflowItem.jobs.map((jobItem) => ({ job: jobItem, workflowPath: workflowItem.path })),
+    workflowItem.jobs.map((jobItem) => ({
+      isUnknown: (field) => unknownPredicates.has(`${jobItem.subjectId} ${field}`),
+      job: jobItem,
+      workflowPath: workflowItem.path,
+    })),
   );
   return (
     <div className="discovery-section-stack">
@@ -277,8 +288,8 @@ function CompactFacts({ values }: { readonly values: readonly (readonly [string,
   );
 }
 
-function formatList(values: readonly string[] | null, fallback: string): string {
-  if (values === null) return fallback;
+function formatList(values: readonly string[] | null): string {
+  if (values === null) return "Unknown";
   return values.length === 0 ? "None" : values.join(", ");
 }
 
@@ -293,7 +304,15 @@ function formatPermissions(value: WorkflowItem["permissions"]): string {
 
 function formatConcurrency(value: WorkflowItem["concurrency"]): string {
   if (value === null) return "Unknown";
-  return `${value.group ?? "Dynamic group"}; cancel: ${String(value.cancelInProgress ?? "dynamic")}`;
+  if (value.group === null) return "Not declared";
+  return value.cancelInProgress === null
+    ? value.group
+    : `${value.group}; cancel: ${String(value.cancelInProgress)}`;
+}
+
+function formatTimeout(minutes: number | null, unknown: boolean): string {
+  if (minutes !== null) return `${minutes} min`;
+  return unknown ? "Unknown" : "Not declared";
 }
 
 function formatMatrix(value: JobItem["matrix"]): string {

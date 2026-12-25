@@ -152,6 +152,10 @@ All reads use GitHub REST API version `2026-03-10`. The provider admits an
 inventory only when request identity, response framing, total count, unique
 identities, exact same-origin sequential pagination, page count, item count,
 aggregate admitted bytes, and total deadline all close within fixed bounds.
+A next link of the repository runner inventory may also use the
+[numeric alias](github-pagination-identity.md) of the repository identity that
+the adapter snapshot already bound to the request. Organization inventories have
+no such verified identity and admit only the requested named path.
 The page budget is checked before every request. The transport independently
 bounds every response body, so even a response that crosses the remaining
 aggregate budget has a finite read bound:

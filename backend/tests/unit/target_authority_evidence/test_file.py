@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,12 +12,52 @@ import pytest
 from ci_coordinator.target_authority_evidence import (
     TargetAuthorityEvidenceError,
     encode_target_authority_evidence,
+)
+from ci_coordinator.target_authority_evidence.cli import main
+from ci_coordinator.target_authority_evidence.file import (
     publish_target_authority_evidence,
     read_target_authority_evidence,
 )
-from ci_coordinator.target_authority_evidence.cli import main
 
 from .factories import EvidenceFixture
+
+
+@pytest.mark.parametrize(
+    ("module_name", "loaded"),
+    [
+        ("ci_coordinator.runtime.composition", ["codec", "model", "replay"]),
+        (
+            "ci_coordinator.target_authority_evidence.cli",
+            ["cli", "codec", "file", "model", "replay"],
+        ),
+    ],
+)
+def test_file_operations_stay_outside_the_runtime_import_closure(
+    module_name: str, loaded: list[str], tmp_path: Path
+) -> None:
+    source = Path(__file__).resolve().parents[3] / "src"
+    program = """
+import importlib
+import json
+import sys
+
+sys.path.insert(0, sys.argv[1])
+importlib.import_module(sys.argv[2])
+prefix = "ci_coordinator.target_authority_evidence."
+print(json.dumps(sorted(name.removeprefix(prefix) for name in sys.modules
+                        if name.startswith(prefix))))
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", program, str(source), module_name],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == loaded
 
 
 def test_verified_bundle_is_published_once_as_private_content_addressed_file(

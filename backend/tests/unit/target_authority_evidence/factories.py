@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from target_authority_producers.factories import ProducerFixture, producer_fixture
+from target_authority_producers.factories import (
+    ObservationEdit,
+    ProducerFixture,
+    producer_fixture,
+)
 
 from ci_coordinator.target_authority_evidence import (
     AdmittedTargetAuthorityEvidence,
@@ -25,8 +29,19 @@ class EvidenceFixture:
     admitted: AdmittedTargetAuthorityEvidence
 
 
-def evidence_fixture(*, local_requester: bool = False) -> EvidenceFixture:
-    producer = producer_fixture(local_requester=local_requester)
+def evidence_fixture(
+    *,
+    local_requester: bool = False,
+    extra_workflows: tuple[tuple[str, bytes], ...] = (),
+    other_files: tuple[tuple[str, bytes], ...] = (),
+    edit_observation: ObservationEdit = lambda candidates: candidates,
+) -> EvidenceFixture:
+    producer = producer_fixture(
+        local_requester=local_requester,
+        extra_workflows=extra_workflows,
+        other_files=other_files,
+        edit_observation=edit_observation,
+    )
     registration = produce_registration(
         producer.expected,
         producer.target_artifacts,

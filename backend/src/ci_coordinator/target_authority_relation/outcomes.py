@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final, Literal, cast, get_args
 
 from ci_coordinator.kernel.ordering import utf16_sort_key
 
-from ._canonical import domain_digest, encode_mapping
+from ._canonical import domain_digest
 from .limits import (
     MAX_MEMBER_ID_BYTES,
     MAX_RAW_CANDIDATES,
@@ -145,6 +145,7 @@ class UnactivatedRelationClosure:
     observation_producer: ProducerIdentity
     row_count: int
     candidate_count: int
+    closure_digest: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.subject) is not TargetAuthoritySubject:
@@ -179,11 +180,9 @@ class UnactivatedRelationClosure:
             or not 1 <= self.candidate_count <= MAX_RAW_CANDIDATES
         ):
             raise ValueError("relation closure candidate count is outside its bound")
-        encode_mapping(self.to_mapping())
-
-    @property
-    def closure_digest(self) -> str:
-        return domain_digest(RELATION_CLOSURE_SCHEMA, self.to_mapping())
+        object.__setattr__(
+            self, "closure_digest", domain_digest(RELATION_CLOSURE_SCHEMA, self.to_mapping())
+        )
 
     def to_mapping(self) -> dict[str, object]:
         return {

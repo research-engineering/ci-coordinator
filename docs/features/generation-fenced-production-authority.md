@@ -118,12 +118,27 @@ subject coordinate before it can construct a scope binding.
 ### 3.1. Resource Envelope
 
 The first staging profile admits at most 8 MiB for the complete JSON command,
-including its signed envelope and evidence. The existing signed-envelope bound
-remains 256 KiB. Replay runs in one cancellable worker per service process with
-nonblocking admission, no waiting queue and a five-second execution deadline.
-The worker uses the existing bounded canonical JSON and evidence codecs; an
-unsupported size, shape, depth, count or execution duration rejects staging.
-It does not weaken replay to make a large input fit.
+including its signed envelope and evidence. The evidence itself is at most
+3 MiB of canonical bytes; the remainder covers JSON string escaping and the
+envelope. The existing signed-envelope bound remains 256 KiB. Replay runs in one
+cancellable worker per service process with nonblocking admission, no waiting
+queue and a ten-second execution deadline. The worker uses the existing bounded
+canonical JSON and evidence codecs; an unsupported size, shape, depth, count or
+execution duration rejects staging. It does not weaken replay to make a large
+input fit.
+
+The evidence bound and the deadline form one derived pair. Replay cost is linear
+in canonical bytes because each byte is structurally scanned at most twice and
+canonically encoded a small constant number of times, which a native witness
+bounds. On a loaded Apple M1 development host the worker admitted a real-shaped
+bundle of 95 jobs (2.88 MiB) in 4.8-5.2 seconds, and the slowest run of a 60-job
+bundle (1.84 MiB) needed 2.2 CPU seconds per MiB. Linux deployment hosts are not
+measured; qualify them, and revise both values together when the pace changes.
+Workflow discovery bounds its own report at 1.5 MiB, which larger repositories
+of this shape reach before the evidence bound. The HTTP
+request deadline must exceed the replay deadline: a
+`CI_COORDINATOR_REQUEST_TIMEOUT_SECONDS` below 12 cuts replay short and can make
+an admissible bundle permanently unavailable.
 
 The child-process adapter projects validation `TypeError` and `ValueError`
 subclasses to a plain, redacted `ValueError` before serialization. The caller
@@ -434,7 +449,10 @@ workflow even when branch rules are unchanged. Reuse
 `GitHubWorkflowInventoryLoader` and its exact-revision capability admission;
 do not enumerate only the adapter registry's subset when the retained producer
 domain includes more workflows. Preserve its existing complete-pagination,
-path, count and byte bounds. An unsupported inventory yields FullCI.
+path, count and byte bounds. An unsupported inventory yields FullCI. The loader
+describes a disabled workflow instead of refusing the inventory, because the
+admitted digest binds that state; a request whose own workflow is disabled is
+still rejected.
 
 Staging retains a canonical, bounded set of provider capability paths as
 acquisition hints. They must be valid paths in the retained manifest and obey

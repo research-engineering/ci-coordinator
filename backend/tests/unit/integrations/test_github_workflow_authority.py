@@ -65,6 +65,17 @@ def test_reader_binds_exact_provider_revision_to_recomputed_git_objects() -> Non
     ]
 
 
+def test_unrelated_root_file_name_does_not_block_the_authority_evidence() -> None:
+    fixture = _fixture(GitTreeChild("Icon\r", "100644", "blob", git_blob_oid(b""), 0))
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return _provider_response(request, fixture)
+
+    result = asyncio.run(_read(_factory(_private_key(), httpx.MockTransport(handler))))
+
+    assert result == fixture
+
+
 def test_invalid_revision_performs_no_provider_io() -> None:
     calls = 0
 
@@ -78,6 +89,30 @@ def test_invalid_revision_performs_no_provider_io() -> None:
 
     assert result == WorkflowAuthorityUnavailable("invalid_revision")
     assert calls == 0
+
+
+def test_provider_answer_about_another_repository_id_is_rejected() -> None:
+    fixture = _fixture()
+    requests: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        if request.url.path == "/repositories/22":
+            return _response(
+                {
+                    "id": 23,
+                    "owner": {"login": "example"},
+                    "name": "consumer",
+                    "full_name": "example/consumer",
+                    "default_branch": "master",
+                }
+            )
+        return _provider_response(request, fixture)
+
+    result = asyncio.run(_read(_factory(_private_key(), httpx.MockTransport(handler))))
+
+    assert result == WorkflowAuthorityUnavailable("provider_binding_mismatch")
+    assert not any("/git/" in path for path in requests)
 
 
 def test_provider_identity_change_during_read_fails_closed() -> None:
@@ -103,6 +138,26 @@ def test_provider_identity_change_during_read_fails_closed() -> None:
     result = asyncio.run(_read(_factory(_private_key(), httpx.MockTransport(handler))))
 
     assert result == WorkflowAuthorityUnavailable("provider_binding_mismatch")
+
+
+def test_failed_repository_rebinding_keeps_the_provider_reason() -> None:
+    fixture = _fixture()
+    repository_reads = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal repository_reads
+        response = _provider_response(request, fixture)
+        if request.url.path == "/repositories/22":
+            repository_reads += 1
+            if repository_reads == 2:
+                response.status_code = 429
+                response.headers["retry-after"] = "60"
+        return response
+
+    result = asyncio.run(_read(_factory(_private_key(), httpx.MockTransport(handler))))
+
+    assert result == WorkflowAuthorityUnavailable("rate_limited")
+    assert repository_reads == 2
 
 
 def test_truncated_tree_cannot_become_complete_authority() -> None:
@@ -253,7 +308,7 @@ async def _read(
         await factory.aclose()
 
 
-def _fixture() -> WorkflowAuthorityEvidence:
+def _fixture(*unrelated: GitTreeChild) -> WorkflowAuthorityEvidence:
     blob_id = git_blob_oid(CONTENT)
     blob = RetainedBlobObject(
         ".github/workflows/ci.yml",
@@ -270,7 +325,7 @@ def _fixture() -> WorkflowAuthorityEvidence:
         ".github",
         GitTreeChild("workflows", "040000", "tree", workflows.object_id, None),
     )
-    root = _tree("", GitTreeChild(".github", "040000", "tree", github.object_id, None))
+    root = _tree("", GitTreeChild(".github", "040000", "tree", github.object_id, None), *unrelated)
     commit = json.dumps(
         {"sha": REVISION, "tree": {"sha": root.object_id}},
         separators=(",", ":"),

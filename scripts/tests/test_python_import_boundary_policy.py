@@ -959,6 +959,7 @@ def test_target_authority_producer_edges_are_closed_and_inward() -> None:
         "ci_coordinator.validation_contract.model",
         "ci_coordinator.workflow_authority.evidence",
         "ci_coordinator.workflow_discovery.report",
+        "dataclasses.field",
         "typing.Protocol",
     ):
         assert violating_rule_ids(producer_path, admitted) == ()
@@ -1060,12 +1061,15 @@ def test_target_authority_evidence_separates_replay_from_file_publication() -> N
 
     for admitted in (
         "ci_coordinator.target_authority_evidence.codec",
-        "ci_coordinator.target_authority_evidence.file",
         "ci_coordinator.target_authority_evidence.model",
         "ci_coordinator.target_authority_evidence.replay",
     ):
         assert violating_rule_ids(facade_path, admitted) == ()
-    for forbidden in ("os", "ci_coordinator.persistence"):
+    for forbidden in (
+        "os",
+        "ci_coordinator.persistence",
+        "ci_coordinator.target_authority_evidence.file",
+    ):
         assert "python.import-boundary.target-authority-evidence-facade" in (
             violating_rule_ids(facade_path, forbidden)
         )
@@ -1076,6 +1080,8 @@ def test_target_authority_evidence_separates_replay_from_file_publication() -> N
         "ci_coordinator.target_authority_producers.production",
         "ci_coordinator.target_authority_relation",
         "ci_coordinator.workflow_authority",
+        "dataclasses.InitVar",
+        "typing.Self",
     ):
         assert violating_rule_ids(replay_path, admitted) == ()
     for forbidden in (

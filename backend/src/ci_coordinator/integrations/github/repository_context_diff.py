@@ -72,11 +72,7 @@ async def _load_pull_request_diff(
     pull_request_number = _pull_request_number(epoch)
     if pull_request_number is None:
         return invalid_diff(epoch, max_diff_files)
-    expected_snapshot = PullRequestSnapshot(
-        number=pull_request_number,
-        base_sha=epoch.base_sha,
-        head_sha=epoch.head_sha,
-    )
+    expected_snapshot = _plannable_snapshot(epoch, pull_request_number)
     snapshot_before = await _load_pull_request_snapshot(
         repository,
         pull_request_number,
@@ -184,7 +180,21 @@ async def current_pull_request_matches(
     observed = await _load_pull_request_snapshot(
         repository, number, client, max_response_json_bytes=max_response_json_bytes
     )
-    return observed == PullRequestSnapshot(number, epoch.base_sha, epoch.head_sha)
+    return observed == _plannable_snapshot(epoch, number)
+
+
+def _plannable_snapshot(epoch: RepositoryEpoch, number: int) -> PullRequestSnapshot:
+    """Name the only live pull request state whose omissions this epoch may decide.
+
+    The provider keys a required check by workflow, name and head commit, not by base.
+    A plan relative to another branch could therefore answer for the default branch.
+    """
+    return PullRequestSnapshot(
+        number=number,
+        base_sha=epoch.base_sha,
+        head_sha=epoch.head_sha,
+        targets_default_branch=True,
+    )
 
 
 def _pull_request_number(epoch: RepositoryEpoch) -> int | None:

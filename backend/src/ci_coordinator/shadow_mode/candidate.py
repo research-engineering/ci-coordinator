@@ -14,6 +14,7 @@ class CoverageRelation(StrEnum):
 class FullCiResult(StrEnum):
     PASSED = "passed"
     FAILED = "failed"
+    FAILED_UNATTRIBUTED = "failed_unattributed"
     MISSING = "missing"
 
 

@@ -212,23 +212,27 @@ def test_pull_request_diff_reads_a_known_next_page(prefix: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("number", "base_sha", "head_sha"),
+    ("number", "base_sha", "head_sha", "base_branch"),
     [
-        (8, BASE_SHA, HEAD_SHA),
-        (7, "c" * 40, HEAD_SHA),
-        (7, BASE_SHA, "c" * 40),
+        (8, BASE_SHA, HEAD_SHA, "main"),
+        (7, "c" * 40, HEAD_SHA, "main"),
+        (7, BASE_SHA, "c" * 40, "main"),
+        (7, BASE_SHA, HEAD_SHA, "feature"),
     ],
-    ids=["number", "base-sha", "head-sha"],
+    ids=["number", "base-sha", "head-sha", "non-default-base-branch"],
 )
 def test_pull_request_metadata_must_match_the_exact_request_epoch(
     number: int,
     base_sha: str,
     head_sha: str,
+    base_branch: str,
 ) -> None:
     def handler(request: GitHubRequest) -> GitHubTransportResult:
         if request.operation == "diff.get_pull_request":
             return _response(
-                _pull_request_metadata(number=number, base_sha=base_sha, head_sha=head_sha)
+                _pull_request_metadata(
+                    number=number, base_sha=base_sha, head_sha=head_sha, base_branch=base_branch
+                )
             )
         return _valid_handler()(request)
 
@@ -381,22 +385,36 @@ def test_pull_request_metadata_provider_failure_never_produces_complete_evidence
     assert result.diff.invalidating_reasons == ("diff_source_incomplete",)
 
 
+_VALID_METADATA_BASE = (
+    b'"base":{"sha":"' + BASE_SHA.encode() + b'","ref":"main","repo":{"default_branch":"main"}}'
+)
+_VALID_METADATA_HEAD = b'"head":{"sha":"' + HEAD_SHA.encode() + b'"}'
+
+
 @pytest.mark.parametrize(
     "metadata",
     [
-        b'{"number":7,"base":{"sha":"' + BASE_SHA.encode() + b'"}}',
-        b'{"number":7,"number":8,"base":{"sha":"'
-        + BASE_SHA.encode()
-        + b'"},"head":{"sha":"'
-        + HEAD_SHA.encode()
-        + b'"}}',
+        b'{"number":7,' + _VALID_METADATA_BASE + b"}",
+        b'{"number":7,"number":8,' + _VALID_METADATA_BASE + b"," + _VALID_METADATA_HEAD + b"}",
+        b'{"number":7,' + _VALID_METADATA_BASE + b"," + _VALID_METADATA_HEAD + b',"metadata":NaN}',
         b'{"number":7,"base":{"sha":"'
         + BASE_SHA.encode()
-        + b'"},"head":{"sha":"'
-        + HEAD_SHA.encode()
-        + b'"},"metadata":NaN}',
+        + b'","repo":{"default_branch":"main"}},'
+        + _VALID_METADATA_HEAD
+        + b"}",
+        b'{"number":7,"base":{"sha":"'
+        + BASE_SHA.encode()
+        + b'","ref":"main"},'
+        + _VALID_METADATA_HEAD
+        + b"}",
     ],
-    ids=["missing-head", "duplicate-number", "non-finite-metadata"],
+    ids=[
+        "missing-head",
+        "duplicate-number",
+        "non-finite-metadata",
+        "missing-base-branch",
+        "missing-default-branch",
+    ],
 )
 def test_malformed_pull_request_metadata_is_incomplete(metadata: bytes) -> None:
     def handler(request: GitHubRequest) -> GitHubTransportResult:
@@ -601,11 +619,16 @@ def _pull_request_metadata(
     number: int = 7,
     base_sha: str = BASE_SHA,
     head_sha: str = HEAD_SHA,
+    base_branch: str = "main",
 ) -> bytes:
     return _json(
         {
             "number": number,
-            "base": {"sha": base_sha},
+            "base": {
+                "sha": base_sha,
+                "ref": base_branch,
+                "repo": {"default_branch": "main"},
+            },
             "head": {"sha": head_sha},
         }
     )

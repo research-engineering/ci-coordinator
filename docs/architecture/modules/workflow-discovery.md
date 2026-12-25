@@ -119,9 +119,24 @@ Non-recursive Git tree traversal is preferred to the Contents API and to a
 recursive tree. It gives a commit-to-tree-to-blob identity chain, avoids the
 Contents directory item cap, and avoids repository-wide recursive-tree
 truncation. Directories and submodules are not workflow files even when their
-names end in `.yml` or `.yaml`. A candidate blob with an unsupported mode
-becomes explicit incomplete evidence; any truncated tree, duplicate path, or
-structural bound overflow fails the request closed.
+names end in `.yml` or `.yaml`. Unrelated entries keep their exact Git names,
+which may start or end with whitespace, and never fail the tree. A candidate
+blob with an unsupported mode, or with a backslash in its name that policy and
+call coordinates cannot carry, becomes explicit incomplete evidence under its
+exact Git path; any truncated tree, duplicate path, or structural bound overflow
+fails the request closed.
+
+The reader admits one snapshot at a time without a queue and holds that
+admission until its context closes, after analysis. A provider read that raises
+first cancels and awaits its concurrent reads, so no request outlives the
+admission. Parsing, graph closure, report validation and proposal generation are
+pure but CPU-bound: an input inside every limit above can cost seconds. This
+module therefore receives the analysis as an injected capability. Runtime
+composition supplies one cancellable worker process, because process mechanisms
+do not belong to this module. Caller cancellation or deadline expiry terminates
+the worker; a broken or unspawnable worker is the typed `unavailable` outcome.
+The worker changes neither the report nor its digest, and it does not make every
+admitted input finish within a deadline.
 
 Platform basis: GitHub documents non-recursive subtree reads as the recovery
 path for a [truncated Git tree](https://docs.github.com/en/rest/git/trees),
@@ -163,6 +178,16 @@ Unknown :=
   provenance
 ```
 
+One report admits at most 256 parsed jobs and 4.5 MiB of canonical bytes, which is
+18 KiB per job. An ordinary job contributes 12-17 KiB of evidence, so the job
+bound normally applies first; long step lists can reach the byte bound earlier.
+Exceeding either bound returns `report_limit_exceeded` without a partial report,
+and repeating the scan of the same commit cannot succeed. The fact, unknown and
+call-edge ceilings of the wire contract are structural and lie above both
+bounds. The browser transport admits 5 MiB for this response: the report bound
+plus the projection overhead. The bounds state supported size, not latency;
+review them together with the browser bound whenever a job gains predicates.
+
 Categories are `identity`, `invocation`, `graph`, `authority`, `execution`, and
 `semantics`. The initial deterministic parser emits only `proven` assertions
 and explicit `unknown` rows. It emits no heuristic confidence score and no
@@ -178,10 +203,31 @@ unknowns and non-claims.
 
 The parser may prove declared static workflow names, event names, job ids, display
 names, `needs`, local or remote reusable-workflow coordinates, direct runner
-labels, permission keys and levels, environment names, service ids, timeout
-values, concurrency declarations, matrix dimensions, conditions, action
-coordinates, and statically named secrets. Dynamic expressions remain syntax
+labels, permission keys and levels, environment names, container images, service
+ids, timeout values, concurrency declarations, matrix dimensions, conditions,
+action coordinates, and statically named secrets. Dynamic expressions remain syntax
 and create a field-specific unknown when they prevent a static conclusion.
+
+A declared key without a predicate never disappears. The
+`workflow.unprojected_keys` and `job.unprojected_keys` predicates are proven
+empty or become one safety unknown that names every such key, for example
+`continue-on-error`, `defaults`, `concurrency.queue`, `environment.deployment`,
+`strategy.fail-fast` or an unrecognized key. The check covers the workflow, its
+jobs and steps, and the nested `concurrency`, `container`, `environment` and
+`strategy` mappings. The exceptions are fixed: `run-name`, `env`, `with`,
+`outputs`, step `id` and environment `url` carry values, and only the secret
+names in them are evidence; a called workflow's `secrets` mapping reaches only
+the secret-name predicate; services are proven by id only; and triggers by event
+name and default-branch coverage only.
+
+Declared text keeps its exact spelling, including surrounding whitespace; names and
+conditions may also be empty. A value that evidence cannot retain, such as an empty
+runner label, text beyond the field bound, or a number that is not finite or lies
+outside the JSON safe-integer range, makes only its own predicate unknown at the
+location of that value and never rejects the source. The same number in `env` or
+`with` belongs to no predicate and changes nothing. A name that is empty or has
+surrounding whitespace proves no provider signal, because the provider's display of
+it is not proven.
 
 Declared absence is distinct from effective behavior. Scripts, action
 internals, runtime API calls, effective permissions, OIDC issuance,
@@ -189,14 +235,36 @@ environment protection, secret existence, credential contents, runner
 availability, fork exposure, check identity, and generated runtime matrices
 are not executed or inferred.
 
+Secret names are read only from expressions: `${{ }}` bodies in any value or
+mapping key, and the undelimited `if` of a job or step. A key named `if` elsewhere,
+for example in `env` or `with`, holds plain text. Script bodies count, because GitHub
+substitutes their expressions before the script runs. `secrets.NAME` and
+`secrets['NAME']` prove one name as written; the context name ignores case. Every
+other use of the context, an unclosed expression, or `secrets: inherit` makes the
+list unknown for that job and for its workflow. A proven list names the declared
+uses only; it does not show which credentials an action or called workflow receives.
+
+Plain scalars use exactly the YAML 1.2 core schema, as the provider does. An unquoted
+date, `1_000` or `0b11` is therefore text and keeps its declared spelling, while
+`0o17` and `1e3` are numbers. Tabs separate tokens and words of plain scalars
+and may follow a block scalar header, but they never indent. The merge key `<<` is
+outside the core schema and fails the source.
+
 Opaque scalar values, including `run` and `with.script` bodies, may use the
 existing 256 KiB workflow-file byte budget without entering returned evidence.
+Only the secret names their expressions use are reported.
 Mapping keys remain bounded to 4,096 UTF-8 bytes during event preflight, before
 node composition. Reflected text and unknown syntax retain their existing
 4,096-byte or narrower field bounds. This distinction does not relax the source
 file, 50,000-event, 20,000-node, or depth-64 limits.
-Parser provenance is `github-actions-static/v3` for this admission change;
-regenerate discovery reports rather than relabeling earlier parser evidence.
+A source that the YAML library rejects, that declares another YAML version, or
+that writes surrogate escapes becomes one attributed `workflow.document` unknown;
+library exceptions never abort the remaining inventory.
+Parser provenance is `github-actions-static/v6`; versions 4 and 5 were never
+released. A version changes when an admitted source can yield different evidence.
+Regenerate discovery reports rather than relabeling earlier parser evidence.
+A proposal reviewed under another version and not yet activated no longer matches
+its regenerated manifest; activation rejects it until a new review.
 
 ## 6. Call Graph
 
@@ -210,10 +278,14 @@ current `api.github.com` scope. GitHub rejects any `@` in either local call
 coordinate, so such a call remains unknown even when a same-named file exists
 in the snapshot. Invalid local syntax remains an explicit unknown, never an
 inferred remote edge.
-Remote calls are recorded but are not fetched in this slice.
+Remote calls are recorded but are not fetched in this slice. A remote ref longer
+than 256 UTF-8 bytes or with surrounding whitespace is an invalid coordinate.
 
 ```text
-ClosedLocalGraph := no missing local target, local cycle, or depth violation
+ClosedLocalGraph := every declared job.uses is a proven fact,
+  every local target is a parsed source that declares workflow_call,
+  no local cycle or depth violation,
+  and no caller whose known call tree has more than 50 unique workflows
 ImmutableRemoteEdge := remote ref is a full lowercase Git object id
 
 GraphSafeForAuthority :=
@@ -224,8 +296,21 @@ GraphSafeForAuthority :=
 For every parsed job whose `job.uses` predicate retains a value, the inventory
 contains exactly one call edge keyed by workflow path and job id. That edge
 preserves the same syntax and dynamic/static classification; no other call edge
-is admitted. `localGraphClosed` is derived from the complete edge set rather
-than accepted as an independent assertion.
+is admitted. A declared `uses` value that evidence cannot retain, such as an empty,
+overlong or non-text value, has no edge but still declares a call; its `job.uses`
+unknown keeps the graph open. `localGraphClosed` is derived from the complete edge
+set and these unknowns rather than accepted as an independent assertion.
+
+GitHub starts at most 50 unique reusable workflows from one workflow file, counted
+over the complete tree. The graph counts the unique local paths and remote coordinates
+that it can reach from each caller. Remote trees stay unknown, so the count is a lower
+bound: it can reject a tree, but it never proves that a remote tree fits. An exceeding
+caller marks its own calls `unique_limit_exceeded`; a nested workflow within the limit
+keeps its resolved calls. A target without `workflow_call` is `not_callable`.
+
+Only a target path without a source in the snapshot is `missing`. A target whose source
+exists but could not be read or parsed is `not_analyzed`; the `workflow.document` unknown
+of that path names the cause. Its trigger and nested calls stay unknown.
 
 The read-only inventory may be complete while `GraphSafeForAuthority` is
 false, because an unresolved remote edge is represented as an explicit safety
@@ -299,10 +384,14 @@ set is insufficient. `merge_group` admits no branch filter.
 The selected provider signal is either the sole native, non-matrix,
 unconditioned, dependency-free job or the unique native, non-matrix `always()`
 job that transitively needs every other job through a complete acyclic `needs`
-graph. Every job in every workflow must have a proven display name, and no such
-job may share the selected signal's
-conservative ASCII collision key. Exact Unicode-scalar signal identity remains
-unchanged; case folding is a collision guard only. These predicates prove a
+graph. Every job in every workflow must have a proven display name that is not
+blank, and no such job may share the selected signal's conservative collision key.
+The key trims outer Unicode whitespace, as the blank check does, and folds only
+ASCII letters; the backend and the browser proof use the same whitespace set.
+GitHub displays a matrix job as `name (values)` and a called job as `caller / job`,
+so the selected signal also must not extend the key of a job with a matrix or call
+in that form. Exact Unicode-scalar signal identity remains unchanged;
+trimming and case folding are collision guards only. These predicates prove a
 stable terminal check topology and availability surface, not the semantics of
 steps, called actions, or dependency-result interpretation.
 
@@ -340,7 +429,8 @@ flowchart LR
   HTTP --> AUTH["Exact scope authorization"]
   AUTH --> GH["GitHub snapshot adapter"]
   GH --> SNAP["Exact-commit sources"]
-  SNAP --> PARSE["Bounded static parser"]
+  SNAP --> WORKER["Cancellable worker process"]
+  WORKER --> PARSE["Bounded static parser"]
   PARSE --> GRAPH["Call graph and unknown ledger"]
   GRAPH --> PROPOSE["Conservative proposal generator"]
   PROPOSE --> ADMIT["Existing policy admission"]
@@ -361,8 +451,9 @@ flowchart LR
 | `workflow_discovery/parser.py`                               | bounded GitHub Actions syntax projection                            |
 | `workflow_discovery/graph.py`                                | deterministic local call-graph closure                              |
 | `workflow_discovery/proposal.py`                             | conservative existing-policy proposal                               |
-| `workflow_discovery/ports.py`                                | scope authorization and snapshot capabilities                       |
-| `workflow_discovery/service.py`                              | authorization-first orchestration                                   |
+| `workflow_discovery/ports.py`                                | scope authorization, snapshot and analysis capabilities             |
+| `workflow_discovery/service.py`                              | authorization-first orchestration and pure snapshot analysis        |
+| `runtime/workflow_analysis.py`                               | cancellable process isolation of the snapshot analysis              |
 | `integrations/github/workflow_discovery.py`                  | exact-commit provider acquisition                                   |
 | `integrations/github/workflow_discovery_decoding.py`         | strict endpoint decoders                                            |
 | `api/http/routers/workflow_discovery.py`                     | authenticated transport projection                                  |
@@ -386,18 +477,28 @@ split until it has an independent invariant or change reason.
 - an oversized, aliased, duplicate-key, custom-tagged, non-UTF-8, or deeply
   nested YAML document becomes complete evidence;
 - an expression is presented as a resolved permission, runner, secret, or call;
-- a local missing target or cycle is presented as a closed graph;
+- a secret used in a script, a non-literal use of the secrets context or an
+  inheriting job yields a proven list without it;
+- a local missing, unanalyzed or non-callable target, a declared call without a known
+  target, a cycle, or a call tree beyond the provider limits is presented as a closed graph;
+- a local target that exists in the snapshot is presented as missing;
 - a mutable remote reusable-workflow ref is presented as immutable;
 - one failed source disappears from the inventory instead of creating an
   unknown and `complete = false`;
+- several failed sources collapse into one unknown or abort the inventory
+  instead of retaining one unknown per source path;
+- a supported 256-job repository cannot be reported, or its response exceeds the
+  browser bound;
+- one request's analysis delays unrelated requests or continues after its deadline;
+- a second snapshot is read while an earlier analysis is still running;
 - identical input evidence produces different proposal bytes;
 - a policy event exists outside the runtime event algebra;
 - a path-filtered, wrong-branch, incomplete-action, or historical workflow
   becomes reviewable;
 - a multi-job signal that is conditional, cyclic, missing a dependency, or not
   downstream of every job becomes reviewable;
-- any second workflow can publish the same provider signal without blocking
-  policy bytes;
+- any second workflow can publish the same provider signal, also as an expanded
+  matrix or called-job name, without blocking policy bytes;
 - zero or multiple stable provider-signal candidates silently choose one job;
 - a generated source bypasses existing policy admission;
 - a reviewable proposal enables dynamic planning, dispatch, or omission;

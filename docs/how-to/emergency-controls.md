@@ -12,6 +12,8 @@ Record the exact installation ID, repository ID, incident reason, intended
 effect and a new operation ID for each logical command. Do not reuse an ID for
 a different command. For an incident affecting the whole repository, use
 `disable_omission`; a subject-scoped force cannot cover future run attempts.
+A partial re-run of an existing selected run requests no new plan, so its
+aggregate gate fails; use `Re-run all jobs` to validate it under the latch.
 
 | Credential | Force or disable | Enable |
 | --- | --- | --- |

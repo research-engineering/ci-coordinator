@@ -57,7 +57,8 @@ Changing pilot order does not change any admission predicate.
 Create a reviewed profile artifact that names every surface, minimum safe
 comparison count, minimum observation duration, maximum evidence age, pilot
 repository, and immutable coordinator artifact. Compute its lowercase SHA-256
-digest before the first observation and set:
+digest before the first observation. A re-run of the same commit and plan does not
+add a safe comparison or extend the observation window. Then set:
 
 ```sh
 export CI_COORDINATOR_SHADOW_ROLLOUT_PROFILE_ID='<64-lowercase-hex-digest>'
@@ -128,10 +129,29 @@ curl --fail-with-body --header @/run/secrets/ci-coordinator-metrics-header \
 
 Inspect `ci_coordinator_shadow_comparisons_total`,
 `ci_coordinator_shadow_unsafe_omissions_total`, and
-`ci_coordinator_shadow_replay_mismatches_total`. Use the authenticated
-repository workbench for bounded plan, reconciliation, override, epoch, audit,
-and replay projections. The three shadow counters stay at zero until a policy
-with `dynamicCi` can be activated; zero is not evidence of safe omission.
+`ci_coordinator_shadow_replay_mismatches_total`. A red FullCI run is not by itself
+an unsafe omission: only a failed job that executes the omitted check is. The
+`unattributed_failure` result means that a run failed and no uniquely named job
+identifies the omitted check. Give every omittable check its own job with a static
+`name` and no matrix before the observation window, or such a run blocks the profile.
+GitHub shows a job that reached its `timeout-minutes` as `cancelled`; it counts as a
+failed job, while a job that somebody cancelled earlier adds no comparison. When the
+limit is an expression, the two cannot be told apart and a cancelled run blocks the
+profile too, so give these jobs a literal limit.
+
+A run is followed for seven hours after its plan request. That is enough for a job
+that hangs until GitHub's default limit of six hours when its start, cleanup, and gate
+together take less than about fifty minutes. Declare a shorter `timeout-minutes` for a
+check that starts later, and none above 360. A run whose gate reports after the seven
+hours ends as `reconciliation_timed_out`. It adds no comparison, safe or unsafe, and
+does not block the profile, although an omitted check may have failed or hung in it.
+Treat every run with this finding as a missing observation: open the provider run and
+settle the cause before you count later runs toward the observation window, and abort
+when an omitted check failed or hung.
+
+Use the authenticated repository workbench for bounded plan, reconciliation, override,
+epoch, audit, and replay projections. The three shadow counters stay at zero until a
+policy with `dynamicCi` can be activated; zero is not evidence of safe omission.
 Validate the complete durable audit ledger when the investigation requires it:
 
 ```sh
@@ -145,8 +165,9 @@ sample retention.
 
 ## 6. Close or Abort
 
-Abort on any unsafe omission, replay mismatch, missing expected signal,
-identity ambiguity, stale evidence, unavailable fallback, or provider drift.
+Abort on any unsafe omission, unattributed FullCI failure, replay mismatch, missing
+expected signal, identity ambiguity, stale evidence, unavailable fallback, or
+provider drift.
 Remove coordinator routing without reconstructing the FullCI path.
 
 Check the native required checks in GitHub yourself to detect a missing or failed

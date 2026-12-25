@@ -28,7 +28,12 @@ from ci_coordinator.planning_core import (
     plan,
 )
 from ci_coordinator.planning_core import planner as planner_module
-from ci_coordinator.repo_context import DiffFileChangeInput, PlanningInput
+from ci_coordinator.repo_context import (
+    DependencyGraphNode,
+    DiffFileChangeInput,
+    PlanningInput,
+)
+from ci_coordinator.repo_context.freshness import PathPatternMatcher
 from ci_coordinator.validation_contract import ValidationObligation
 from ci_coordinator.verification_core import (
     admit_deterministic_plan,
@@ -87,6 +92,43 @@ def test_stale_deterministic_plan_forces_full_validation() -> None:
         "standard",
         "full",
     ]
+
+
+@pytest.mark.parametrize(
+    "changed_path", ("lib/service.py", "docs/guide.md"), ids=("changed", "unchanged")
+)
+def test_graph_risk_class_outside_the_policy_runs_full_validation(changed_path: str) -> None:
+    policy = make_policy_value()
+    input = make_input_value(
+        DiffFileChangeInput(path=changed_path, status="modified"),
+        graph_nodes=_service_graph("server"),
+    )
+
+    candidate = _candidate(plan(input, policy))
+    verified = verify(input, policy, candidate)
+
+    assert candidate.fallback.triggered is True
+    assert candidate.fallback.reason == "unknown_graph_risk_class"
+    assert verified.source_plan == candidate
+    assert verified.omitted_obligations == ()
+    assert [item.depth for item in verified.selected_obligations] == ["full", "standard", "full"]
+
+
+def test_graph_risk_class_declared_by_the_policy_selects_its_obligation() -> None:
+    policy = make_policy_value()
+    input = make_input_value(
+        DiffFileChangeInput(path="lib/service.py", status="modified"),
+        graph_nodes=_service_graph("backend"),
+    )
+
+    verified = verify(input, policy, _candidate(plan(input, policy)))
+
+    assert verified.fallback.triggered is False
+    assert [item.obligation_id for item in verified.selected_obligations] == [
+        "backend-tests",
+        "required-baseline",
+    ]
+    assert [item.obligation_id for item in verified.omitted_obligations] == ["docs-lint"]
 
 
 @pytest.mark.parametrize("sign", (b"", b"-"), ids=("positive", "negative"))
@@ -478,6 +520,44 @@ def test_agent_depth_and_risk_effects_only_increase_coverage(
     assert verified.fallback.triggered is False
 
 
+@pytest.mark.parametrize("min_depth", ("smoke", "standard"), ids=("below", "equal"))
+def test_agent_minimum_depth_is_a_floor_that_never_lowers_selected_depth(min_depth: str) -> None:
+    input = make_input_value(DiffFileChangeInput(path="docs/guide.md", status="modified"))
+    policy = replace(
+        make_policy_value(),
+        agent_advice=AgentAdvicePolicy(True, ("model",), (_PROMPT_HASH,), 0.8, True),
+    )
+    candidate = _candidate(plan(input, policy))
+
+    verified = verify(
+        input,
+        policy,
+        candidate,
+        _envelope(
+            input.input_hash,
+            _advice(
+                add_obligations=["backend-tests"],
+                increase_depth=[{"obligationId": "required-baseline", "minDepth": min_depth}],
+            ),
+        ),
+    )
+
+    assert verified.fallback.triggered is False
+    assert verified.agent_advice is not None
+    assert verified.agent_advice.accepted is True
+    assert {item.obligation_id: item.depth for item in verified.selected_obligations} == {
+        "backend-tests": "targeted",
+        "docs-lint": "smoke",
+        "required-baseline": "standard",
+    }
+    assert (
+        next(
+            item for item in verified.selected_witnesses if item.witness_id == "baseline-witness"
+        ).depth
+        == "standard"
+    )
+
+
 def test_agent_full_ci_recommendation_cannot_reduce_validation() -> None:
     input = make_input_value(DiffFileChangeInput(path="docs/guide.md", status="modified"))
     policy = replace(
@@ -542,8 +622,9 @@ def test_verifier_rejects_a_defect_reproduced_by_planner_replay(
         policy: PlanningPolicy,
         obligation: ValidationObligation,
         impact: ImpactAnalysis,
+        matcher: PathPatternMatcher,
     ) -> OmissionProof | NotOmittable:
-        decision = original_builder(input, policy, obligation, impact)
+        decision = original_builder(input, policy, obligation, impact, matcher)
         if isinstance(decision, OmissionProof) and decision.obligation_id == omitted.obligation_id:
             return replace(decision, catalog_hash=tampered_omitted.proof.catalog_hash)
         return decision
@@ -617,6 +698,14 @@ def test_verified_plan_rejects_catalog_from_another_config_epoch() -> None:
 
     with pytest.raises(ValueError, match="source plan catalog hash"):
         replace(verified, catalog=changed_catalog)
+
+
+def _service_graph(service_risk_class: str) -> tuple[DependencyGraphNode, ...]:
+    return (
+        DependencyGraphNode("docs/guide.md", (), ("docs",)),
+        DependencyGraphNode("lib/service.py", (), (service_risk_class,)),
+        DependencyGraphNode("src/service.py", (), ("backend",)),
+    )
 
 
 def _advice(

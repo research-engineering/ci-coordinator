@@ -61,6 +61,7 @@ jobs:
       plan_valid: ${{ steps.validate.outputs.plan_valid }}
       fallback: ${{ steps.validate.outputs.fallback }}
       reason: ${{ steps.validate.outputs.reason }}
+      run_attempt: ${{ github.run_attempt }}
       selected_jobs: ${{ steps.validate.outputs.selected_jobs }}
     steps:
     - name: Check out execution authority
@@ -72,6 +73,7 @@ jobs:
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
       with:
         node-version: 24.21.0
+        package-manager-cache: false
     - name: Consume coordinator response
       env:
         PLAN_PATH: ${{ runner.temp }}/dynamic-ci-plan.json
@@ -154,7 +156,7 @@ jobs:
         retention-days: 7
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'connected-administrator')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'connected-administrator')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -213,7 +215,7 @@ jobs:
       run: backend/.venv/bin/python -m scripts.dev_environment.ci_witness
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'connected-development-stack')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'connected-development-stack')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -244,7 +246,7 @@ jobs:
       run: python3 -m scripts.container_runtime_smoke
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'container-runtime-smoke')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'container-runtime-smoke')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -268,7 +270,7 @@ jobs:
       run: python -m scripts.dev_environment.bootstrap_witness --mise "$RUNNER_TEMP/mise"
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'developer-bootstrap')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'developer-bootstrap')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -309,7 +311,7 @@ jobs:
       run: backend/.venv/bin/python -m scripts.devcontainer_witness
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'developer-container')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'developer-container')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -336,7 +338,7 @@ jobs:
       run: backend/.venv/bin/python -m pytest -q scripts/tests/test_bounded_process_inherited_locks.py scripts/tests/test_dev_environment_lifecycle.py scripts/tests/test_dev_environment_private_locks.py scripts/tests/test_dev_environment_watch_process.py scripts/tests/test_dev_environment_watch_session.py scripts/tests/test_dev_environment_dependencies.py scripts/tests/test_dev_environment_task.py
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'developer-host-lifecycle')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'developer-host-lifecycle')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -389,7 +391,7 @@ jobs:
         retention-days: 7
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'native-test-plan')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'native-test-plan')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -481,7 +483,7 @@ jobs:
         include-hidden-files: true
         if-no-files-found: error
         retention-days: 7
-    if: ${{ always() && needs['native-test-plan'].result == 'success' && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'native-test-shards')) }}
+    if: ${{ !cancelled() && needs['native-test-plan'].result == 'success' && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'native-test-shards')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -569,7 +571,7 @@ jobs:
         compression-level: 0
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'operator-workbench')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'operator-workbench')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -628,7 +630,7 @@ jobs:
         include-hidden-files: true
         if-no-files-found: error
         retention-days: 7
-    if: ${{ always() && needs['repository-quality'].result == 'success' && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'persistence-mutation')) }}
+    if: ${{ !cancelled() && needs['repository-quality'].result == 'success' && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'persistence-mutation')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -684,7 +686,7 @@ jobs:
         include-hidden-files: true
         if-no-files-found: error
         retention-days: 7
-    if: ${{ always() && needs['native-test-plan'].result == 'success' && needs['native-test-shards'].result == 'success' && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'postgres-witness')) }}
+    if: ${{ !cancelled() && needs['native-test-plan'].result == 'success' && needs['native-test-shards'].result == 'success' && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'postgres-witness')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -706,7 +708,7 @@ jobs:
         fail-on-severity: high
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'provider-dependency-review')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'provider-dependency-review')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -784,7 +786,7 @@ jobs:
       run: "backend/.venv/bin/python -m scripts.proofkit_requirements\nbackend/.venv/bin/python -m scripts.proofkit_admission verify\nbackend/.venv/bin/python -m scripts.proofkit_admission text-policy\nbackend/.venv/bin/python -m scripts.python_witness lint\nbackend/.venv/bin/python -m scripts.python_witness typecheck\nbackend/.venv/bin/python -m scripts.python_witness dependency-usage\nbackend/.venv/bin/python -m scripts.python_witness import-boundary\nbackend/.venv/bin/python -m scripts.repository_json\nbackend/.venv/bin/python -m scripts.ci_matrix check\nbackend/.venv/bin/python -m scripts.self_ci_generate --check\n"
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'repository-quality')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'repository-quality')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -798,7 +800,7 @@ jobs:
       manual_base_sha: ${{ github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha || '' }}
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'secret-scan')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'secret-scan')) }}
   trusted-plan-request-entrypoint:
     name: Trusted plan requester entrypoint
     permissions:
@@ -809,7 +811,7 @@ jobs:
       plan_url: invalid
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'trusted-plan-request-entrypoint')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'trusted-plan-request-entrypoint')) }}
   trusted-requester-contract:
     name: Native requester rejection contract
     needs:
@@ -823,7 +825,7 @@ jobs:
       env:
         TRUSTED_PLAN_REQUEST_REASON: ${{ needs.trusted-plan-request-entrypoint.outputs.reason }}
       run: "set -euo pipefail\ntest \"${TRUSTED_PLAN_REQUEST_REASON}\" = plan_url_invalid\n"
-    if: ${{ always() && needs['trusted-plan-request-entrypoint'].result == 'success' && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'trusted-requester-contract')) }}
+    if: ${{ !cancelled() && needs['trusted-plan-request-entrypoint'].result == 'success' && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'trusted-requester-contract')) }}
   utility-config:
     name: Configuration contracts
     runs-on: ubuntu-26.04-arm
@@ -860,7 +862,7 @@ jobs:
         retention-days: 7
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'utility-config')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'utility-config')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -913,7 +915,7 @@ jobs:
         retention-days: 7
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'utility-docker')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'utility-docker')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -972,7 +974,7 @@ jobs:
         retention-days: 7
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'utility-go-static')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'utility-go-static')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -1029,7 +1031,7 @@ jobs:
         retention-days: 7
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'utility-go-vulnerabilities')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'utility-go-vulnerabilities')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -1070,7 +1072,7 @@ jobs:
         retention-days: 7
     needs:
     - plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'utility-spelling')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'utility-spelling')) }}
     env:
       PROOFKIT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'workflow_dispatch' && inputs.proof_scope == 'range' && inputs.proofkit_base_sha) || '' }}
       PROOFKIT_HEAD_REF: ${{ github.sha }}
@@ -1118,9 +1120,12 @@ jobs:
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
       with:
         node-version: 24.21.0
+        package-manager-cache: false
     - name: Admit exactly one successful execution path
       env:
         CI_PLAN_RESULT: ${{ needs.plan.result }}
+        CI_PLAN_RUN_ATTEMPT: ${{ needs.plan.outputs.run_attempt }}
+        CI_RUN_ATTEMPT: ${{ github.run_attempt }}
         CI_PLAN_VALID: ${{ needs.plan.outputs.plan_valid }}
         CI_FALLBACK: ${{ needs.plan.outputs.fallback }}
         CI_SELECTED_JOBS_JSON: ${{ needs.plan.outputs.selected_jobs }}

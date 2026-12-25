@@ -32,7 +32,7 @@ from ci_coordinator.runner_capacity.model import (
     ShardPlan,
     TestManifest,
 )
-from ci_coordinator.runner_capacity.optimizer import optimize_shards
+from ci_coordinator.runner_capacity.optimizer import manifest_fits_shard_bounds, optimize_shards
 from ci_coordinator.runner_capacity.selector_binding import bind_capacity_class_selectors
 from ci_coordinator.validation_contract import ShardingPolicy
 
@@ -61,6 +61,7 @@ __all__ = [
     "VisibleRunnerGroup",
     "bind_capacity_class_selectors",
     "build_test_manifest",
+    "manifest_fits_shard_bounds",
     "optimize_shards",
     "parse_test_manifest",
     "project_runner_snapshot",

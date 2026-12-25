@@ -113,15 +113,56 @@ Decoding is affirmative only when all of the following hold:
 7. exact transition replay to the retained expected relation;
 8. exact relation replay to the retained closure;
 9. workflow manifest and source binding equality;
-10. owner policy equality with both candidate-domain digests; and
-11. exact re-encoding of every decoded owner value.
+10. owner policy equality with both candidate-domain digests;
+11. exact re-encoding of every decoded owner value; and
+12. an observation candidate domain that covers exactly the retained manifest.
 
 Depth and node admission is a lexical preflight over the bounded UTF-8 input.
 It completes before the standard JSON decoder can materialize an object tree;
 object keys do not consume the value-node budget, matching canonical encoding.
 
+Bytes that already passed an admission are not admitted again. A decoded
+document is encoded once, and the bundle is composed from those exact canonical
+members, so equality with the received bytes proves conditions 1, 4 and the
+bundle digest together. Each owner value computes its digest once, from the
+encoding its constructor checks; equality with the digest of the retained bytes
+proves condition 11 without another encoding. A native witness bounds the
+scanned and encoded bytes per bundle byte.
+
 Internal consistency is not production truth. It proves only that the retained
 bytes replay the frozen relation admitted by the current owner codecs.
+
+### Manifest Coverage
+
+Agreement between documents does not reveal a source that every one of them
+omits. The stable manifest does, because it names each file of the workflow
+tree. Condition 12 therefore compares it with the observation candidates, not
+with the projected rows, whose keys the owner chooses:
+
+```text
+Blobs     := regular blobs of the manifest
+Workflows := {f in Blobs | f is a .yml or .yaml file directly in .github/workflows}
+
+forall f in Blobs:     exactly one candidate workflow_blob:<f>
+forall f in Workflows: exactly one candidate workflow:<f>
+                       and at least one candidate job:<f>#<job id>
+exactly one candidate provider_repository:<owner>/<name> of the manifest
+no other candidate of these four kinds
+```
+
+The object format, object id, SHA-256, and size in `contentIdentity` of a blob
+or workflow candidate, and in `workflowIdentity` of a job candidate, must equal
+those of the manifest entry. The provider-repository candidate must state the
+default branch, installation id, repository id, owner, name, and full name of
+the manifest repository. A difference rejects the bundle with
+`manifest_observation_mismatch`. The manifest does not hold the provider's
+`ownerId`, so replay does not check that member.
+
+The bundle retains the digest of a workflow file and of the provider evidence,
+not their content. Replay therefore cannot detect that one of several jobs of a
+workflow, or an observed provider gate, is missing. Complete enumeration of
+those members remains an obligation of the observation producer and the signing
+owner.
 
 ## 5. Publication State Machine
 
@@ -162,6 +203,7 @@ existing final artifact, and emits no artifact bytes to stdout or stderr.
 | Aggregate decoded artifact bytes |                        96 MiB |
 | Canonical bundle bytes           |                       128 MiB |
 | Bundle JSON depth                |                            24 |
+| Owner document JSON depth        |                            21 |
 | Bundle JSON nodes                |                     8,388,608 |
 | Absolute path bytes              |                         4,096 |
 | Output filename                  | fixed digest-derived basename |
@@ -169,6 +211,9 @@ existing final artifact, and emits no artifact bytes to stdout or stderr.
 Each owner codec applies its smaller existing bound. Exceeding any bound
 rejects the bundle and leaves native FullCI unchanged. Byte admission precedes
 UTF-8 decoding; structural admission precedes object-tree materialization.
+Received bytes are counted against the bundle node bound directly. For a bundle
+built from owner values, the owner codecs' smaller node bounds sum to less than
+that bound.
 
 ## 7. Failure Algebra
 
@@ -182,8 +227,8 @@ PublicationOutcome := Published(path, bundle_digest)
 
 Failure codes distinguish JSON/canonicalization, role closure, item identity,
 owner codec, subject, epoch, transition replay, relation replay, source
-binding, producer domain, input stability, output ownership, atomic
-publication, cleanup, and command arguments. Invalid or unknown command
+binding, manifest coverage, producer domain, input stability, output ownership,
+atomic publication, cleanup, and command arguments. Invalid or unknown command
 arguments produce only a redacted canonical JSON rejection and never echo the
 argument vector. No rejection path returns an affirmative bundle or publication
 receipt.
@@ -213,10 +258,11 @@ one of these propositions must hold:
 1. an artifact byte differs from its manifest identity;
 2. a decoded owner artifact differs from its retained bytes;
 3. `Apply(B, D) != U`;
-4. `Close(B, D, R, O, T, P) != C`; or
-5. source or producer domains cross subject, epoch, or manifest identity.
+4. `Close(B, D, R, O, T, P) != C`;
+5. source or producer domains cross subject, epoch, or manifest identity; or
+6. the observed files, workflows, or repository differ from the manifest.
 
-Checks 4.1 through 4.11 reject each case. Therefore:
+Checks 4.1 through 4.12 reject each case. Therefore:
 
 ```text
 Admitted(bundle) -> ReplayedStageCClosure(bundle)
@@ -245,9 +291,10 @@ ReplayedStageCClosure(bundle)
 ## 11. Non-Claims And Revision
 
 The bundle does not prove pre-adaptation capture, pilot target owner approval, live
-provider completeness, test adequacy, database durability, backup
-conservation, signer authority, shadow safety, generation fencing, deployment,
-production omission, performance savings, or a five-minute workflow SLO.
+provider completeness, enumeration of every job inside a workflow or of every
+provider gate, test adequacy, database durability, backup conservation, signer
+authority, shadow safety, generation fencing, deployment, production omission,
+performance savings, or a five-minute workflow SLO.
 Owner control of the publication directory is limited to the admitted POSIX
 owner and mode predicate; ACL, mount-policy, host-integrity, and remote
 filesystem guarantees are not attested.

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from ci_coordinator.kernel.ordering import utf16_sort_key
 
-from ._canonical import domain_digest, encode_mapping
+from ._canonical import domain_digest
 from .limits import MAX_RAW_CANDIDATES, MAX_SOURCE_LOCATOR_BYTES
 from .model import (
     ProducerIdentity,
@@ -41,6 +41,7 @@ class TargetAuthorityInventory:
     source_item_count: int
     complete: bool
     rows: tuple[TargetAuthorityRow, ...]
+    inventory_digest: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.kind not in {"observation", "registration"}:
@@ -66,11 +67,11 @@ class TargetAuthorityInventory:
         if type(self.complete) is not bool:
             raise TypeError("inventory completeness must be an exact boolean")
         require_canonical_rows(self.rows, allow_empty=True)
-        encode_mapping(self.to_mapping())
-
-    @property
-    def inventory_digest(self) -> str:
-        return domain_digest(TARGET_AUTHORITY_INVENTORY_SCHEMA, self.to_mapping())
+        object.__setattr__(
+            self,
+            "inventory_digest",
+            domain_digest(TARGET_AUTHORITY_INVENTORY_SCHEMA, self.to_mapping()),
+        )
 
     def to_mapping(self) -> dict[str, object]:
         return {
@@ -160,6 +161,7 @@ class RawCandidateDomain:
     epoch: TargetAuthorityEpoch
     complete: bool
     candidates: tuple[RawCandidate, ...]
+    domain_digest: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.producer) is not ProducerIdentity:
@@ -179,11 +181,9 @@ class RawCandidateDomain:
         ids = tuple(candidate.candidate_id for candidate in self.candidates)
         if ids != tuple(sorted(set(ids), key=utf16_sort_key)):
             raise ValueError("raw candidate ids must be canonical and unique")
-        encode_mapping(self.to_mapping())
-
-    @property
-    def domain_digest(self) -> str:
-        return domain_digest(RAW_CANDIDATE_DOMAIN_SCHEMA, self.to_mapping())
+        object.__setattr__(
+            self, "domain_digest", domain_digest(RAW_CANDIDATE_DOMAIN_SCHEMA, self.to_mapping())
+        )
 
     def to_mapping(self) -> dict[str, object]:
         return {
@@ -231,6 +231,7 @@ class ProjectionLedger:
     epoch: TargetAuthorityEpoch
     complete: bool
     projections: tuple[CandidateProjection, ...]
+    ledger_digest: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.producer) is not ProducerIdentity:
@@ -250,11 +251,9 @@ class ProjectionLedger:
         keys = tuple(projection.sort_key for projection in self.projections)
         if keys != tuple(sorted(set(keys))):
             raise ValueError("candidate projections must be canonical and unique")
-        encode_mapping(self.to_mapping())
-
-    @property
-    def ledger_digest(self) -> str:
-        return domain_digest(PROJECTION_LEDGER_SCHEMA, self.to_mapping())
+        object.__setattr__(
+            self, "ledger_digest", domain_digest(PROJECTION_LEDGER_SCHEMA, self.to_mapping())
+        )
 
     def to_mapping(self) -> dict[str, object]:
         return {

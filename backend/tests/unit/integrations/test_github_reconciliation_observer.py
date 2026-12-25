@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 
 from ci_coordinator.ci_economics import ProviderAttemptDeferred, ProviderAttemptSnapshot
+from ci_coordinator.ci_economics.measurement import derive_attempt_measurements
 from ci_coordinator.ci_economics.model import AttemptIdentity
 from ci_coordinator.ci_economics.sources import ProviderRunCollectionSource
 from ci_coordinator.config_control import RepositoryScope
@@ -30,11 +31,15 @@ from ci_coordinator.integrations.github.reconciliation_observer import (
     ObservationFailureReason,
     ReconciliationObserverLimits,
 )
+from ci_coordinator.integrations.github.reconciliation_observer_decoding import ProviderJob
 from ci_coordinator.integrations.github.reconciliation_observer_pagination import next_page_number
 from ci_coordinator.kernel import hash_object
 from ci_coordinator.reconciliation import (
+    ProviderAttemptObservation,
+    ProviderJobOutcome,
     ProviderSignalAmbiguity,
     ReconciliationSubject,
+    SignalConclusion,
 )
 
 REPOSITORY_ID = 202
@@ -109,9 +114,10 @@ def test_exact_subject_binding_produces_only_exact_contract_observations() -> No
     transport = _Transport(_complete_handler(jobs))
     factory = _Factory(transport)
 
-    observations = asyncio.run(_observer(factory).poll(SUBJECT, SIGNALS))
+    outcome = asyncio.run(_observer(factory).poll(SUBJECT, SIGNALS))
 
-    assert not isinstance(observations, ProviderSignalAmbiguity)
+    assert isinstance(outcome, ProviderAttemptObservation)
+    observations = outcome.observations
     assert factory.installations == [SUBJECT.installation_id]
     assert factory.bindings == [(101, 202)]
     assert [request.path for request in transport.requests] == [
@@ -122,6 +128,11 @@ def test_exact_subject_binding_produces_only_exact_contract_observations() -> No
         ("page", "1"),
         ("per_page", "100"),
     ]
+    assert outcome.job_outcomes == (
+        ProviderJobOutcome(SIGNAL.job_name, "success", 120),
+        ProviderJobOutcome("Configured omitted obligation", None),
+        ProviderJobOutcome("Unrelated", "failure", 120),
+    )
     assert [observation.signal_id for observation in observations] == [SIGNAL.signal_id]
     assert observations[0].status == "completed"
     assert observations[0].conclusion == "success"
@@ -224,8 +235,9 @@ def test_jobs_are_read_through_exact_bounded_pagination(path: str, entrypoint: s
 
     observer = _observer(_Factory(transport))
     if entrypoint == "subject":
-        observations = asyncio.run(observer.poll(SUBJECT, TWO_SIGNALS))
-        assert not isinstance(observations, ProviderSignalAmbiguity)
+        outcome = asyncio.run(observer.poll(SUBJECT, TWO_SIGNALS))
+        assert isinstance(outcome, ProviderAttemptObservation)
+        observations = outcome.observations
         assert [observation.signal_id for observation in observations] == [
             signal.signal_id for signal in TWO_SIGNALS
         ]
@@ -259,11 +271,16 @@ def test_attempt_alias_oracle_rejects_a_missing_repository_binding(
         *,
         expected_path: str,
         current_page: int,
+        page_size: int,
         repository_id: int | None = None,
     ) -> int | None:
         assert repository_id == REPOSITORY_ID
         return next_page_number(
-            pagination, expected_path=expected_path, current_page=current_page, repository_id=None
+            pagination,
+            expected_path=expected_path,
+            current_page=current_page,
+            page_size=page_size,
+            repository_id=None,
         )
 
     path = "/repositories/202/actions/runs/303/attempts/2/jobs"
@@ -330,9 +347,10 @@ def test_documented_unclassified_failure_conclusions_remain_terminal_failure(
 ) -> None:
     transport = _Transport(_complete_handler([_job(1, SIGNAL.job_name, "completed", conclusion)]))
 
-    observations = asyncio.run(_observer(_Factory(transport)).poll(SUBJECT, SIGNALS))
+    outcome = asyncio.run(_observer(_Factory(transport)).poll(SUBJECT, SIGNALS))
 
-    assert not isinstance(observations, ProviderSignalAmbiguity)
+    assert isinstance(outcome, ProviderAttemptObservation)
+    observations = outcome.observations
     assert observations[0].status == "completed"
     assert observations[0].conclusion == "unknown"
 
@@ -345,6 +363,150 @@ def test_job_run_id_mismatch_fails_closed() -> None:
     error = _poll_error(_Factory(transport))
 
     assert error.reason is ObservationFailureReason.JOBS_MALFORMED
+
+
+@pytest.mark.parametrize("conclusion", ["skipped", "cancelled"])
+@pytest.mark.parametrize(
+    ("completed_at", "run_seconds"),
+    [("2026-09-04T12:00:00Z", 0), ("2026-09-04T11:59:59Z", None)],
+    ids=["ordered", "reversed"],
+)
+def test_time_order_of_an_unrelated_job_does_not_change_the_observed_outcome(
+    conclusion: SignalConclusion, completed_at: str, run_seconds: int | None
+) -> None:
+    unstarted = {**_job(2, "Unrelated", "completed", conclusion), "completed_at": completed_at}
+    transport = _Transport(
+        _complete_handler([_job(1, SIGNAL.job_name, "completed", "success"), unstarted])
+    )
+
+    outcome = asyncio.run(_observer(_Factory(transport)).poll(SUBJECT, SIGNALS))
+
+    assert isinstance(outcome, ProviderAttemptObservation)
+    assert [(item.signal_id, item.conclusion) for item in outcome.observations] == [
+        (SIGNAL.signal_id, "success")
+    ]
+    assert outcome.job_outcomes == (
+        ProviderJobOutcome(SIGNAL.job_name, "success", 120),
+        ProviderJobOutcome("Unrelated", conclusion, run_seconds),
+    )
+
+
+@pytest.mark.parametrize(
+    "foreign", [{"run_id": WORKFLOW_RUN_ID + 1}, {"head_sha": "c" * 40}], ids=["run", "head"]
+)
+def test_reversed_job_times_do_not_relax_the_exact_run_binding(foreign: dict[str, object]) -> None:
+    unstarted = {
+        **_job(2, "Unrelated", "completed", "skipped"),
+        "completed_at": "2026-09-04T11:59:59Z",
+        **foreign,
+    }
+    transport = _Transport(
+        _complete_handler([_job(1, SIGNAL.job_name, "completed", "success"), unstarted])
+    )
+
+    assert _poll_error(_Factory(transport)).reason is ObservationFailureReason.JOBS_MALFORMED
+
+
+@pytest.mark.parametrize(
+    ("completed_at", "known"),
+    [("2026-09-04T12:00:00Z", True), ("2026-09-04T11:59:59Z", False)],
+    ids=["ordered", "reversed"],
+)
+def test_duration_evidence_withholds_contradictory_job_times(
+    completed_at: str, known: bool
+) -> None:
+    job = {**_job(1, "Unrelated", "completed", "skipped"), "completed_at": completed_at}
+    observer = _observer(_Factory(_Transport(_complete_handler([job]))))
+    attempt = AttemptIdentity(
+        RepositoryScope(101, REPOSITORY_ID), WORKFLOW_RUN_ID, RUN_ATTEMPT, SUBJECT.head_sha
+    )
+
+    (loaded,) = asyncio.run(observer.load_attempt_identity(attempt))
+
+    assert (loaded.started_at is not None, loaded.completed_at is not None) == (known, known)
+
+
+def test_one_rerun_page_serves_outcomes_and_durations_under_separate_time_rules() -> None:
+    """Outcomes keep every reported time; durations keep only the work of this attempt."""
+    executed = _timed_job(1, SIGNAL.job_name, "success", "11:59:00", "12:00:00", "12:02:00")
+    # A skipped job may end before it starts and belongs to no runner or runner group.
+    skipped = {
+        **_timed_job(2, "Skipped", "skipped", "12:02:01", "12:02:01", "12:02:00"),
+        "runner_id": None,
+        "runner_name": None,
+        "runner_group_id": None,
+        "runner_group_name": "",
+    }
+    # A partial rerun repeats an earlier job: a new creation time, the old result and interval.
+    repeated = _timed_job(3, "Repeated", "cancelled", "11:59:00", "10:00:00", "11:00:00")
+    observer = _observer(_Factory(_Transport(_complete_handler([executed, skipped, repeated]))))
+
+    outcome = asyncio.run(observer.poll(SUBJECT, SIGNALS))
+    snapshot = asyncio.run(GitHubCiEconomicsProvider(observer).load_stable(SOURCE))
+
+    assert isinstance(outcome, ProviderAttemptObservation)
+    assert outcome.job_outcomes == (
+        ProviderJobOutcome(SIGNAL.job_name, "success", 120),
+        ProviderJobOutcome("Skipped", "skipped", None),
+        ProviderJobOutcome("Repeated", "cancelled", 3_600),
+    )
+    assert isinstance(snapshot, ProviderAttemptSnapshot)
+    assert [job.timing.started_at is not None for job in snapshot.jobs] == [True, False, False]
+    measured = derive_attempt_measurements(snapshot, ())
+    # The executed job and the skipped one, which counts as zero; the repeated one stays unknown.
+    for aggregate, value in ((measured.runner_occupancy, 120_000), (measured.queue, 60_000)):
+        assert (aggregate.quality, aggregate.known_job_count, aggregate.total_job_count) == (
+            "partial",
+            2,
+            3,
+        )
+        assert aggregate.known_value_ms == value
+    assert measured.attempt_wall.quality == "unknown"
+
+
+@pytest.mark.parametrize("reader", ["load_attempt", "load_attempt_identity"])
+@pytest.mark.parametrize(
+    ("foreign", "admitted"),
+    [({}, True), ({"head_sha": "c" * 40}, False), ({"run_id": WORKFLOW_RUN_ID + 1}, False)],
+    ids=["exact", "head", "run"],
+)
+def test_every_job_reader_admits_only_jobs_of_the_exact_commit_and_run(
+    reader: Literal["load_attempt", "load_attempt_identity"],
+    foreign: dict[str, object],
+    admitted: bool,
+) -> None:
+    jobs = [
+        _job(1, "Unrelated", "completed", "success"),
+        {**_job(2, SIGNAL.job_name, "completed", "success"), **foreign},
+    ]
+    observer = _observer(_Factory(_Transport(_complete_handler(jobs))))
+    attempt = AttemptIdentity(
+        RepositoryScope(101, REPOSITORY_ID), WORKFLOW_RUN_ID, RUN_ATTEMPT, SUBJECT.head_sha
+    )
+
+    def read() -> tuple[ProviderJob, ...]:
+        if reader == "load_attempt":
+            return asyncio.run(observer.load_attempt(SUBJECT))
+        return asyncio.run(observer.load_attempt_identity(attempt))
+
+    if admitted:
+        assert [job.job_id for job in read()] == [1, 2]
+        return
+    with pytest.raises(GitHubReconciliationObservationError) as rejected:
+        read()
+    assert rejected.value.reason is ObservationFailureReason.JOBS_MALFORMED
+
+
+def test_projection_rejects_a_job_of_another_commit() -> None:
+    observer = _observer(
+        _Factory(_Transport(_complete_handler([_job(1, SIGNAL.job_name, "completed", "success")])))
+    )
+    jobs = asyncio.run(observer.load_attempt(SUBJECT))
+    assert isinstance(observer.project(SUBJECT, SIGNALS, jobs), ProviderAttemptObservation)
+
+    with pytest.raises(GitHubReconciliationObservationError) as rejected:
+        observer.project(SUBJECT, SIGNALS, (replace(jobs[0], head_sha="c" * 40),))
+    assert rejected.value.reason is ObservationFailureReason.PROVIDER_BINDING_MISMATCH
 
 
 def test_two_jobs_matching_one_derived_name_are_terminal_ambiguity() -> None:
@@ -443,7 +605,7 @@ def test_page_and_job_limits_fail_closed_before_unbounded_work() -> None:
 
     page_limited = _observer(
         _Factory(_Transport(handler)),
-        limits=ReconciliationObserverLimits(max_pages=1),
+        limits=ReconciliationObserverLimits(max_jobs=100),
     )
     job_limited = _observer(
         _Factory(
@@ -536,6 +698,155 @@ def test_job_transport_failure_is_not_misreported_as_an_empty_observation() -> N
     assert len(transport.requests) == 2
 
 
+def _paged_handler(
+    full_page_failure: GitHubTransportResult, *, failing_page: int = 1, total: int = 160
+) -> Callable[[GitHubRequest], GitHubTransportResult]:
+    """Serve every job page except one page of 100 jobs, which the provider cannot build."""
+    jobs = [_job(1, SIGNAL.job_name, "completed", "success")]
+    jobs += [_job(index, f"Job {index}", "completed", "success") for index in range(2, total + 1)]
+
+    def handler(request: GitHubRequest) -> GitHubTransportResult:
+        if request.operation == "repositories.get_by_id":
+            return _response(_repository_body())
+        if request.operation == "actions.get_workflow_run_attempt":
+            return _response(_json_bytes(_attempt()))
+        page, size = _page_query(request)
+        if (page, size) == (failing_page, 100):
+            return full_page_failure
+        pagination = _next_page(page + 1, page_size=size) if page * size < total else None
+        return _response(
+            _jobs_body(jobs[(page - 1) * size : page * size], total_count=total),
+            pagination=pagination,
+        )
+
+    return handler
+
+
+def _page_query(request: GitHubRequest) -> tuple[int, int]:
+    query = {item.name: item.value for item in request.query}
+    return int(query["page"]), int(query["per_page"])
+
+
+def _rejected(status: int, api_version: str | None = GITHUB_API_VERSION) -> GitHubResponse:
+    return GitHubResponse(
+        status=status,
+        api_version=api_version,
+        headers=(),
+        body=b"",
+        pagination=GitHubPaginationEvidence.not_paginated(),
+    )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        GitHubTransportFailure(kind="timeout", message="timed out"),
+        _rejected(502),
+        _rejected(504),
+        _rejected(502, api_version=None),
+    ],
+    ids=["client-timeout", "bad-gateway", "gateway-timeout", "unversioned-bad-gateway"],
+)
+@pytest.mark.parametrize("failing_page", [1, 2])
+def test_jobs_are_read_again_in_smaller_pages_after_a_slow_full_page(
+    failure: GitHubTransportResult, failing_page: int
+) -> None:
+    transport = _Transport(_paged_handler(failure, failing_page=failing_page))
+
+    outcome = asyncio.run(_observer(_Factory(transport)).poll(SUBJECT, SIGNALS))
+
+    assert isinstance(outcome, ProviderAttemptObservation)
+    assert len(outcome.job_outcomes) == 160
+    assert [item.conclusion for item in outcome.observations] == ["success"]
+    full_pages = [(page, 100) for page in range(1, failing_page + 1)]
+    assert [_page_query(request) for request in transport.requests[1:]] == [
+        *full_pages,
+        *((page, 25) for page in range(1, 8)),
+    ]
+
+
+def test_smaller_pages_still_admit_the_complete_job_limit() -> None:
+    failure = GitHubTransportFailure(kind="timeout", message="timed out")
+
+    def read(total: int) -> tuple[ProviderJob, ...]:
+        observer = _observer(
+            _Factory(_Transport(_paged_handler(failure, total=total))),
+            limits=ReconciliationObserverLimits(max_jobs=510),
+        )
+        return asyncio.run(observer.load_attempt(SUBJECT))
+
+    assert len(read(510)) == 510
+    with pytest.raises(GitHubReconciliationObservationError) as raised:
+        read(511)
+    assert raised.value.reason is ObservationFailureReason.JOBS_TRUNCATED
+
+
+def test_duration_evidence_survives_a_slow_full_page_within_the_same_bounds() -> None:
+    failure = GitHubTransportFailure(kind="timeout", message="timed out")
+    transport = _Transport(_paged_handler(failure, failing_page=2))
+
+    snapshot = asyncio.run(
+        GitHubCiEconomicsProvider(_observer(_Factory(transport))).load_stable(SOURCE)
+    )
+
+    assert isinstance(snapshot, ProviderAttemptSnapshot)
+    assert len(snapshot.jobs) == 160
+    job_pages = [_page_query(request) for request in transport.requests if request.query]
+    assert job_pages == 2 * [(1, 100), (2, 100), *((page, 25) for page in range(1, 8))]
+
+
+def test_smaller_pages_keep_the_bytes_of_the_attempt_status_in_the_budget() -> None:
+    failure = GitHubTransportFailure(kind="timeout", message="timed out")
+    measured = _Transport(_paged_handler(failure))
+    consumed = 0
+
+    def measure(request: GitHubRequest) -> GitHubTransportResult | BaseException:
+        nonlocal consumed
+        result = measured.handler(request)
+        if isinstance(result, GitHubResponse):
+            consumed += len(result.body)
+        return result
+
+    def read(limit: int) -> tuple[ProviderJob, ...]:
+        limits = ReconciliationObserverLimits(
+            max_repository_response_bytes=1_000, max_total_response_bytes=limit
+        )
+        observer = _observer(_Factory(_Transport(measure)), limits=limits)
+        return asyncio.run(observer.load_attempt_identity(SOURCE.attempt, require_completed=True))
+
+    assert len(read(8_388_608)) == 160
+    complete_read = consumed
+    assert len(read(complete_read)) == 160
+    with pytest.raises(GitHubReconciliationObservationError) as raised:
+        read(complete_read - 1)
+    assert raised.value.reason is ObservationFailureReason.JOBS_TRUNCATED
+
+
+@pytest.mark.parametrize(
+    ("failure", "attempted_page_sizes"),
+    [
+        (GitHubTransportFailure(kind="timeout", message="timed out"), [100, 25]),
+        (_rejected(500), [100, 25]),
+        (GitHubTransportFailure(kind="unavailable", message="unavailable"), [100]),
+        (_rejected(404), [100]),
+        (_rejected(429), [100]),
+    ],
+    ids=["timeout", "server-error", "unavailable", "not-found", "rate-limited"],
+)
+def test_permanent_job_page_failure_stops_after_at_most_one_smaller_page(
+    failure: GitHubTransportResult, attempted_page_sizes: list[int]
+) -> None:
+    def handler(request: GitHubRequest) -> GitHubTransportResult:
+        if request.operation == "repositories.get_by_id":
+            return _response(_repository_body())
+        return failure
+
+    transport = _Transport(handler)
+
+    assert _poll_error(_Factory(transport)).reason is ObservationFailureReason.PROVIDER_UNAVAILABLE
+    assert [_page_query(request)[1] for request in transport.requests[1:]] == attempted_page_sizes
+
+
 def test_caller_cancellation_is_never_translated_into_provider_unavailability() -> None:
     def handler(request: GitHubRequest) -> GitHubTransportResult | BaseException:
         if request.operation == "repositories.get_by_id":
@@ -565,10 +876,10 @@ def test_provider_state_transition_changes_immutable_observation_identity() -> N
 
     first_outcome = asyncio.run(_observer(_Factory(queued)).poll(SUBJECT, SIGNALS))
     second_outcome = asyncio.run(_observer(_Factory(completed)).poll(SUBJECT, SIGNALS))
-    assert not isinstance(first_outcome, ProviderSignalAmbiguity)
-    assert not isinstance(second_outcome, ProviderSignalAmbiguity)
-    first = first_outcome[0]
-    second = second_outcome[0]
+    assert isinstance(first_outcome, ProviderAttemptObservation)
+    assert isinstance(second_outcome, ProviderAttemptObservation)
+    first = first_outcome.observations[0]
+    second = second_outcome.observations[0]
 
     assert first.observation_id != second.observation_id
     assert (first.status, first.conclusion) == ("in_progress", None)
@@ -578,10 +889,29 @@ def test_provider_state_transition_changes_immutable_observation_identity() -> N
 def test_unrelated_complete_jobs_are_not_fabricated_as_contract_observations() -> None:
     transport = _Transport(_complete_handler([_job(1, "Unrelated", "completed", "success")]))
 
-    observations = asyncio.run(_observer(_Factory(transport)).poll(SUBJECT, SIGNALS))
+    outcome = asyncio.run(_observer(_Factory(transport)).poll(SUBJECT, SIGNALS))
 
-    assert not isinstance(observations, ProviderSignalAmbiguity)
+    assert isinstance(outcome, ProviderAttemptObservation)
+    observations = outcome.observations
     assert observations == ()
+    assert outcome.job_outcomes == (ProviderJobOutcome("Unrelated", "success", 120),)
+
+
+def test_job_that_never_had_a_runner_reports_no_run_time() -> None:
+    waited = {
+        **_job(1, "Unrelated", "completed", "cancelled"),
+        "runner_id": 0,
+        "runner_name": "",
+        "runner_group_id": 0,
+        "runner_group_name": "",
+    }
+
+    outcome = asyncio.run(
+        _observer(_Factory(_Transport(_complete_handler([waited])))).poll(SUBJECT, SIGNALS)
+    )
+
+    assert isinstance(outcome, ProviderAttemptObservation)
+    assert outcome.job_outcomes == (ProviderJobOutcome("Unrelated", "cancelled"),)
 
 
 def test_hosted_runner_wire_evidence_reaches_stable_economics_snapshot() -> None:
@@ -772,6 +1102,17 @@ def _job(
     }
 
 
+def _timed_job(
+    job_id: int, name: str, conclusion: str, created: str, started: str, completed: str
+) -> dict[str, object]:
+    return {
+        **_job(job_id, name, "completed", conclusion),
+        "created_at": f"2026-09-04T{created}Z",
+        "started_at": f"2026-09-04T{started}Z",
+        "completed_at": f"2026-09-04T{completed}Z",
+    }
+
+
 def _json_bytes(value: object) -> bytes:
     return json.dumps(value, separators=(",", ":")).encode("utf-8")
 
@@ -794,11 +1135,12 @@ def _next_page(
     page: int,
     *,
     path: str = JOBS_PATH,
+    page_size: int = 100,
 ) -> GitHubPaginationEvidence:
     return GitHubPaginationEvidence(
         complete=False,
         pages_observed=1,
         item_count=None,
-        next_page=f"https://api.github.com{path}?page={page}&per_page=100",
+        next_page=f"https://api.github.com{path}?page={page}&per_page={page_size}",
         termination="next_page",
     )

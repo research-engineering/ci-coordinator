@@ -11,7 +11,7 @@ from typing import cast
 import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from ci_coordinator.execution_orchestration.provider_signal import ProviderSignal
+from ci_coordinator.execution_orchestration.provider_signal import FullCiJobLimits, ProviderSignal
 from ci_coordinator.kernel import canonical_json
 from ci_coordinator.persistence.reconciliation_state_codec import (
     ReconciliationStateCodecError,
@@ -40,6 +40,7 @@ from ci_coordinator.persistence.shadow_reconciliation_state_profile import (
 from ci_coordinator.reconciliation import (
     CandidateEvidenceContext,
     OmittedSignal,
+    OmittedSignalJobs,
     PlanningEvidenceContext,
     ReconciliationContract,
     ReconciliationResult,
@@ -52,6 +53,7 @@ from ci_coordinator.shadow_mode import (
     FullCiObservation,
     FullCiResult,
     ShadowCandidate,
+    ShadowComparisonClassification,
     ShadowEvidenceRecord,
     compare_full_ci,
 )
@@ -174,6 +176,62 @@ def test_shadow_codec_replays_semantics_without_timestamp_inflation() -> None:
 
 
 @pytest.mark.parametrize(
+    ("result", "semantic_hash", "canonical_sha256"),
+    [
+        (
+            FullCiResult.PASSED,
+            "bc201d18a7f43e6ddecdacdf3661434d6d8cdb618268e03180097d8975a685f8",
+            "f5c99b79f9fbd49e75e09dd7555e8addef01b8ee6142bcaefca40b5814cdb6c9",
+        ),
+        (
+            FullCiResult.FAILED,
+            "8b52781e680dbd9d6803c864fe04d10385abffd84cd8ce3037207e4ee1dd721a",
+            "4a6b1b458c6a050fa5131403959cfe3386841d5ad332eb74eb553b1e1760a052",
+        ),
+    ],
+    ids=("safe", "unsafe"),
+)
+def test_shadow_record_v2_bytes_and_identity_are_frozen(
+    result: FullCiResult, semantic_hash: str, canonical_sha256: str
+) -> None:
+    profile = load_bundled_shadow_reconciliation_state_profile()
+    record = _shadow_record("plan-a", _NOW, result)
+
+    row = encode_shadow_evidence_row(record, profile)
+
+    assert row["semantic_hash"] == semantic_hash
+    canonical = cast(bytes, row["record_canonical_json"])
+    assert sha256(canonical).hexdigest() == canonical_sha256
+    assert decode_shadow_evidence_row(row, profile) == record
+
+
+def test_unattributed_failure_uses_only_the_next_record_version() -> None:
+    profile = load_bundled_shadow_reconciliation_state_profile()
+    record = _shadow_record("plan-a", _NOW, FullCiResult.FAILED_UNATTRIBUTED)
+    assert record.comparison.classification is ShadowComparisonClassification.UNATTRIBUTED_FAILURE
+
+    row = encode_shadow_evidence_row(record, profile)
+
+    assert decode_shadow_evidence_row(row, profile) == record
+    canonical = cast(bytes, row["record_canonical_json"])
+    assert b'"schemaVersion":"ci-shadow-evidence-record/v3"' in canonical
+    for source, old, new in (
+        (record, b"ci-shadow-evidence-record/v3", b"ci-shadow-evidence-record/v2"),
+        (
+            _shadow_record("plan-a", _NOW),
+            b"ci-shadow-evidence-record/v2",
+            b"ci-shadow-evidence-record/v3",
+        ),
+    ):
+        relabelled = encode_shadow_evidence_row(source, profile)
+        relabelled["record_canonical_json"] = cast(
+            bytes, relabelled["record_canonical_json"]
+        ).replace(old, new)
+        with pytest.raises(ShadowEvidenceCodecError, match="exceeds its schema version"):
+            decode_shadow_evidence_row(relabelled, profile)
+
+
+@pytest.mark.parametrize(
     "signal",
     (_SIGNAL, _NATIVE_SIGNAL),
     ids=("derived-shard", "declared-native"),
@@ -263,24 +321,117 @@ def test_reconciliation_observation_codec_rejects_foreign_run_identity(
         decode_observation_row(row, subject, profile)
 
 
-def test_reconciliation_contract_codec_preserves_candidate_evidence() -> None:
+_CANDIDATE_EVIDENCE = CandidateEvidenceContext(
+    profile_id="profile-1",
+    repository="example-org/ci-coordinator",
+    config_epoch="epoch-1",
+    policy_hash="policy-1",
+    diff_hash="diff-1",
+    graph_hash="graph-1",
+    baseline_plan_id="full-ci-1",
+    candidate_plan_id="candidate-1",
+    omitted_signals=(OmittedSignal("backend-tests", "Backend tests"),),
+)
+_ATTRIBUTED_EVIDENCE = replace(
+    _CANDIDATE_EVIDENCE,
+    omitted_signal_jobs=(OmittedSignalJobs("backend-tests", ("Backend", "Lint"), False),),
+    job_limits=FullCiJobLimits((("Backend", 30), ("Lint", 5)), 45),
+)
+
+
+def test_unversioned_candidate_evidence_keeps_its_retained_contract_identity() -> None:
+    profile = load_bundled_shadow_reconciliation_state_profile()
+    contract = ReconciliationContract((_SIGNAL,), (), _CANDIDATE_EVIDENCE)
+
+    row = encode_subject_row(_subject(), contract, initial_convergence_state(_NOW), profile)
+
+    assert row["contract_hash"] == (
+        "4da596b5612b08fff76d683051fd57af224d197120acc700a38e6b0627541797"
+    )
+    _, decoded, _, _ = decode_subject_row(row, profile)
+    assert decoded == contract
+    assert decoded.candidate_evidence is not None
+    assert decoded.candidate_evidence.omitted_signal_jobs is None
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        (
+            {"schemaVersion": "ci-reconciliation-candidate-evidence/v3"},
+            "schema version is unsupported",
+        ),
+        ({"schemaVersion": None}, "schema version is unsupported"),
+        ({"omittedSignalJobs": None}, "must be a list"),
+        ({"omittedSignalJobs": []}, "must bind every omitted signal"),
+        (
+            {"omittedSignalJobs": [{"signalId": "backend-tests", "jobNames": [], "complete": 1}]},
+            "completeness is invalid",
+        ),
+        (
+            {
+                "omittedSignalJobs": [
+                    {"signalId": "backend-tests", "jobNames": ["b", "a"], "complete": True}
+                ]
+            },
+            "must be canonical non-empty text",
+        ),
+        ({"jobLimits": None}, "must be an object"),
+        ({"jobLimits": {"named": []}}, "unexpected or missing"),
+        ({"jobLimits": {"named": None, "otherMinutes": 45}}, "must be a list"),
+        ({"jobLimits": {"named": [], "otherMinutes": 0}}, "must be a positive"),
+        (
+            {"jobLimits": {"named": [{"jobName": "Lint", "minutes": True}], "otherMinutes": None}},
+            "must be a positive",
+        ),
+        (
+            {
+                "jobLimits": {
+                    "named": [
+                        {"jobName": "Lint", "minutes": 5},
+                        {"jobName": "Backend", "minutes": 30},
+                    ],
+                    "otherMinutes": None,
+                }
+            },
+            "must be canonical non-empty text",
+        ),
+        ({"unexpected": True}, "unexpected or missing"),
+    ],
+)
+def test_attributed_candidate_evidence_is_strictly_versioned(
+    mutation: dict[str, object], message: str
+) -> None:
+    profile = load_bundled_shadow_reconciliation_state_profile()
+    contract = ReconciliationContract((_SIGNAL,), (), _ATTRIBUTED_EVIDENCE)
+    row = encode_subject_row(_subject(), contract, initial_convergence_state(_NOW), profile)
+    mapping = json.loads(cast(bytes, row["contract_canonical_json"]))
+    mapping["candidateEvidence"].update(mutation)
+    row["contract_canonical_json"] = canonical_json(mapping)
+
+    with pytest.raises(ReconciliationStateCodecError, match="contract is invalid") as raised:
+        decode_subject_row(row, profile)
+    assert message in str(raised.value.__cause__)
+
+
+@pytest.mark.parametrize(
+    "candidate_evidence",
+    (
+        _CANDIDATE_EVIDENCE,
+        _ATTRIBUTED_EVIDENCE,
+        replace(_ATTRIBUTED_EVIDENCE, job_limits=FullCiJobLimits((), None)),
+    ),
+    ids=("unversioned", "attributed", "attributed-without-limits"),
+)
+def test_reconciliation_contract_codec_preserves_candidate_evidence(
+    candidate_evidence: CandidateEvidenceContext,
+) -> None:
     profile = load_bundled_shadow_reconciliation_state_profile()
     subject = _subject()
-    omission = OmittedSignal("backend-tests", "Backend tests")
     contract = ReconciliationContract(
         (_SIGNAL,),
         (),
-        CandidateEvidenceContext(
-            profile_id="profile-1",
-            repository="example-org/ci-coordinator",
-            config_epoch="epoch-1",
-            policy_hash="policy-1",
-            diff_hash="diff-1",
-            graph_hash="graph-1",
-            baseline_plan_id="full-ci-1",
-            candidate_plan_id="candidate-1",
-            omitted_signals=(omission,),
-        ),
+        candidate_evidence,
         PlanningEvidenceContext(
             request_hash="1" * 64,
             input_hash="2" * 64,
@@ -367,7 +518,9 @@ def _subject() -> ReconciliationSubject:
     )
 
 
-def _shadow_record(plan: str, observed_at: datetime) -> ShadowEvidenceRecord:
+def _shadow_record(
+    plan: str, observed_at: datetime, result: FullCiResult = FullCiResult.PASSED
+) -> ShadowEvidenceRecord:
     candidate = ShadowCandidate(
         repo="example-org/ci-coordinator",
         event="delivery-42",
@@ -381,7 +534,8 @@ def _shadow_record(plan: str, observed_at: datetime) -> ShadowEvidenceRecord:
         candidate_plan=plan,
         surface="pull-request",
         coverage_relation=CoverageRelation.COVERED,
-        actual_full_ci_result=FullCiResult.PASSED,
+        actual_full_ci_result=result,
+        unsafe_candidate=result is FullCiResult.FAILED,
     )
     observation = FullCiObservation(
         repo=candidate.repo,

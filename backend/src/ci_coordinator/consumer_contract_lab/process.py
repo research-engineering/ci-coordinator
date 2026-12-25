@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import json
 import math
 import os
 import selectors
@@ -14,7 +13,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Final, cast
@@ -29,13 +28,14 @@ from ci_coordinator.consumer_contract_lab.bootstrap import (
     LifetimeScope as LifetimeScope,
 )
 from ci_coordinator.consumer_contract_lab.bootstrap import (
+    _child_exited_without_reaping,
     _close_capture,
     _defer_cancellation,
+    _drain_managed,
     _group_alive,
     _interruptible_cancellation,
-    _ReceivedLifetime,
+    _signal_process_group,
     _StopSchedule,
-    _unique_object,
 )
 from ci_coordinator.consumer_contract_lab.bootstrap import (
     assert_lifetime_running as assert_lifetime_running,
@@ -49,13 +49,16 @@ from ci_coordinator.consumer_contract_lab.bootstrap import (
 from ci_coordinator.consumer_contract_lab.bootstrap import (
     lifetime_invocation as lifetime_invocation,
 )
+from ci_coordinator.consumer_contract_lab.bootstrap import (
+    managed_lifetime_entrypoint as _managed_lifetime_entrypoint,
+)
 
 _FORCE_KILL_DELAY_SECONDS: Final = 1.0
 _POLL_INTERVAL_SECONDS: Final = 0.02
 _READ_CHUNK_BYTES: Final = 65_536
 _SUPPORTED_PLATFORMS: Final = frozenset({"darwin", "linux"})
+# The bootstrap admits an image by this literal and the entrypoint defined below.
 LAB_LIFETIME_PROTOCOL: Final = 1
-_LIFETIME_ARGUMENT: Final = "--managed-lab-lifetime"
 _DELETE_TREE: Final = "import shutil,sys;shutil.rmtree(sys.argv[1])"
 
 
@@ -63,133 +66,8 @@ class ConsumerLabCleanupError(RuntimeError):
     pass
 
 
-def _decode_lifetime(payload: str) -> _ReceivedLifetime:
-    if sys.platform not in _SUPPORTED_PLATFORMS or len(payload.encode()) > os.sysconf("SC_ARG_MAX"):
-        raise ValueError("unsupported lifetime transport")
-    import fcntl
-
-    value = json.loads(payload, object_pairs_hook=_unique_object)
-    if not isinstance(value, dict) or set(value) != {
-        "version",
-        "leases",
-        "stopFd",
-        "stopGrace",
-        "deadline",
-    }:
-        raise ValueError("invalid lifetime fields")
-    deadline, grace, reader, rows = (
-        value[key] for key in ("deadline", "stopGrace", "stopFd", "leases")
-    )
-    if type(value["version"]) is not int or value["version"] != LAB_LIFETIME_PROTOCOL:
-        raise ValueError("unsupported lifetime version")
-    if deadline is not None and (
-        type(deadline) not in {int, float}
-        or not math.isfinite(deadline)
-        or deadline <= time.monotonic()
-    ):
-        raise ValueError("invalid lifetime deadline")
-    if type(grace) not in {int, float} or not math.isfinite(grace) or not 0 < grace <= 1:
-        raise ValueError("invalid lifetime stop allowance")
-    if type(reader) is not int or reader < 3 or not stat.S_ISFIFO(os.fstat(reader).st_mode):
-        raise ValueError("invalid lifetime stop reader")
-    flags = fcntl.fcntl(reader, fcntl.F_GETFL)
-    if flags & os.O_ACCMODE != os.O_RDONLY or not flags & os.O_NONBLOCK:
-        raise ValueError("invalid lifetime stop direction")
-    if not isinstance(rows, list) or not rows:
-        raise ValueError("missing lifetime leases")
-    descriptors = []
-    for row in rows:
-        if (
-            not isinstance(row, dict)
-            or set(row) != {"fd", "device", "inode"}
-            or any(type(item) is not int for item in row.values())
-        ):
-            raise ValueError("invalid lifetime lease")
-        descriptor = row["fd"]
-        if descriptor < 3:
-            raise ValueError("stdio is not a lifetime lease")
-        identity = os.fstat(descriptor)
-        if fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDWR:
-            raise ValueError("lifetime lease access changed")
-        if not stat.S_ISREG(identity.st_mode) or (identity.st_dev, identity.st_ino) != (
-            row["device"],
-            row["inode"],
-        ):
-            raise ValueError("lifetime lease identity changed")
-        descriptors.append(descriptor)
-    if len(set((reader, *descriptors))) != len(descriptors) + 1:
-        raise ValueError("duplicate lifetime descriptor")
-    return _ReceivedLifetime(tuple(descriptors), deadline, reader, grace)
-
-
-@contextmanager
-def received_lifetime(payload: str) -> Iterator[_ReceivedLifetime]:
-    scope = _decode_lifetime(payload)
-    parent = current_lifetime()
-    if parent is not None:
-        raise ValueError("exec receiver cannot replace an active borrowed scope")
-    previous = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
-    primary: BaseException | None = None
-    try:
-        for number in previous:
-            signal.signal(number, scope.signal)
-        with borrowed_lifetime(scope):
-            assert_lifetime_running()
-            yield scope
-    except BaseException as error:
-        primary = error
-        raise
-    finally:
-        close_error: BaseException | None = None
-        for number, handler in previous.items():
-            try:
-                signal.signal(number, handler)
-            except BaseException as error:
-                if close_error is None:
-                    close_error = error
-        for descriptor in (scope.reader, *scope.inherited_fds):
-            try:
-                os.close(descriptor)
-            except BaseException as error:
-                if close_error is None:
-                    close_error = error
-        if close_error is not None:
-            if primary is None:
-                raise close_error
-            primary.add_note("consumer lab lifetime cleanup raised a secondary exception")
-
-
 def managed_lifetime_entrypoint(main: Callable[[], int]) -> int:
-    original = sys.argv
-    present = [
-        arg
-        for arg in original[1:]
-        if arg == _LIFETIME_ARGUMENT or arg.startswith(_LIFETIME_ARGUMENT + "=")
-    ]
-    if not present:
-        return main()
-    if len(original) < 3 or original[-2] != _LIFETIME_ARGUMENT or present != [_LIFETIME_ARGUMENT]:
-        return 2
-    try:
-        with ExitStack() as lifetime:
-            try:
-                lifetime.enter_context(received_lifetime(original[-1]))
-            except (OSError, ValueError, TypeError):
-                return 2
-            try:
-                sys.argv = original[:-2]
-                try:
-                    status = main()
-                except SystemExit as error:
-                    if error.code is None or error.code == 0:
-                        assert_lifetime_running()
-                    raise
-                assert_lifetime_running()
-                return status
-            finally:
-                sys.argv = original
-    except LifetimeCancelled as error:
-        return error.exit_code
+    return _managed_lifetime_entrypoint(main)
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,32 +211,6 @@ def run_bounded(
         stderr=bytes(stderr),
         error=termination_reason,
     )
-
-
-def _drain_managed(process: subprocess.Popen[bytes], schedule: _StopSchedule) -> bool:
-    first = schedule.first_force is None
-    force, hard = schedule.bounds()
-    if first and process.returncode is None:
-        _signal_process_group(process.pid, signal.SIGTERM)
-    killed = False
-    while True:
-        force, hard = schedule.bounds()
-        now = time.monotonic()
-        if process.returncode is None:
-            exited = _child_exited_without_reaping(process)
-            if not killed and (now >= force or exited):
-                _signal_process_group(process.pid, signal.SIGKILL)
-                killed = True
-            if exited and (sys.platform != "linux" or not _group_alive(process.pid, deadline=hard)):
-                process.wait(timeout=0)
-        if process.returncode is not None and not _group_alive(process.pid, deadline=hard):
-            return True
-        if now >= hard:
-            if process.returncode is None:
-                _signal_process_group(process.pid, signal.SIGKILL)
-                process.poll()
-            return process.returncode is not None and not _group_alive(process.pid, deadline=hard)
-        time.sleep(min(_POLL_INTERVAL_SECONDS, max(0, hard - time.monotonic())))
 
 
 def _run_managed(
@@ -663,30 +515,6 @@ def _begin_termination(process_group_id: int, now: float) -> tuple[float, float]
     _signal_process_group(process_group_id, signal.SIGTERM)
     force_kill_at = now + _FORCE_KILL_DELAY_SECONDS
     return force_kill_at, force_kill_at + _FORCE_KILL_DELAY_SECONDS
-
-
-def _signal_process_group(process_group_id: int, process_signal: signal.Signals) -> bool:
-    try:
-        os.killpg(process_group_id, process_signal)
-        return True
-    except OSError as error:
-        if error.errno in {errno.ESRCH, errno.EPERM}:
-            return False
-        raise
-
-
-def _child_exited_without_reaping(process: subprocess.Popen[bytes]) -> bool:
-    if process.returncode is not None:
-        return True
-    try:
-        result = os.waitid(
-            os.P_PID,
-            process.pid,
-            os.WEXITED | os.WNOHANG | os.WNOWAIT,
-        )
-    except ChildProcessError:
-        return process.returncode is not None
-    return result is not None
 
 
 def _wait_after_kill(process: subprocess.Popen[bytes]) -> int:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from ci_coordinator.ci_economics.discovery import DISCOVERY_PAGE_SIZE, MAX_DISCOVERY_PAGES
@@ -154,7 +155,7 @@ def installation_request_is_admitted(request: GitHubRequest) -> bool:
             and tail[:2] == ("actions", "workflows")
             and canonical_path_segment_is_admitted(tail[2])
             and tail[3] == "runs"
-            and _page_query(request)
+            and _workflow_runs_query(request)
         )
     if request.operation in {
         "actions.get_workflow_run_attempt",
@@ -312,6 +313,16 @@ def _positive_integer(value: str) -> bool:
 
 def _page_query(request: GitHubRequest) -> bool:
     return parse_canonical_page_query(request.query) is not None
+
+
+def _workflow_runs_query(request: GitHubRequest) -> bool:
+    """Admit one page, optionally narrowed to the runs of one exact head commit."""
+    query = request.query
+    if query and query[0].name == "head_sha":
+        if re.fullmatch(r"[0-9a-f]{40}", query[0].value) is None:
+            return False
+        query = query[1:]
+    return parse_canonical_page_query(query) is not None
 
 
 def _visible_repository_page_query(request: GitHubRequest) -> bool:

@@ -53,6 +53,14 @@ The GitHub workflow-inventory loader creates this subject-bound evidence from
 the same repository value used for every provider request; relabelling an
 inventory after retrieval is not an admitted provider path.
 
+The loader's default mode is the activation observation of
+`REQ-CI-RUNTIME-013`: it refuses a required workflow that is not active. Evidence
+collection uses `include_disabled=True`, which keeps every other check and
+describes a disabled workflow with its state, so a repository with a disabled
+workflow still has an exact provider domain. That state is part of the stable
+provider digest. Current production evidence is read in the same mode and
+additionally requires each workflow of the requesting run to be active.
+
 `P` content-addresses its exact subject, stable workflow-manifest digest,
 target-artifact epoch digest, stable observation-domain digest, registration-
 declaration-domain digest, and every candidate classification. The observation
@@ -126,6 +134,33 @@ Every safety-critical discovery unknown projects to an `unknown` authority
 field. It is never converted to present or not-applicable. Provider fields not
 disclosed by the admitted API remain unknown. A later comparator therefore
 cannot close production authority from best-effort evidence alone.
+
+The effective-rules endpoint reports rulesets only. Every `provider_repository`
+row therefore carries `classicBranchProtection`, which the built-in producer
+leaves `unknown`: classic protection of the default branch was not read, and
+required checks that only it defines are absent from the provider gates. An
+attributed owner or program must supply that field before the relation can close.
+
+This holds for every repository, including one whose workflows are fully
+static. Discovery retains unconditional safety unknowns for each workflow and
+job, such as effective permissions, OIDC availability, runner availability and
+secret existence, every observed provider gate has unknown bypass actors, and
+the provider repository has unknown classic branch protection:
+
+```text
+forall w in ParsedWorkflows(X): Unknown(T[w].semanticProjection)
+forall r in U: not Unknown(r)
+Keys(O) = Keys(U) is required
+  => Close(B, D, R, O, T, P) = RelationRejected
+```
+
+The built-in enumeration alone therefore never yields an evidence bundle that
+a production stage can admit. Closing the relation needs values for those
+fields from an attributed external owner or program, and the product neither
+collects nor checks them. A built-in confirmation step would have to separate
+facts that file content cannot prove from real discovery gaps; it requires a
+revision of `REQ-CI-RUNTIME-032`, and of `REQ-CI-RUNTIME-031` if row fields
+change. It is not implemented.
 
 After enumeration, `P` must classify every raw candidate exactly once. Multiple
 raw candidates may project to one semantic row only when their canonical full

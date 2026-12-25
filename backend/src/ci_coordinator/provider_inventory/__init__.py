@@ -16,8 +16,6 @@ from ci_coordinator.provider_inventory.model import (
     RepositoryPageResult,
     RepositoryReadResult,
     RepositorySummary,
-    UserInstallationSet,
-    UserInstallationSetResult,
 )
 from ci_coordinator.provider_inventory.permissions import ControlPlaneProviderInventoryAuthorizer
 from ci_coordinator.provider_inventory.ports import (
@@ -52,6 +50,4 @@ __all__ = [
     "RepositoryPageResult",
     "RepositoryReadResult",
     "RepositorySummary",
-    "UserInstallationSet",
-    "UserInstallationSetResult",
 ]

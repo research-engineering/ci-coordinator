@@ -890,6 +890,7 @@ IMPORT_RULES = (
             "collections.defaultdict",
             "collections.abc.Mapping",
             "dataclasses.dataclass",
+            "dataclasses.field",
             "typing.Final",
             "typing.Literal",
             "typing.Protocol",
@@ -901,7 +902,6 @@ IMPORT_RULES = (
         applies=_target_authority_evidence_facade_rule_applies,
         allowed_first_party_prefixes=(
             "ci_coordinator.target_authority_evidence.codec",
-            "ci_coordinator.target_authority_evidence.file",
             "ci_coordinator.target_authority_evidence.model",
             "ci_coordinator.target_authority_evidence.replay",
         ),
@@ -939,9 +939,11 @@ IMPORT_RULES = (
         allowed_external_prefixes=(
             "__future__.annotations",
             "collections.abc.Callable",
+            "dataclasses.InitVar",
             "dataclasses.dataclass",
             "typing.Final",
             "typing.Literal",
+            "typing.Self",
             "typing.cast",
         ),
         rule_id="python.import-boundary.target-authority-evidence-replay",

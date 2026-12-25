@@ -9,7 +9,6 @@ from ci_coordinator.persistence.errors import (
     CommitCancelledOutcomeUnknown,
     CommitOutcomeUnknown,
     CommittedButCleanupFailed,
-    MigrationMismatch,
     PersistenceInvariantViolation,
     StoreUnavailable,
 )
@@ -49,7 +48,6 @@ __all__ = [
     "CommittedButCleanupFailed",
     "DatabaseReadiness",
     "DatabaseReadinessProbe",
-    "MigrationMismatch",
     "PersistenceInvariantViolation",
     "PostgresBackChannelLogoutStore",
     "PostgresCiEconomicsUnitOfWork",

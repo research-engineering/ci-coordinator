@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from heapq import heapify, heappop, heappush
 from typing import Literal
@@ -26,6 +27,27 @@ type CapacityFallbackReason = Literal[
     "runner_capacity_unknown",
     "test_duration_history_missing",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class _Partition:
+    """One candidate split: test identities and expected seconds of every shard."""
+
+    test_ids: tuple[tuple[str, ...], ...]
+    expected_seconds: tuple[float, ...]
+    max_parallel: int
+
+
+def manifest_fits_shard_bounds(manifest: TestManifest) -> bool:
+    """Return whether maxShards x maxItemsPerShard holds the tests of every profile."""
+
+    return all(
+        _required_shards(
+            profile.sharding_policy, len(manifest.tests_for_profile(profile.profile_id))
+        )
+        <= profile.sharding_policy.max_shards
+        for profile in manifest.execution_profiles
+    )
 
 
 def optimize_shards(
@@ -77,6 +99,9 @@ def _profile_capacity_budgets(
         if free_slots is None:
             budgets.update((profile.profile_id, None) for profile in profiles)
             continue
+        demand = {
+            profile.profile_id: _profile_parallel_demand(manifest, profile) for profile in profiles
+        }
         allocated = {profile.profile_id: 0 for profile in profiles}
         remaining = free_slots
         for profile in profiles:
@@ -88,7 +113,7 @@ def _profile_capacity_budgets(
             eligible = tuple(
                 profile
                 for profile in profiles
-                if allocated[profile.profile_id] < _profile_parallel_demand(manifest, profile)
+                if allocated[profile.profile_id] < demand[profile.profile_id]
             )
             if not eligible:
                 break
@@ -173,23 +198,20 @@ def _optimize_profile(
             len(tests),
         ),
     )
-    return min(
+    cheapest = min(
         (
-            _candidate(
-                manifest.manifest_id,
-                profile,
-                ordered_tests,
-                durations,
-                count,
-                free_slots=free_slots,
-            )
+            _partition(policy, ordered_tests, durations, count, free_slots=free_slots)
             for count in range(minimum_shards, maximum_shards + 1)
         ),
-        key=lambda item: (
-            _cost(item),
-            len(item.shards),
-            tuple(shard.shard_id for shard in item.shards),
-        ),
+        key=lambda item: (_cost(policy, item), len(item.expected_seconds)),
+    )
+    return ProfileShardPlan(
+        profile_id=profile.profile_id,
+        sharding_policy=policy,
+        shards=_shards(manifest.manifest_id, profile.profile_id, cheapest),
+        max_parallel=cheapest.max_parallel,
+        mode="optimized",
+        reason=None,
     )
 
 
@@ -205,15 +227,14 @@ def _durations(
     return result
 
 
-def _candidate(
-    manifest_id: str,
-    profile: ExecutionProfile,
+def _partition(
+    policy: ShardingPolicy,
     tests: tuple[ManifestTest, ...],
     durations: Mapping[str, float],
     count: int,
     *,
     free_slots: int,
-) -> ProfileShardPlan:
+) -> _Partition:
     buckets: list[list[str]] = [[] for _ in range(count)]
     totals = [0.0 for _ in range(count)]
     eligible = [(0.0, index) for index in range(count)]
@@ -222,42 +243,40 @@ def _candidate(
         _, index = heappop(eligible)
         buckets[index].append(test.test_id)
         totals[index] += durations[test.test_id]
-        if len(buckets[index]) < profile.sharding_policy.max_items_per_shard:
+        if len(buckets[index]) < policy.max_items_per_shard:
             heappush(eligible, (totals[index], index))
+    return _Partition(
+        test_ids=tuple(tuple(bucket) for bucket in buckets),
+        expected_seconds=tuple(total + policy.setup_seconds_per_shard for total in totals),
+        max_parallel=min(count, policy.max_parallel, free_slots),
+    )
 
-    policy = profile.sharding_policy
-    shards = tuple(
+
+def _shards(manifest_id: str, profile_id: str, partition: _Partition) -> tuple[Shard, ...]:
+    return tuple(
         sorted(
             (
                 Shard(
                     manifest_id=manifest_id,
-                    profile_id=profile.profile_id,
-                    test_ids=tuple(sorted(bucket, key=utf16_sort_key)),
-                    expected_seconds=totals[index] + policy.setup_seconds_per_shard,
+                    profile_id=profile_id,
+                    test_ids=tuple(sorted(test_ids, key=utf16_sort_key)),
+                    expected_seconds=expected_seconds,
                 )
-                for index, bucket in enumerate(buckets)
+                for test_ids, expected_seconds in zip(
+                    partition.test_ids, partition.expected_seconds, strict=True
+                )
             ),
             key=lambda item: utf16_sort_key(item.shard_id),
         )
     )
-    return ProfileShardPlan(
-        profile_id=profile.profile_id,
-        sharding_policy=policy,
-        shards=shards,
-        max_parallel=min(count, policy.max_parallel, free_slots),
-        mode="optimized",
-        reason=None,
-    )
 
 
-def _cost(plan: ProfileShardPlan) -> float:
-    policy = plan.sharding_policy
-    cpu = sum(item.expected_seconds for item in plan.shards)
-    wall = _parallel_makespan(plan.shards, plan.max_parallel)
+def _cost(policy: ShardingPolicy, partition: _Partition) -> float:
     return (
-        policy.cpu_weight * cpu
-        + policy.wall_weight * wall
-        + policy.operator_weight * len(plan.shards)
+        policy.cpu_weight * sum(partition.expected_seconds)
+        + policy.wall_weight
+        * _parallel_makespan(partition.expected_seconds, partition.max_parallel)
+        + policy.operator_weight * len(partition.expected_seconds)
     )
 
 
@@ -321,22 +340,23 @@ def _conservative_profile(
     )
 
 
+def _required_shards(policy: ShardingPolicy, test_count: int) -> int:
+    return (test_count + policy.max_items_per_shard - 1) // policy.max_items_per_shard
+
+
 def _minimum_shards(policy: ShardingPolicy, test_count: int) -> int:
-    required = (test_count + policy.max_items_per_shard - 1) // policy.max_items_per_shard
+    required = _required_shards(policy, test_count)
     if required > policy.max_shards:
         raise ValueError("profile test coverage exceeds the sharding policy bounds")
     return required
 
 
-def _parallel_makespan(shards: tuple[Shard, ...], max_parallel: int) -> float:
+def _parallel_makespan(expected_seconds: tuple[float, ...], max_parallel: int) -> float:
     lanes = [(0.0, index) for index in range(max_parallel)]
     heapify(lanes)
-    for shard in sorted(
-        shards,
-        key=lambda item: (-item.expected_seconds, utf16_sort_key(item.shard_id)),
-    ):
+    for seconds in sorted(expected_seconds, reverse=True):
         elapsed, index = heappop(lanes)
-        heappush(lanes, (elapsed + shard.expected_seconds, index))
+        heappush(lanes, (elapsed + seconds, index))
     return max(elapsed for elapsed, _ in lanes)
 
 

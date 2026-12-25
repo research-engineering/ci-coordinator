@@ -4,12 +4,28 @@ import asyncio
 import json
 from collections import OrderedDict
 from dataclasses import replace
+from datetime import UTC, datetime
 from io import StringIO
 from typing import Literal
+from unittest.mock import AsyncMock
 
 import pytest
+from control_plane_http_support import (
+    StaticControlPlaneAuthenticator,
+    StaticMutationAdmission,
+    StaticRoleAdmission,
+    human_principal,
+)
+from httpx2 import ASGITransport, AsyncClient
+from repository_activation_support import completed_discovery
 from sqlalchemy import text
 
+from ci_coordinator.api.http.app import create_app
+from ci_coordinator.api.http.dependencies import (
+    ConfigManagementRouteDependencies,
+    HttpRouteDependencies,
+)
+from ci_coordinator.app.config_management import ConfigManagementService
 from ci_coordinator.audit_replay import AuditEventInput, prepare_audit_event
 from ci_coordinator.audit_replay.replay import AllAuditReplayFilter
 from ci_coordinator.config_control import (
@@ -34,6 +50,7 @@ from ci_coordinator.config_epochs import (
     prepare_config_epoch_activation,
     prepare_config_epoch_registration,
 )
+from ci_coordinator.kernel import FixedClock
 from ci_coordinator.persistence import (
     PersistenceInvariantViolation,
     PostgresConfigEpochUnitOfWork,
@@ -43,6 +60,7 @@ from ci_coordinator.persistence.config_epoch_schema_attestation import (
     config_epoch_lifecycle_schema_matches_contract,
 )
 from ci_coordinator.persistence.connection import create_postgres_engine
+from ci_coordinator.persistence.runtime_adapters import TransactionalConfigEpochStore
 from ci_coordinator.replay_cli import ReplayCommand, execute_replay
 from ci_coordinator.runtime.policy_admission import ProcessPolicyAdmission
 
@@ -87,6 +105,7 @@ def test_register_activate_and_exact_operation_replay(
             assert snapshot.active.epoch_id == draft.epoch_id
             assert snapshot.active.revision == 1
             assert snapshot.draft == draft
+            assert snapshot.activated_at == datetime.fromisoformat(command.occurred_at)
             assert isinstance(registration_replay, ConfigEpochRegistrationDuplicate)
             assert isinstance(replay, ConfigEpochActivationDuplicate)
             assert replay.record.active == snapshot.active
@@ -214,12 +233,18 @@ def test_rollback_cas_persists_bounded_reason_and_compared_epoch_evidence(
             async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
                 await unit_of_work.config_epochs.register(active)
                 await unit_of_work.config_epochs.register(target)
-                initial = await unit_of_work.config_epochs.activate(
-                    prepare_config_epoch_activation(
-                        _command(active.scope, active.epoch_id, None, "initial")
+                for epoch_id, revision, operation_id in (
+                    (target.epoch_id, None, "initial"),
+                    (active.epoch_id, 1, "superseding"),
+                ):
+                    assert isinstance(
+                        await unit_of_work.config_epochs.activate(
+                            prepare_config_epoch_activation(
+                                _command(active.scope, epoch_id, revision, operation_id)
+                            )
+                        ),
+                        ConfigEpochActivationApplied,
                     )
-                )
-                assert isinstance(initial, ConfigEpochActivationApplied)
                 await unit_of_work.commit()
 
             async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
@@ -240,7 +265,7 @@ def test_rollback_cas_persists_bounded_reason_and_compared_epoch_evidence(
                         ConfigEpochActivationCommand(
                             scope=active.scope,
                             target_epoch_id=target.epoch_id,
-                            expected_revision=1,
+                            expected_revision=2,
                             operation_id="stale-comparison",
                             actor="operator:123",
                             occurred_at="2026-07-14T12:00:30.000Z",
@@ -257,7 +282,7 @@ def test_rollback_cas_persists_bounded_reason_and_compared_epoch_evidence(
                         ConfigEpochActivationCommand(
                             scope=active.scope,
                             target_epoch_id=target.epoch_id,
-                            expected_revision=1,
+                            expected_revision=2,
                             operation_id="rollback-to-target",
                             actor="operator:123",
                             occurred_at="2026-07-14T12:01:00.000Z",
@@ -277,7 +302,7 @@ def test_rollback_cas_persists_bounded_reason_and_compared_epoch_evidence(
                         ConfigEpochActivationCommand(
                             scope=active.scope,
                             target_epoch_id=target.epoch_id,
-                            expected_revision=1,
+                            expected_revision=2,
                             operation_id="rollback-to-target",
                             actor="operator:123",
                             occurred_at="2026-07-14T13:01:00.000Z",
@@ -294,12 +319,12 @@ def test_rollback_cas_persists_bounded_reason_and_compared_epoch_evidence(
             assert isinstance(replay, ConfigEpochActivationDuplicate)
             assert snapshot is not None
             assert snapshot.active.epoch_id == target.epoch_id
-            assert snapshot.active.revision == 2
+            assert snapshot.active.revision == 3
             event = next(item for item in events if item.event_type == "config-epoch-rollback/v1")
             assert event.payload == {
                 "schemaVersion": "config-epoch-rollback-audit/v1",
                 "operationId": "rollback-to-target",
-                "expectedRevision": 1,
+                "expectedRevision": 2,
                 "activeEpochId": active.epoch_id,
                 "targetEpochId": target.epoch_id,
                 "coverageRelation": "equal",
@@ -309,7 +334,7 @@ def test_rollback_cas_persists_bounded_reason_and_compared_epoch_evidence(
             async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
                 intervening = await unit_of_work.config_epochs.activate(
                     prepare_config_epoch_activation(
-                        _command(active.scope, active.epoch_id, 2, "intervening-activation")
+                        _command(active.scope, active.epoch_id, 3, "intervening-activation")
                     )
                 )
                 assert isinstance(intervening, ConfigEpochActivationApplied)
@@ -320,7 +345,7 @@ def test_rollback_cas_persists_bounded_reason_and_compared_epoch_evidence(
                     ConfigEpochReplayCommand(
                         scope=active.scope,
                         target_epoch_id=target.epoch_id,
-                        expected_revision=1,
+                        expected_revision=2,
                         operation_id="rollback-to-target",
                         actor="operator:123",
                         mutation_kind="rollback",
@@ -331,7 +356,7 @@ def test_rollback_cas_persists_bounded_reason_and_compared_epoch_evidence(
                     ConfigEpochReplayCommand(
                         scope=active.scope,
                         target_epoch_id=target.epoch_id,
-                        expected_revision=1,
+                        expected_revision=2,
                         operation_id="rollback-to-target",
                         actor="operator:123",
                         mutation_kind="rollback",
@@ -344,9 +369,154 @@ def test_rollback_cas_persists_bounded_reason_and_compared_epoch_evidence(
             assert isinstance(divergent, ConfigEpochActivationOperationConflict)
             assert changed_snapshot is not None
             assert changed_snapshot.active.epoch_id == active.epoch_id
-            assert changed_snapshot.active.revision == 3
+            assert snapshot.activated_at == datetime.fromisoformat("2026-07-14T12:01:00.000Z")
+            assert changed_snapshot.activated_at == datetime.fromisoformat(
+                "2026-07-14T12:00:00.000Z"
+            )
+            assert changed_snapshot.active.revision == 4
         finally:
             await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_http_rollback_restores_only_a_policy_that_was_active_before(
+    runtime_postgres_database_url: str,
+) -> None:
+    first, second, never_active = (
+        completed_discovery(signal=signal).proposal.admission
+        for signal in ("Full CI", "Full CI v2", "Full CI v3")
+    )
+    assert isinstance(first, ValidatedEpochDraft)
+    assert isinstance(second, ValidatedEpochDraft)
+    assert isinstance(never_active, ValidatedEpochDraft)
+
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        authorizer = AsyncMock()
+        authorizer.allows_scope.return_value = True
+        app = create_app(
+            HttpRouteDependencies(
+                config_management=ConfigManagementRouteDependencies(
+                    authenticator=StaticControlPlaneAuthenticator(human_principal()),
+                    role_admission=StaticRoleAdmission(),
+                    mutation_admission=StaticMutationAdmission(),
+                    admission=AsyncMock(),
+                    queries=AsyncMock(),
+                    use_case=ConfigManagementService(
+                        authorizer=authorizer,
+                        admission=AsyncMock(),
+                        store=TransactionalConfigEpochStore(
+                            lambda: PostgresConfigEpochUnitOfWork(engine)
+                        ),
+                        clock=FixedClock(datetime(2026, 9, 2, 10, tzinfo=UTC)),
+                        activation_authorizer=AsyncMock(),
+                        attested_activation_store=AsyncMock(),
+                    ),
+                )
+            ),
+            include_operator_ui=False,
+            request_timeout_seconds=30,
+        )
+        try:
+            async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
+                for draft in (first, second, never_active):
+                    await unit_of_work.config_epochs.register(draft)
+                for draft, revision, operation_id in (
+                    (first, None, "activate-first"),
+                    (second, 1, "activate-second"),
+                ):
+                    assert isinstance(
+                        await unit_of_work.config_epochs.activate(
+                            prepare_config_epoch_activation(
+                                _command(draft.scope, draft.epoch_id, revision, operation_id)
+                            )
+                        ),
+                        ConfigEpochActivationApplied,
+                    )
+                await unit_of_work.commit()
+
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="https://example.test"
+            ) as client:
+                refused, restored = [
+                    await client.post(
+                        "/api/v1/config/rollbacks",
+                        json={
+                            "schemaVersion": "ci-config-epoch-rollback/v1",
+                            "installationId": draft.scope.installation_id,
+                            "repositoryId": draft.scope.repository_id,
+                            "targetEpochId": draft.epoch_id,
+                            "expectedRevision": 2,
+                            "operationId": f"rollback-{draft.epoch_id[:8]}",
+                            "reason": "restore the earlier policy",
+                        },
+                    )
+                    for draft in (never_active, first)
+                ]
+            async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
+                snapshot = await unit_of_work.config_epochs.load_active(first.scope)
+                await unit_of_work.rollback()
+
+            assert (refused.status_code, refused.json()["error"]) == (404, "target_unavailable")
+            assert restored.status_code == 200, restored.text
+            assert (restored.json()["epochId"], restored.json()["revision"]) == (
+                first.epoch_id,
+                3,
+            )
+            assert snapshot is not None
+            assert (snapshot.active.epoch_id, snapshot.active.revision) == (first.epoch_id, 3)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "activated_at",
+    ["2026-13-14T12:00:00.000Z", "2026-07-14T12:00:00.000"],
+    ids=["impossible-date", "no-time-zone"],
+)
+@pytest.mark.parametrize("loader", ["load_active", "load_replaceable_active"])
+def test_an_invalid_activation_time_never_becomes_a_loaded_or_replaceable_policy(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    loader: Literal["load_active", "load_replaceable_active"],
+    activated_at: str,
+) -> None:
+    async def scenario() -> None:
+        draft = _draft("json")
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        admin_engine = create_postgres_engine(postgres_database_url)
+        try:
+            async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
+                await unit_of_work.config_epochs.register(draft)
+                await unit_of_work.config_epochs.activate(
+                    prepare_config_epoch_activation(
+                        _command(draft.scope, draft.epoch_id, None, "activate-a")
+                    )
+                )
+                await unit_of_work.commit()
+            async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
+                loaded = await getattr(unit_of_work.config_epochs, loader)(draft.scope)
+                assert loaded.activated_at == datetime(2026, 7, 14, 12, tzinfo=UTC)
+                await unit_of_work.commit()
+            async with admin_engine.begin() as connection:
+                await connection.execute(text("SET LOCAL session_replication_role = replica"))
+                await connection.execute(
+                    text("UPDATE ci_coordinator.audit_events SET created_at = :activated_at"),
+                    {"activated_at": activated_at},
+                )
+
+            async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
+                with pytest.raises(PersistenceInvariantViolation) as raised:
+                    await getattr(unit_of_work.config_epochs, loader)(draft.scope)
+                assert type(raised.value) is PersistenceInvariantViolation
+                with pytest.raises(RuntimeError, match="not active"):
+                    await unit_of_work.commit()
+        finally:
+            await engine.dispose()
+            await admin_engine.dispose()
 
     asyncio.run(scenario())
 

@@ -79,33 +79,87 @@ def test_mapping_keys_keep_their_exact_utf8_bound_before_composition(
 
 
 @pytest.mark.parametrize(
-    "template",
+    ("template", "fields", "line", "column"),
     (
-        "name: {value}\non: push\njobs: {{test: {{steps: []}}}}\n",
-        "on: push\nconcurrency: {value}\njobs: {{test: {{steps: []}}}}\n",
-        "on: push\njobs:\n  test:\n    name: {value}\n    steps: []\n",
-        "on: push\njobs:\n  test:\n    if: {value}\n    steps: []\n",
-        "on: push\njobs:\n  test:\n    steps:\n      - name: {value}\n",
-        "on: push\njobs:\n  test:\n    steps:\n      - uses: {value}\n",
+        ("name: {value}\non: push\njobs: {{test: {{steps: []}}}}\n", {"workflow.name"}, 1, 7),
+        (
+            "on: push\nconcurrency: {value}\njobs: {{test: {{steps: []}}}}\n",
+            {"workflow.concurrency"},
+            2,
+            14,
+        ),
+        ("on: push\njobs:\n  test:\n    name: {value}\n", {"job.name"}, 4, 11),
+        ("on: push\njobs:\n  test:\n    if: {value}\n", {"job.condition.syntax"}, 4, 9),
+        ("on: push\njobs:\n  test:\n    uses: {value}\n", {"job.uses"}, 4, 11),
+        ("on: push\njobs:\n  test:\n    needs: [{value}]\n", {"job.needs"}, 4, 12),
+        (
+            "on: push\njobs:\n  test:\n    strategy: {{matrix: {{os: [{value}]}}}}\n",
+            {"job.matrix"},
+            4,
+            24,
+        ),
+        (
+            "on: push\njobs:\n  test:\n    steps:\n      - name: {value}\n",
+            {"job.step_run_presence", "job.step_uses"},
+            5,
+            15,
+        ),
+        (
+            "on: push\njobs:\n  test:\n    steps:\n      - uses: {value}\n",
+            {"job.step_run_presence", "job.step_uses"},
+            5,
+            15,
+        ),
+        (
+            "on: push\njobs:\n  test:\n    steps:\n      - if: {value}\n",
+            {"job.step_run_presence", "job.step_uses"},
+            5,
+            13,
+        ),
     ),
-    ids=("workflow-name", "concurrency", "job-name", "condition", "step-name", "step-uses"),
+    ids=(
+        "workflow-name",
+        "concurrency",
+        "job-name",
+        "condition",
+        "job-uses",
+        "needs",
+        "matrix",
+        "step-name",
+        "step-uses",
+        "step-condition",
+    ),
 )
-def test_reflected_fields_keep_their_small_text_bound(template: str) -> None:
-    assert isinstance(_parse(template.format(value="x" * 4096)), ParsedWorkflow)
+def test_reflected_fields_keep_their_small_text_bound(
+    template: str, fields: set[str], line: int, column: int
+) -> None:
+    at_bound = _parse(template.format(value="x" * 4096))
+    assert isinstance(at_bound, ParsedWorkflow)
+    assert "x" * 4096 in repr(at_bound.summary)
+    assert not fields & {item.field for item in at_bound.unknowns}
 
     parsed = _parse(template.format(value="x" * 4097))
 
-    assert isinstance(parsed, WorkflowParseFailure)
-    assert parsed.code == "unsupported_workflow_syntax"
+    assert isinstance(parsed, ParsedWorkflow)
     assert "x" * 4097 not in repr(parsed)
+    assert {item.field for item in parsed.unknowns} >= fields
+    assert {
+        (item.provenance.location.line, item.provenance.location.column)
+        for item in parsed.unknowns
+        if item.field in fields
+    } == {(line, column)}
 
 
 def test_reflected_unknown_syntax_keeps_its_small_text_bound() -> None:
     value = "${{ " + "x" * 4096 + " }}"
     parsed = _parse(f"name: {value}\non: push\njobs: {{test: {{steps: []}}}}\n")
 
-    assert isinstance(parsed, WorkflowParseFailure)
-    assert parsed.code == "unsupported_workflow_syntax"
+    assert isinstance(parsed, ParsedWorkflow)
+    unknown = next(item for item in parsed.unknowns if item.field == "workflow.name")
+    assert (unknown.reason, unknown.observed_syntax) == (
+        "dynamic_or_unsupported_workflow_name",
+        None,
+    )
     assert value not in repr(parsed)
 
 

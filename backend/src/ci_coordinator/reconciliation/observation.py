@@ -32,6 +32,30 @@ class OmittedSignal:
 
 
 @dataclass(frozen=True, slots=True)
+class ProviderJobOutcome:
+    """The live conclusion of one named job; absent while the job has none.
+
+    ``run_seconds`` is how long the finished job occupied a runner, when the provider
+    reports it.
+    """
+
+    job_name: str
+    conclusion: SignalConclusion | None
+    run_seconds: int | None = None
+
+    def __post_init__(self) -> None:
+        _require_non_empty_string(self.job_name, "job_name")
+        if self.conclusion is not None and (
+            type(self.conclusion) is not str or self.conclusion not in _SIGNAL_CONCLUSIONS
+        ):
+            raise ValueError("provider job conclusion is unsupported")
+        if self.run_seconds is not None and (
+            type(self.run_seconds) is not int or self.run_seconds < 0
+        ):
+            raise ValueError("provider job run time must be whole non-negative seconds")
+
+
+@dataclass(frozen=True, slots=True)
 class SignalObservation:
     observation_id: str
     subject_id: str

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -11,6 +12,7 @@ from ruamel.yaml.error import MarkedYAMLError, YAMLError
 from ruamel.yaml.events import (
     AliasEvent,
     DocumentStartEvent,
+    Event,
     MappingEndEvent,
     MappingStartEvent,
     ScalarEvent,
@@ -78,7 +80,7 @@ def parse_yaml_document(text: str) -> DocumentParseResult:
     nodes = 0
     documents = 0
     try:
-        for event in yaml.parse(text):
+        for event in _parse_events(yaml, text):
             if isinstance(event, DocumentStartEvent):
                 documents += 1
                 if documents > 1:
@@ -189,6 +191,20 @@ def parse_yaml_document(text: str) -> DocumentParseResult:
     return ParsedDocument(value=_normalize_value(value), source_format="yaml-1.2")
 
 
+def _parse_events(yaml: YAML, text: str) -> Iterator[Event]:
+    """Project builtin exceptions that the library raises for malformed input as YAML errors."""
+    accepted: Event | None = None
+    try:
+        for event in yaml.parse(text):
+            accepted = event
+            yield event
+    except (AssertionError, LookupError, ValueError) as error:
+        raise MarkedYAMLError(
+            problem="YAML library rejected the document",
+            problem_mark=None if accepted is None else accepted.end_mark,
+        ) from error
+
+
 def _construct_yaml_document(text: str) -> object:
     return _new_yaml_loader().load(text)
 
@@ -259,7 +275,13 @@ def _resolved_tag(
     if event.tag is not None:
         return str(event.tag)
     if isinstance(event, ScalarEvent):
-        return str(yaml.resolver.resolve(ScalarNode, event.value, event.implicit))
+        try:
+            return str(yaml.resolver.resolve(ScalarNode, event.value, event.implicit))
+        except LookupError as error:
+            raise MarkedYAMLError(
+                problem="YAML library has no resolver for the declared version",
+                problem_mark=event.start_mark,
+            ) from error
     return (
         "tag:yaml.org,2002:map" if isinstance(event, MappingStartEvent) else "tag:yaml.org,2002:seq"
     )

@@ -26,6 +26,10 @@ def domain_digest(
     *,
     max_bytes: int = MAX_RELATION_DOCUMENT_BYTES,
 ) -> str:
+    return encoded_domain_digest(domain, encode_mapping(value, max_bytes=max_bytes))
+
+
+def encoded_domain_digest(domain: str, encoded: bytes) -> str:
     if type(domain) is not str or not domain.isascii() or not domain:
         raise ValueError("digest domain must be non-empty ASCII text")
-    return sha256_hex(domain.encode("ascii") + b"\0" + encode_mapping(value, max_bytes=max_bytes))
+    return sha256_hex(domain.encode("ascii") + b"\0" + encoded)

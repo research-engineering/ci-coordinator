@@ -294,6 +294,32 @@ def test_enforcing_rejections_name_the_exact_invalid_field(
     )
 
 
+@pytest.mark.parametrize(("count", "admitted"), [(81, True), (82, False)])
+def test_enforcement_scopes_beyond_one_receipt_are_rejected_by_name(
+    count: int, admitted: bool
+) -> None:
+    mapping = _enforcing_mapping()
+    scopes = [f"100:{index}" for index in range(1, count + 1)]
+    mapping["CI_COORDINATOR_CONTROL_PLANE_SCOPE_ALLOWLIST"] = ",".join(scopes)
+    mapping["CI_COORDINATOR_ENFORCEMENT_SCOPE_ALLOWLIST"] = ",".join(scopes)
+
+    result = admit_runtime_settings(mapping)
+
+    if admitted:
+        assert isinstance(result, EnforcingRuntimeSettings)
+        assert result.enforcement_scope_allowlist == frozenset(scopes)
+        with pytest.raises(ValueError, match="enforcement scopes"):
+            replace(
+                result,
+                control_plane_scope_allowlist=frozenset({*scopes, "100:900"}),
+                enforcement_scope_allowlist=frozenset({*scopes, "100:900"}),
+            )
+    else:
+        assert result == RuntimeSettingsRejection(
+            "invalid_setting_value", "CI_COORDINATOR_ENFORCEMENT_SCOPE_ALLOWLIST"
+        )
+
+
 def test_disabled_mode_rejects_an_orphan_signing_setting() -> None:
     result = admit_runtime_settings(
         {

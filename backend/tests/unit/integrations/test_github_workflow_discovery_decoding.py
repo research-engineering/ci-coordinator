@@ -145,6 +145,42 @@ def test_tree_decoder_requires_non_truncated_canonical_entries() -> None:
 
 
 @pytest.mark.parametrize(
+    ("name", "admitted"),
+    [
+        ("Icon\r", True),
+        (" leading", True),
+        ("trailing ", True),
+        ("two\nlines", True),
+        ("\u00e9" * 128, True),
+        ("\u00e9" * 128 + "x", False),
+        ("", False),
+        ("nested/name", False),
+        ("nul\0name", False),
+        (7, False),
+    ],
+)
+def test_tree_decoder_keeps_every_exact_git_entry_name(name: object, admitted: bool) -> None:
+    result = decode_git_tree(
+        _json(
+            {
+                "sha": TREE_SHA,
+                "truncated": False,
+                "tree": [
+                    {"path": name, "mode": "100644", "type": "blob", "sha": "c" * 40, "size": 0},
+                ],
+            }
+        ),
+        expected_tree_sha=TREE_SHA,
+        max_json_bytes=2_048,
+        max_entries=64,
+    )
+
+    assert (None if result is None else [entry.name for entry in result.entries]) == (
+        [name] if admitted else None
+    )
+
+
+@pytest.mark.parametrize(
     ("truncated", "entries", "limit"),
     [
         (True, [], 64),

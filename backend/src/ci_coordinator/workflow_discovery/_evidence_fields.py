@@ -61,6 +61,38 @@ def concurrency_field(
     return value
 
 
+def unprojected_keys_field(
+    evidence: EvidenceBuilder,
+    subject_id: str,
+    parent: YamlMapping,
+    *,
+    field_name: str,
+    projected: syntax.ProjectedKeys,
+) -> None:
+    found = syntax.unprojected_keys(parent, projected)
+    if not found:
+        evidence.fact(
+            subject_id=subject_id,
+            category="semantics",
+            field_name=field_name,
+            value=(),
+            criticality="informational",
+            node=None,
+            parent=parent,
+        )
+        return
+    evidence.unknown(
+        subject_id=subject_id,
+        category="semantics",
+        field_name=field_name,
+        reason="declared_keys_not_projected",
+        criticality="safety",
+        node=min((node for _, node in found), key=lambda node: (node.line, node.column)),
+        parent=parent,
+        observed_syntax=", ".join(name for name, _ in found),
+    )
+
+
 def _permissions_value(value: DeclaredPermissions) -> FactValue:
     if value.kind == "all":
         return (value.kind, value.all_level)

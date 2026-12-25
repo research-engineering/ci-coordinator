@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from hashlib import sha256
 
 from workflow_authority.factories import evidence as workflow_evidence
@@ -53,6 +54,7 @@ from ci_coordinator.target_authority_producers import (
     ProviderAuthoritySources,
     RegistrationCandidateSet,
     TargetArtifactSources,
+    enumerate_observation_candidates,
     enumerate_registration_candidates,
 )
 from ci_coordinator.target_authority_relation import (
@@ -80,6 +82,7 @@ from ci_coordinator.workflow_discovery.parser import parse_workflow
 from ci_coordinator.workflow_discovery.summary import ParsedWorkflow
 
 SCOPE = RepositoryScope(11, 22)
+REPOSITORY = RepositoryIdentity(SCOPE, "example-org", "consumer", "master")
 REVISION = "a" * 40
 WORKFLOW_PATH = ".github/workflows/ci.yml"
 WORKFLOW_DOCUMENT = """\
@@ -139,48 +142,53 @@ class ProducerFixture:
     workflow_evidence: WorkflowAuthorityEvidence
 
 
-def producer_fixture(*, local_requester: bool = False) -> ProducerFixture:
+type ObservationEdit = Callable[[tuple[ObservedCandidate, ...]], tuple[ObservedCandidate, ...]]
+
+
+def producer_fixture(
+    *,
+    local_requester: bool = False,
+    extra_workflows: tuple[tuple[str, bytes], ...] = (),
+    other_files: tuple[tuple[str, bytes], ...] = (),
+    edit_observation: ObservationEdit = lambda candidates: candidates,
+) -> ProducerFixture:
+    """Close one relation; an observation edit is agreed by every derived document."""
     subject = TargetAuthoritySubject(SCOPE, "repository-validation")
-    sources = observation_sources(local_requester=local_requester)
+    sources = observation_sources(
+        local_requester=local_requester,
+        extra_workflows=extra_workflows,
+        other_files=other_files,
+    )
     manifest_digest = sources.workflow_evidence.manifest.manifest_digest
     target_artifacts = sources.target_artifacts
     registration_candidates = enumerate_registration_candidates(target_artifacts)
     target_artifact_epoch_digest = target_artifacts.artifact_epoch_digest
-    # Live discovery retains safety unknowns; this closed success witness is synthetic.
-    candidates = tuple(
-        sorted(
-            (
-                *(
-                    observed_candidate(
-                        f"workflow:{entry.path}", "workflow", f"git:{entry.path}@{REVISION}"
-                    )
-                    for entry in sources.workflow_evidence.manifest.entries
-                ),
-                *registration_candidates.candidates,
-            ),
-            key=lambda item: utf16_sort_key(item.candidate_id),
-        )
+    # Live discovery retains safety unknowns; this closed success witness attests them.
+    enumerated = enumerate_observation_candidates(sources)
+    candidate_set = replace(
+        enumerated,
+        candidates=tuple(
+            sorted(
+                edit_observation(tuple(_attested(item) for item in enumerated.candidates)),
+                key=lambda item: utf16_sort_key(item.candidate_id),
+            )
+        ),
     )
-    candidate_set = ObservationCandidateSet(
-        scope=subject.scope,
-        source_commit_id=sources.workflow_evidence.source_binding.source_commit_id,
-        source_binding_digest=sources.workflow_evidence.source_binding.binding_digest,
-        workflow_manifest_digest=manifest_digest,
-        discovery_report_digest=sources.discovery_report.inventory_digest,
-        provider_authority_digest=sources.provider_authority.authority_digest,
-        target_artifact_epoch_digest=target_artifact_epoch_digest,
-        target_policy_digest=target_artifacts.policy.epoch_hash,
-        validation_catalog_digest=target_artifacts.validation_catalog.catalog_hash,
-        target_registry_digest=target_artifacts.registry.registry_hash,
-        candidates=candidates,
-    )
+    candidates = candidate_set.candidates
+    workflow_fields = {
+        _member_id(item): item.fields for item in candidates if item.kind == "workflow"
+    }
     rules = tuple(
         ProjectionRule(
             candidate.candidate_id,
             candidate.evidence_digest,
             TargetAuthorityKey(
                 candidate.projected_family,
-                candidate.candidate_id.partition(":")[2],
+                # A blob shares the row of its workflow while both state the same facts.
+                candidate.candidate_id
+                if candidate.kind == "workflow_blob"
+                and workflow_fields.get(_member_id(candidate)) != candidate.fields
+                else _member_id(candidate),
             ),
             "authority",
             "target-owner",
@@ -205,21 +213,17 @@ def producer_fixture(*, local_requester: bool = False) -> ProducerFixture:
         EpochComponent.present(target_artifacts.registry.registry_hash),
         EpochComponent.present(policy.policy_digest),
     )
-    target_rows = tuple(
-        sorted(
-            (
-                TargetAuthorityRow(
-                    rule.row_key,
-                    rule.disposition,
-                    rule.semantic_owner,
-                    rule.source_locator,
-                    candidate.fields,
-                )
-                for candidate, rule in zip(candidates, rules, strict=True)
-            ),
-            key=lambda item: item.key.sort_key,
+    target_rows_by_key = {
+        rule.row_key: TargetAuthorityRow(
+            rule.row_key,
+            rule.disposition,
+            rule.semantic_owner,
+            rule.source_locator,
+            candidate.fields,
         )
-    )
+        for candidate, rule in zip(candidates, rules, strict=True)
+    }
+    target_rows = tuple(sorted(target_rows_by_key.values(), key=lambda item: item.key.sort_key))
     native_owner = digest("native-owner")
     native_epoch = TargetAuthorityEpoch(
         "native_baseline",
@@ -249,7 +253,6 @@ def producer_fixture(*, local_requester: bool = False) -> ProducerFixture:
         baseline_rows,
     )
     baseline_keys = {row.key for row in baseline_rows}
-    target_rows_by_key = {row.key: row for row in target_rows}
     delta = AuthorityTransitionDelta(
         subject,
         baseline.baseline_digest,
@@ -289,6 +292,22 @@ def producer_fixture(*, local_requester: bool = False) -> ProducerFixture:
     )
 
 
+def _attested(candidate: ObservedCandidate) -> ObservedCandidate:
+    return replace(
+        candidate,
+        fields=tuple(
+            replace(entry, field=AuthorityField.present({"attested": entry.field.reason}))
+            if entry.field.state == "unknown"
+            else entry
+            for entry in candidate.fields
+        ),
+    )
+
+
+def _member_id(candidate: ObservedCandidate) -> str:
+    return candidate.candidate_id.partition(":")[2]
+
+
 def observed_candidate(
     candidate_id: str,
     family: str,
@@ -314,6 +333,8 @@ def observation_sources(
     revision: str = REVISION,
     workflow_document: str = WORKFLOW_DOCUMENT,
     local_requester: bool = False,
+    extra_workflows: tuple[tuple[str, bytes], ...] = (),
+    other_files: tuple[tuple[str, bytes], ...] = (),
 ) -> ObservationSources:
     policy = _admitted_policy(local_requester=local_requester)
     projection = project_dynamic_ci_planning(policy)
@@ -327,7 +348,10 @@ def observation_sources(
             "  plan-request:\n    needs: ci-invocation\n"
             "    uses: ./.github/workflows/trusted-plan-request.yml",
         )
-    extra = ((LOCAL_PLAN_REQUEST_WORKFLOW_PATH, REQUESTER_DOCUMENT),) if local_requester else ()
+    extra = (
+        *(((LOCAL_PLAN_REQUEST_WORKFLOW_PATH, REQUESTER_DOCUMENT),) if local_requester else ()),
+        *extra_workflows,
+    )
     content = workflow_document.encode()
     evidence = workflow_evidence(
         revision=revision,
@@ -337,9 +361,9 @@ def observation_sources(
         owner="example-org",
         name="consumer",
         default_branch="master",
-        extra_workflows=extra,
+        extra_workflows=(*extra, *other_files),
     )
-    report = _discovery_report(content, revision=revision, extra=extra)
+    report = discovery_report(content, revision=revision, extra=extra)
     capability = parse_workflow_capability(
         content,
         path=WORKFLOW_PATH,
@@ -514,8 +538,12 @@ def _registry(
     )
 
 
-def _discovery_report(
-    content: bytes, *, revision: str, extra: tuple[tuple[str, bytes], ...] = ()
+def discovery_report(
+    content: bytes,
+    *,
+    revision: str,
+    extra: tuple[tuple[str, bytes], ...] = (),
+    repository: RepositoryIdentity = REPOSITORY,
 ) -> DiscoveryReport:
     sources = tuple(
         WorkflowSource(path, git_blob_oid(raw), len(raw), raw)
@@ -523,13 +551,18 @@ def _discovery_report(
     )
     workflows = []
     for source in sources:
-        parsed = parse_workflow(source, scope=SCOPE, revision=revision, default_branch="master")
+        parsed = parse_workflow(
+            source,
+            scope=repository.scope,
+            revision=revision,
+            default_branch=repository.default_branch,
+        )
         if not isinstance(parsed, ParsedWorkflow):
             raise AssertionError("producer fixture workflow did not parse")
         workflows.append(parsed)
-    graph = analyze_call_graph(tuple(workflows))
+    graph = analyze_call_graph(tuple(workflows), (source.path for source in sources))
     return DiscoveryReport.create(
-        repository=RepositoryIdentity(SCOPE, "example-org", "consumer", "master"),
+        repository=repository,
         revision=revision,
         sources=tuple(source.identity for source in sources),
         workflows=tuple(parsed.summary for parsed in workflows),

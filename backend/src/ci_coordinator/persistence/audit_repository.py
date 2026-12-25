@@ -267,10 +267,6 @@ class _PostgresAuditEventRepository:
             raise PersistenceInvariantViolation("audit ledger head is inconsistent")
         return previous
 
-    async def _find_by_idempotency_key(self, key: str) -> AuditEventRecord | None:
-        row = await self._find_row_by_idempotency_key(key)
-        return None if row is None else row_to_record(row)
-
     async def _find_row_by_idempotency_key(self, key: str) -> dict[str, object] | None:
         result = await self._connection.execute(
             select(audit_events).where(

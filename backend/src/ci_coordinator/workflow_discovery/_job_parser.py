@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from ci_coordinator.workflow_discovery import _syntax_fields as syntax
 from ci_coordinator.workflow_discovery._evidence_builder import EvidenceBuilder
 from ci_coordinator.workflow_discovery._evidence_fields import (
@@ -10,8 +12,16 @@ from ci_coordinator.workflow_discovery._evidence_fields import (
 from ci_coordinator.workflow_discovery._evidence_fields import (
     permissions_field as _permissions_field,
 )
+from ci_coordinator.workflow_discovery._evidence_fields import (
+    unprojected_keys_field as _unprojected_keys_field,
+)
+from ci_coordinator.workflow_discovery._validation import (
+    MAX_TIMEOUT_MINUTES,
+    is_within_text_bound,
+)
 from ci_coordinator.workflow_discovery._yaml_nodes import (
     YamlMapping,
+    YamlNode,
     contains_expression,
     scalar_int,
     scalar_text,
@@ -34,8 +44,7 @@ def parse_job(
     subject_id = job_subject_id(workflow_id=workflow_subject_id, job_id=job_id)
 
     name_node = node.get("name")
-    raw_name = scalar_text(name_node)
-    name = raw_name if raw_name is not None and not contains_expression(raw_name) else None
+    name = syntax.static_name(name_node)
     if name_node is None or name is not None:
         evidence.fact(
             subject_id=subject_id,
@@ -55,13 +64,14 @@ def parse_job(
             criticality="informational",
             node=name_node,
             parent=node,
-            observed_syntax=raw_name,
+            observed_syntax=scalar_text(name_node),
         )
 
     needs = _text_set_field(evidence, subject_id, node, "needs", "job.needs", "invocation")
 
     uses_node = node.get("uses")
-    uses = scalar_text(uses_node)
+    declared_uses = scalar_text(uses_node)
+    uses = declared_uses if declared_uses and is_within_text_bound(declared_uses) else None
     uses_dynamic = uses is not None and contains_expression(uses)
     if uses_node is None or (uses is not None and not uses_dynamic):
         evidence.fact(
@@ -82,7 +92,7 @@ def parse_job(
             criticality="safety",
             node=uses_node,
             parent=node,
-            observed_syntax=uses,
+            observed_syntax=declared_uses,
         )
 
     runs_on = _text_set_field(
@@ -96,7 +106,24 @@ def parse_job(
     declared_permissions = _permissions_field(
         evidence, subject_id, node, field_name="job.permissions.declared"
     )
-    environment = _environment_field(evidence, subject_id, node)
+    environment = _declared_name_field(
+        evidence,
+        subject_id,
+        node,
+        "environment",
+        "job.environment.declared",
+        "authority",
+        syntax.environment,
+    )
+    _declared_name_field(
+        evidence,
+        subject_id,
+        node,
+        "container",
+        "job.container",
+        "execution",
+        syntax.container,
+    )
     services = _services_field(evidence, subject_id, node)
     timeout = _timeout_field(evidence, subject_id, node)
     concurrency = _concurrency_field(evidence, subject_id, node, field_name="job.concurrency")
@@ -104,6 +131,8 @@ def parse_job(
 
     condition_node = node.get("if")
     condition = scalar_text(condition_node)
+    if condition is not None and not is_within_text_bound(condition):
+        condition = None
     if condition_node is None or condition is not None:
         evidence.fact(
             subject_id=subject_id,
@@ -166,7 +195,7 @@ def parse_job(
             field_name="job.step_run_presence",
             reason=reason,
             criticality="informational",
-            node=step_node,
+            node=step_projection.failed_node,
             parent=node,
         )
         evidence.unknown(
@@ -175,11 +204,18 @@ def parse_job(
             field_name="job.step_uses",
             reason=reason,
             criticality="safety",
-            node=step_node,
+            node=step_projection.failed_node,
             parent=node,
         )
 
-    secret_names, secret_reason = syntax.secret_names(node)
+    _unprojected_keys_field(
+        evidence,
+        subject_id,
+        node,
+        field_name="job.unprojected_keys",
+        projected=syntax.JOB_PROJECTED_KEYS,
+    )
+    secret_names, secret_reason = syntax.secret_names(node, jobs=(node,))
     if secret_reason is None and secret_names is not None:
         evidence.fact(
             subject_id=subject_id,
@@ -201,7 +237,9 @@ def parse_job(
             parent=node,
         )
 
-    provider_signal_name = name if name is not None and matrix == () and uses_node is None else None
+    # Provider treatment of an empty name or of surrounding whitespace is not proven.
+    is_plain_name = name is not None and name != "" and name == name.strip()
+    provider_signal_name = name if is_plain_name and matrix == () and uses_node is None else None
     if provider_signal_name is None:
         evidence.unknown(
             subject_id=subject_id,
@@ -279,18 +317,22 @@ def _text_set_field(
     return value
 
 
-def _environment_field(
+def _declared_name_field(
     evidence: EvidenceBuilder,
     subject_id: str,
     parent: YamlMapping,
+    key: str,
+    field_name: str,
+    category: EvidenceCategory,
+    project: Callable[[YamlNode | None], tuple[str | None, str | None]],
 ) -> str | None:
-    node = parent.get("environment")
-    value, reason = syntax.environment(node)
+    node = parent.get(key)
+    value, reason = project(node)
     if reason is None:
         evidence.fact(
             subject_id=subject_id,
-            category="authority",
-            field_name="job.environment.declared",
+            category=category,
+            field_name=field_name,
             value=value,
             criticality="informational",
             node=node,
@@ -299,8 +341,8 @@ def _environment_field(
     else:
         evidence.unknown(
             subject_id=subject_id,
-            category="authority",
-            field_name="job.environment.declared",
+            category=category,
+            field_name=field_name,
             reason=reason,
             criticality="safety",
             node=node,
@@ -346,7 +388,7 @@ def _timeout_field(
 ) -> int | None:
     node = parent.get("timeout-minutes")
     value = scalar_int(node)
-    if node is None or (value is not None and value > 0):
+    if node is None or (value is not None and 0 < value <= MAX_TIMEOUT_MINUTES):
         evidence.fact(
             subject_id=subject_id,
             category="execution",

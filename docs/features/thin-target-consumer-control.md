@@ -293,7 +293,13 @@ The proof portfolio has independent layers:
     the minimal native target now contains only one workflow and one bundle;
 11. the canonical branch-head quality plan executes the bundle witness after
     its pinned Python and Node dependencies are installed;
-12. mutation witnesses preserve critical validation branches; and
+12. negative cases cover every signed run binding and each guard on the content
+    and the size of the execution registry, the selected execution, and the
+    gate admission that no other guard implies. They require the exact
+    rejection reason; a gate admission term has no reason of its own, so its
+    cases require the exit status. Removing one of these checks fails the
+    owning witness. Only the size limit of a gate input variable has no case,
+    because Linux does not start a process with a larger variable; and
 13. nested portable-proof deadlines give the longest child process its
     owner-declared limit, preserve a positive wrapper cleanup reserve, and
     retain a distinct aggregate orchestration reserve; the aggregate deadline

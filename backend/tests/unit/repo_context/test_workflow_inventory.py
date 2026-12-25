@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,59 @@ jobs:
         ("final-gate", ("ubuntu-24.04",), None),
         ("selected-python", ("ubuntu-24.04",), None),
     )
+    assert capability.job_timeout_minutes == (("final-gate", 360), ("selected-python", 360))
+
+
+@pytest.mark.parametrize(
+    ("declaration", "expected"),
+    [
+        ("timeout-minutes: 25", (("test", 25),)),
+        ("timeout-minutes: '25'", ()),
+        ("timeout-minutes: 2.5", ()),
+        ("timeout-minutes: 0", ()),
+        ("timeout-minutes: ${{ vars.LIMIT }}", ()),
+    ],
+    ids=["literal", "text", "fraction", "zero", "dynamic"],
+)
+def test_workflow_capability_projects_only_known_job_timeouts(
+    declaration: str, expected: tuple[tuple[str, int], ...]
+) -> None:
+    content = f"on: push\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    {declaration}\n"
+
+    capability = parse_workflow_capability(content.encode(), path=PATH, revision_sha=REVISION)
+
+    assert capability is not None
+    assert capability.job_timeout_minutes == expected
+
+
+def test_caller_of_a_reusable_workflow_has_no_known_job_timeout() -> None:
+    capability = parse_workflow_capability(
+        b"on: push\njobs:\n  test:\n    uses: ./.github/workflows/test.yml\n",
+        path=PATH,
+        revision_sha=REVISION,
+    )
+
+    assert capability is not None
+    assert capability.job_timeout_minutes == ()
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [(("final-gate", 1), ("final-gate", 1)), (("other", 1),), (("final-gate", 0),)],
+    ids=["duplicate", "unknown-job", "not-positive"],
+)
+def test_workflow_capability_rejects_incoherent_job_timeouts(
+    limits: tuple[tuple[str, int], ...],
+) -> None:
+    capability = parse_workflow_capability(
+        b"on: push\njobs:\n  final-gate:\n    runs-on: ubuntu-24.04\n",
+        path=PATH,
+        revision_sha=REVISION,
+    )
+
+    assert capability is not None
+    with pytest.raises((TypeError, ValueError), match="job_timeout_minutes"):
+        replace(capability, job_timeout_minutes=limits)
 
 
 @pytest.mark.parametrize(
@@ -356,6 +410,8 @@ def test_inventory_rejects_a_local_reusable_workflow_cycle() -> None:
     [
         "./.github/workflows/${{ inputs.workflow }}.yml",
         "./.github/workflows/nested/child.yml",
+        "./.github/workflows/child@v1.yml",
+        "$/.github/workflows/child@v1.yml",
         "./../outside.yml",
         "example/workflows/.github/workflows/check.yml@main",
         "example/workflows/.github/workflows/check.yml@${{ inputs.ref }}",
@@ -366,6 +422,8 @@ def test_inventory_rejects_a_local_reusable_workflow_cycle() -> None:
     ids=[
         "dynamic-local",
         "nested-local",
+        "ref-in-dot-root-local",
+        "ref-in-dollar-root-local",
         "traversal-local",
         "mutable-external",
         "dynamic-external",
@@ -492,6 +550,41 @@ def test_control_projection_normalizes_only_exact_github_object_ids(
 
 
 @pytest.mark.parametrize(
+    "declaration",
+    [
+        "env: {steps: '3'}\njobs:\n  test:\n    steps: []\n",
+        "jobs:\n  test:\n    env: {steps: '3'}\n    steps: []\n",
+        "jobs:\n  test:\n    outputs: {steps: done}\n    steps: []\n",
+        "jobs:\n  test:\n    strategy: {matrix: {steps: [1, 2]}}\n    steps: []\n",
+        "jobs:\n  test:\n    steps:\n      - {run: check, env: {steps: '3'}}\n",
+    ],
+    ids=["workflow-env", "job-env", "job-outputs", "matrix", "step-env"],
+)
+def test_workflow_capability_admits_a_nested_key_named_steps(declaration: str) -> None:
+    content = f"on: push\n{declaration}".encode()
+
+    capability = parse_workflow_capability(content, path=PATH, revision_sha=REVISION)
+
+    assert capability is not None
+    assert capability.job_ids == ("test",)
+
+
+def test_control_projection_treats_only_job_steps_as_steps() -> None:
+    def projection(matrix_name: str, step_name: str) -> str | None:
+        job = {
+            "strategy": {"matrix": {"steps": [{"name": matrix_name}]}},
+            "steps": [{"name": step_name, "run": "check"}],
+        }
+        return control_job_projection_hash(job, workflow={})
+
+    baseline = projection("a", "first label")
+    assert baseline is not None
+    assert baseline == projection("a", "second label")
+    assert baseline != projection("b", "first label")
+    assert control_job_projection_hash({"steps": "check"}, workflow={}) is None
+
+
+@pytest.mark.parametrize(
     ("old", "new"),
     [
         (
@@ -528,11 +621,11 @@ def test_control_projection_normalizes_only_exact_github_object_ids(
             "          EXTRA: value\n          PLAN_PATH: ${{ runner.temp }}/dynamic-ci-plan.json",
         ),
         (
-            "    if: ${{ always() && (needs.plan.result != 'success'",
+            "    if: ${{ !cancelled() && (needs.plan.result != 'success'",
             "    if: ${{ vars['SELECT_TEST'] }}",
         ),
         (
-            "    if: ${{ always() && needs.lint.result == 'success'",
+            "    if: ${{ !cancelled() && needs.lint.result == 'success'",
             "    if: ${{ toJSON(vars) != '{}' }}",
         ),
         (
@@ -571,8 +664,24 @@ def test_control_projection_normalizes_only_exact_github_object_ids(
             "          CI_PLAN_VALID: 'true'",
         ),
         (
+            "      run_attempt: ${{ github.run_attempt }}",
+            "      run_attempt: '1'",
+        ),
+        (
+            "          CI_PLAN_RUN_ATTEMPT: ${{ needs.plan.outputs.run_attempt }}",
+            "          CI_PLAN_RUN_ATTEMPT: ${{ github.run_attempt }}",
+        ),
+        (
             "          ref: ${{ job.workflow_sha }}",
             "          ref: ${{ github.sha }}",
+        ),
+        (
+            "          package-manager-cache: false\n      - name: Consume coordinator response",
+            "      - name: Consume coordinator response",
+        ),
+        (
+            "          package-manager-cache: false\n      - name: Admit exactly one",
+            "          package-manager-cache: true\n      - name: Admit exactly one",
         ),
         (
             "github.event_name == 'merge_group') }}",
@@ -649,7 +758,11 @@ def test_control_projection_normalizes_only_exact_github_object_ids(
         "gate-step-continue-on-error",
         "forged-plan-output",
         "forged-gate-input",
+        "forged-plan-attempt",
+        "gate-without-plan-attempt",
         "caller-checkout-source",
+        "plan-package-cache-default",
+        "gate-package-cache",
         "unsupported-request-event",
         "missing-direct-invocation-evidence",
         "caller-identity-source",
@@ -778,7 +891,7 @@ def _control_projection_hashes(workflow_path: str) -> tuple[tuple[str, str, str,
 )
 def test_inventory_rejects_mixed_case_ambient_route_contexts(context: str) -> None:
     content = _CONTROL_WORKFLOW.read_text().replace(
-        "    if: ${{ always() && (needs.plan.result != 'success' || "
+        "    if: ${{ !cancelled() && (needs.plan.result != 'success' || "
         "needs.plan.outputs.plan_valid != 'true' || "
         "needs.plan.outputs.fallback != 'false' || "
         "contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'lint')) }}",
@@ -811,11 +924,16 @@ def test_inventory_rejects_mixed_case_ambient_route_contexts(context: str) -> No
 
 
 def test_inventory_normalizes_mixed_case_allowed_route_contexts() -> None:
-    content = _CONTROL_WORKFLOW.read_text().replace(
-        "    if: ${{ always() && (needs.plan.result != 'success' || "
+    condition = (
+        "    if: ${{ !cancelled() && (needs.plan.result != 'success' || "
         "needs.plan.outputs.plan_valid != 'true' || "
         "needs.plan.outputs.fallback != 'false' || "
-        "contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'lint')) }}",
+        "contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'lint')) }}"
+    )
+    source = _CONTROL_WORKFLOW.read_text()
+    assert condition in source
+    content = source.replace(
+        condition,
         "    if: ${{ GitHub.event_name == 'pull_request' && Needs.plan.result == 'success' }}",
         1,
     )
@@ -852,7 +970,7 @@ def test_inventory_normalizes_mixed_case_allowed_route_contexts() -> None:
             b"  full-ci:\n    continue-on-error: true\n    name:",
         ),
         (
-            b"    if: ${{ always() && (needs.plan.result != 'success'",
+            b"    if: ${{ !cancelled() && (needs.plan.result != 'success'",
             b"    if: ${{ vars['FORCE_FULL_CI'] }}",
         ),
     ],
@@ -1093,6 +1211,51 @@ def test_inventory_enforces_provider_reusable_workflow_limits(
         inventory.admits_local_reusable_workflow_closure(
             root_paths=(PATH,),
             expected_paths=tuple(sorted((PATH, *paths))),
+        )
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("chain_length", "expected"),
+    [(7, True), (8, False)],
+    ids=["depth-10", "depth-11"],
+)
+def test_inventory_measures_reusable_depth_along_the_longest_path(
+    chain_length: int,
+    expected: bool,
+) -> None:
+    # The root calls the shared workflow first directly and then through the chain.
+    shared, leaf = ".github/workflows/a-shared.yml", ".github/workflows/leaf.yml"
+    chain = tuple(f".github/workflows/child-{index}.yml" for index in range(chain_length))
+    root = parse_workflow_capability(
+        (
+            f"on: pull_request\njobs:\n  direct:\n    uses: ./{shared}\n"
+            f"  chained:\n    uses: ./{chain[0]}\n"
+        ).encode(),
+        path=PATH,
+        revision_sha=REVISION,
+    )
+    assert root is not None
+    capabilities = (
+        _workflow_call_capability(path=shared, target=leaf),
+        root,
+        *(
+            _workflow_call_capability(path=path, target=target)
+            for path, target in zip(chain, (*chain[1:], shared), strict=True)
+        ),
+        _workflow_call_capability(path=leaf, target=None),
+    )
+    inventory = ProviderWorkflowInventory(
+        revision_sha=REVISION,
+        default_branch_workflows=(),
+        revision_capabilities=capabilities,
+    )
+
+    assert (
+        inventory.admits_local_reusable_workflow_closure(
+            root_paths=(PATH,),
+            expected_paths=tuple(item.path for item in capabilities),
         )
         is expected
     )

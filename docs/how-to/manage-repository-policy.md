@@ -236,7 +236,9 @@ separate new command if needed.
 ## Roll Back
 
 Retain the prior epoch id before a later activation. Rollback requires that id,
-the exact current revision, a new operation id, and an audit reason.
+the exact current revision, a new operation id, and an audit reason. The target
+must have been active in this repository before; a policy that was only registered
+returns `target_unavailable` and needs the reviewed activation above.
 
 ```sh
 export PREVIOUS_EPOCH_ID='replace-with-retained-64-character-epoch-id'
@@ -268,8 +270,11 @@ curl --disable --fail-with-body --silent --show-error \
 jq . "${policy_dir}/rollback.response.json"
 ```
 
-Rollback fails closed when target coverage is lower, incomparable, unknown, or
-unavailable.
+A target without `dynamicCi` always provides full CI, so rollback to it succeeds
+from any active policy, including after a renamed job, workflow or default
+branch. Rollback from a policy without `dynamicCi` to one that has it is refused
+and needs a new reviewed activation. Rollback fails closed when target coverage is
+lower, incomparable, unknown, or unavailable.
 
 After an upgrade the service may no longer accept the active policy. Plans then
 stay FullCI, and rollback answers `409` with `coverage_unproven`. Replace the

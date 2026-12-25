@@ -9,9 +9,16 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def require_component(value: object) -> None:
-    require_text(value, "Git tree entry name", maximum_bytes=255)
-    if not isinstance(value, str) or value in {".", ".."} or "/" in value or "\0" in value:
-        raise ValueError("Git tree entry name must be one safe path component")
+    # Git admits surrounding whitespace, and the tree object id covers the exact name.
+    if (
+        type(value) is not str
+        or value in {"", ".", ".."}
+        or "/" in value
+        or "\0" in value
+        or any(0xD800 <= ord(character) <= 0xDFFF for character in value)
+        or len(value.encode("utf-8")) > 255
+    ):
+        raise ValueError("Git tree entry name must be one safe bounded path component")
 
 
 def require_path(value: object, *, allow_root: bool = False) -> None:

@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
-from typing import cast
+from typing import cast, get_args, get_type_hints
 from unittest.mock import create_autospec
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -21,7 +21,9 @@ from package_b_support import (
     make_catalog,
     make_execution_projection,
     make_input,
+    make_job_per_witness_catalog,
     make_native_execution_projection,
+    make_native_workflow_target,
     make_policy,
 )
 from production_admission_support import make_production_grant
@@ -39,6 +41,8 @@ from ci_coordinator.config_epochs import ActiveConfigEpochSnapshot
 from ci_coordinator.execution_orchestration import (
     LOCAL_PLAN_REQUEST_WORKFLOW_PATH,
     LOCAL_PLAN_REQUEST_WORKFLOW_REF,
+    UNKNOWN_FULL_CI_JOB_LIMITS,
+    FullCiJobLimits,
     ProviderSignal,
 )
 from ci_coordinator.identity_admission import TrustedActionsRun
@@ -60,18 +64,26 @@ from ci_coordinator.plan_issuance import (
     SignedPlanSigner,
     SignedProfileExecution,
 )
-from ci_coordinator.planning_core import DeterministicPlan, plan
+from ci_coordinator.planning_core import DeterministicPlan, OmittedObligation, PlanFallback, plan
+from ci_coordinator.planning_core.planner import _finalize_plan
 from ci_coordinator.production_admission import (
     ProductionAdmissionGrant,
+    ProductionAdmissionRejection,
     ProductionCandidateSubject,
     ProductionIssuanceGuard,
 )
 from ci_coordinator.production_admission.request_authority import PreparedProductionAuthority
-from ci_coordinator.reconciliation import ReconciliationPersistence
+from ci_coordinator.reconciliation import (
+    OmittedSignalJobs,
+    ReconciliationPersistence,
+    ReconciliationSnapshot,
+    SubjectRegistered,
+)
 from ci_coordinator.repo_context import DiffFileChangeInput
 from ci_coordinator.runner_capacity import TrustedExecutionProjection
 from ci_coordinator.validation_contract import ValidationCatalog
 from ci_coordinator.verification_core import VerifiedPlan, verify
+from ci_coordinator.verification_core.model import make_verified_plan
 
 NOW = datetime(2026, 7, 14, tzinfo=UTC)
 _PLAN_REQUEST_WORKFLOW_REF = (
@@ -116,6 +128,12 @@ class _Overrides:
     async def resolve(self, command: DynamicPlanCommand) -> PlanningOverrideDecision:
         del command
         return PlanningOverrideDecision(True, "operator_override")
+
+
+class _NoOverrides:
+    async def resolve(self, command: DynamicPlanCommand) -> PlanningOverrideDecision:
+        del command
+        return PlanningOverrideDecision(False, None)
 
 
 class _UnavailableOverrides:
@@ -170,6 +188,8 @@ class _Reconciliation:
     def __init__(self, admitted: bool | BaseException) -> None:
         self._admitted = admitted
         self.calls: list[tuple[bool, tuple[ProviderSignal, ...]]] = []
+        self.observed_omissions: list[tuple[OmittedSignalJobs, ...]] = []
+        self.job_limits: list[FullCiJobLimits] = []
 
     async def register(
         self,
@@ -179,9 +199,13 @@ class _Reconciliation:
         full_ci: bool,
         provider_signals: tuple[ProviderSignal, ...],
         production_guard: ProductionIssuanceGuard | None = None,
+        observed_omissions: tuple[OmittedSignalJobs, ...] = (),
+        job_limits: FullCiJobLimits = UNKNOWN_FULL_CI_JOB_LIMITS,
     ) -> bool:
         del command, verified_plan, production_guard
         self.calls.append((full_ci, provider_signals))
+        self.observed_omissions.append(observed_omissions)
+        self.job_limits.append(job_limits)
         if isinstance(self._admitted, BaseException):
             raise self._admitted
         return self._admitted
@@ -220,6 +244,32 @@ def test_operator_override_skips_epoch_and_candidate_work() -> None:
     assert result.record.envelope.payload.fallback_reason == "operator_override"
     assert active_epochs.scopes == []
     assert candidates.calls == 0
+
+
+def test_absent_operator_override_keeps_dynamic_planning_available() -> None:
+    verified = _verified_plan()
+    projected = make_execution_projection(verified, free_slots=2, now=NOW)
+    active_epochs = _ActiveEpochs(cast(ActiveConfigEpochSnapshot, object()))
+    candidates = _Candidates(verified)
+    issuer = _RecordingIssuer()
+    service = DynamicPlanService(
+        active_epochs=active_epochs,
+        candidates=candidates,
+        issuer=issuer,
+        reconciliation=_Reconciliation(True),
+        overrides=_NoOverrides(),
+        capacity=_Capacity(_planning(projected)),
+        enforcement_authority=_authority(verified),
+    )
+
+    asyncio.run(service.request_dynamic_plan(DynamicPlanCommand(_request(), _identity())))
+
+    assert active_epochs.scopes == [RepositoryScope(100, 200)]
+    assert candidates.calls == 1
+    assert issuer.context is not None
+    assert issuer.context.verified_plan is verified
+    assert issuer.context.execution_projection is projected
+    assert issuer.context.production_admission is not None
 
 
 def test_unavailable_optimization_inputs_still_issue_signed_full_ci() -> None:
@@ -289,6 +339,61 @@ def test_enforcing_plan_passes_exact_closed_execution_projection_to_issuer() -> 
         witness.witness_id for witness in verified.selected_witnesses
     )
     assert capacity.calls == 1
+
+
+@pytest.mark.parametrize(
+    ("authority", "overrides", "reason"),
+    [
+        *(
+            (ProductionAdmissionRejection(code), _NoOverrides(), code)
+            for code in get_args(get_type_hints(ProductionAdmissionRejection)["code"])
+        ),
+        (
+            ProductionAdmissionRejection("production_admission_expired"),
+            None,
+            "production_admission_expired",
+        ),
+        (
+            ProductionAdmissionRejection("production_admission_expired"),
+            _Overrides(),
+            "operator_override",
+        ),
+        (None, _NoOverrides(), "dynamic_enforcement_disabled"),
+    ],
+)
+def test_signed_full_ci_names_the_rejection_of_the_production_receipt(
+    authority: ProductionAdmissionRejection | None,
+    overrides: _NoOverrides | _Overrides | None,
+    reason: str,
+) -> None:
+    metrics = RuntimeMetrics()
+    service = DynamicPlanService(
+        active_epochs=_ActiveEpochs(cast(ActiveConfigEpochSnapshot, object())),
+        candidates=_Candidates(_verified_plan()),
+        issuer=_issuer(),
+        reconciliation=_Reconciliation(True),
+        overrides=overrides,
+        enforcement_authority=_RejectedAuthority(authority),
+        runtime_metrics=metrics,
+    )
+
+    result = asyncio.run(service.request_dynamic_plan(DynamicPlanCommand(_request(), _identity())))
+
+    assert isinstance(result, Issued)
+    payload = result.record.envelope.payload
+    assert payload.verified_plan_id is None
+    assert payload.production_admission_receipt_id is None
+    assert payload.execution == FullCiExecution("full-ci", reason)
+    assert payload.fallback_reason == reason
+    metrics.full_ci_fallback(reason)
+    samples = prometheus_samples(metrics)
+    assert samples[("ci_coordinator_full_ci_fallbacks_total", (("reason", reason),))] == 1
+    assert samples[
+        (
+            "ci_coordinator_planning_unavailable_total",
+            (("reason", "authority_not_admitted"), ("stage", "authority")),
+        )
+    ] == (0 if reason == "operator_override" else 1)
 
 
 def test_execution_adapter_uses_the_caller_workflow_sha_not_the_called_workflow_sha() -> None:
@@ -522,6 +627,53 @@ def test_enforcing_plan_without_an_execution_projection_issues_signed_full_ci(
     assert reconciliation.calls == []
 
 
+@pytest.mark.parametrize("failing_step", ["prepare", "authorize"])
+def test_production_authority_exception_issues_signed_full_ci(
+    failing_step: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    verified = _verified_plan()
+    projected = make_execution_projection(verified, free_slots=2, now=NOW)
+    authority = _authority(verified)
+
+    async def fail_prepare(candidate: ProductionCandidateSubject) -> PreparedProductionAuthority:
+        del candidate
+        raise RuntimeError("authority storage unavailable")
+
+    def fail_authorize(prepared: PreparedProductionAuthority, subject: object) -> None:
+        del prepared, subject
+        raise RuntimeError("authority evidence unavailable")
+
+    if failing_step == "prepare":
+        monkeypatch.setattr(authority, "prepare", fail_prepare)
+    else:
+        monkeypatch.setattr(PreparedProductionAuthority, "authorize", fail_authorize)
+    metrics = RuntimeMetrics()
+    service = DynamicPlanService(
+        active_epochs=_ActiveEpochs(cast(ActiveConfigEpochSnapshot, object())),
+        candidates=_Candidates(verified),
+        issuer=_issuer(),
+        reconciliation=_Reconciliation(True),
+        capacity=_Capacity(_planning(projected)),
+        enforcement_authority=authority,
+        runtime_metrics=metrics,
+    )
+
+    result = asyncio.run(service.request_dynamic_plan(DynamicPlanCommand(_request(), _identity())))
+
+    assert isinstance(result, Issued)
+    assert isinstance(result.record.envelope.payload.execution, FullCiExecution)
+    assert result.record.envelope.payload.verified_plan_id is None
+    assert (
+        prometheus_samples(metrics)[
+            (
+                "ci_coordinator_planning_unavailable_total",
+                (("reason", "authority_not_admitted"), ("stage", "authority")),
+            )
+        ]
+        == 1
+    )
+
+
 def test_enforcing_fallback_keeps_exact_gate_when_only_capacity_is_unavailable() -> None:
     verified = _verified_plan()
     projected = make_execution_projection(verified, free_slots=2, now=NOW)
@@ -598,18 +750,21 @@ def test_plan_without_execution_or_reconciliation_consumer_skips_capacity() -> N
 def test_non_enforcing_fallback_registers_the_exact_workflow_gate() -> None:
     verified = _verified_plan()
     projected = make_execution_projection(verified, free_slots=2, now=NOW)
+    limits = FullCiJobLimits((("ci/full-ci", 60),), None)
     reconciliation = _Reconciliation(True)
     service = DynamicPlanService(
         active_epochs=_ActiveEpochs(cast(ActiveConfigEpochSnapshot, object())),
         candidates=_Candidates(verified),
         issuer=_RecordingIssuer(),
         reconciliation=reconciliation,
-        capacity=_Capacity(_planning(projected)),
+        capacity=_Capacity(replace(_planning(projected), job_limits=limits)),
     )
 
     asyncio.run(service.request_dynamic_plan(DynamicPlanCommand(_request(), _identity())))
 
     assert reconciliation.calls == [(True, (projected.target.provider_signal,))]
+    assert reconciliation.observed_omissions == [(OmittedSignalJobs("backend-tests", (), False),)]
+    assert reconciliation.job_limits == [limits]
 
 
 def test_native_non_enforcing_fallback_registers_its_declared_gate() -> None:
@@ -628,6 +783,63 @@ def test_native_non_enforcing_fallback_registers_its_declared_gate() -> None:
     asyncio.run(service.request_dynamic_plan(DynamicPlanCommand(_request(), identity)))
 
     assert reconciliation.calls == [(True, (projected.target.provider_signal,))]
+    assert reconciliation.observed_omissions == [(OmittedSignalJobs("backend-tests", (), True),)]
+
+
+@pytest.mark.parametrize(
+    ("foreign_profiles", "registered"),
+    [((), True), (("backend",), False)],
+    ids=["observed-workflow", "another-workflow"],
+)
+def test_fallback_registers_only_a_gate_that_measures_an_omission(
+    foreign_profiles: tuple[str, ...], registered: bool
+) -> None:
+    verified = _verified_plan(make_job_per_witness_catalog())
+    target = make_native_workflow_target(verified, foreign_profiles=foreign_profiles)
+    persistence = create_autospec(ReconciliationPersistence, instance=True, spec_set=True)
+    persistence.register_subject.side_effect = lambda subject, contract: SubjectRegistered(
+        ReconciliationSnapshot(subject, contract, 0, ())
+    )
+    metrics = RuntimeMetrics()
+    service = DynamicPlanService(
+        active_epochs=_ActiveEpochs(cast(ActiveConfigEpochSnapshot, object())),
+        candidates=_Candidates(verified),
+        issuer=_issuer(),
+        reconciliation=DurableReconciliationRegistrar(persistence, "c" * 64),
+        capacity=_Capacity(
+            ExecutionPlanningResult(target, TrustedExecutionProjection(target, None))
+        ),
+        runtime_metrics=metrics,
+    )
+
+    result = asyncio.run(
+        service.request_dynamic_plan(
+            DynamicPlanCommand(_request(), _identity(workflow_path=target.workflow_path))
+        )
+    )
+
+    assert isinstance(result, Issued)
+    assert isinstance(result.record.envelope.payload.execution, FullCiExecution)
+    assert persistence.register_subject.await_count == int(registered)
+    if registered:
+        contract = persistence.register_subject.await_args.args[1]
+        assert contract.provider_signals == (target.provider_signal,)
+        assert contract.candidate_evidence.omitted_signal_jobs == (
+            OmittedSignalJobs("backend-tests", (), False),
+        )
+    assert (
+        prometheus_samples(metrics).get(
+            (
+                "ci_coordinator_planning_unavailable_total",
+                (
+                    ("reason", "reconciliation_registration_unavailable"),
+                    ("stage", "reconciliation"),
+                ),
+            ),
+            0,
+        )
+        == 0
+    )
 
 
 def test_foreign_projected_workflow_cannot_issue_or_register_execution() -> None:
@@ -862,6 +1074,17 @@ class _RecordingAuthority:
         return None
 
 
+class _RejectedAuthority:
+    def __init__(self, result: ProductionAdmissionRejection | None) -> None:
+        self._result = result
+
+    async def prepare(
+        self, candidate: ProductionCandidateSubject
+    ) -> ProductionAdmissionRejection | None:
+        del candidate
+        return self._result
+
+
 def _authority(
     verified_plan: VerifiedPlan,
     projection: TrustedExecutionProjection | None = None,
@@ -879,33 +1102,54 @@ def _authority(
     )
 
 
-def _verified_plan() -> VerifiedPlan:
+def _verified_plan(catalog: ValidationCatalog | None = None) -> VerifiedPlan:
     planning_input = make_input(DiffFileChangeInput(path="docs/guide.md", status="modified"))
-    policy = make_policy()
+    policy = make_policy(catalog=catalog)
     candidate = plan(planning_input, policy)
     assert isinstance(candidate, DeterministicPlan)
     return verify(planning_input, policy, candidate)
 
 
 def _zero_selected_verified_plan() -> VerifiedPlan:
+    """Seal a value the verifier never issues: an admitted omission selects the graph check."""
+
     planning_input = make_input()
     catalog = make_catalog()
     policy = make_policy(
-        catalog=ValidationCatalog(
+        catalog=replace(
+            catalog,
             obligations=tuple(
                 replace(obligation, omit_allowed=True) for obligation in catalog.obligations
             ),
-            witnesses=catalog.witnesses,
-            execution_profiles=catalog.execution_profiles,
         )
     )
-    candidate = plan(planning_input, policy)
-    assert isinstance(candidate, DeterministicPlan)
-    verified = verify(planning_input, policy, candidate)
-    assert verified.selected_obligations == ()
-    assert verified.selected_witnesses == ()
-    assert verified.fallback.triggered is False
-    return verified
+    proof = _verified_plan().omitted_obligations[0].proof
+    candidate = _finalize_plan(
+        planning_input,
+        policy,
+        selected_obligations=(),
+        omitted_obligations=tuple(
+            OmittedObligation(
+                obligation.obligation_id,
+                obligation.required_witness_ids,
+                replace(proof, obligation_id=obligation.obligation_id),
+            )
+            for obligation in policy.catalog.obligations
+        ),
+        fallback=PlanFallback(policy.fallback_timeout_seconds, False, None),
+        evidence=(),
+    )
+    return make_verified_plan(
+        source_plan=candidate,
+        catalog=policy.catalog,
+        selected_obligations=(),
+        selected_witnesses=(),
+        omitted_obligations=candidate.omitted_obligations,
+        fallback=candidate.fallback,
+        deterministic_evidence=(),
+        verification_evidence=(),
+        agent_advice=None,
+    )
 
 
 def _request() -> PlanRequest:

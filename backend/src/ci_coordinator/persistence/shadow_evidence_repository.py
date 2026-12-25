@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ci_coordinator.persistence.canonical_row import CanonicalRowCodecError
 from ci_coordinator.persistence.errors import PersistenceInvariantViolation, StoreUnavailable
-from ci_coordinator.persistence.schema import shadow_evidence
+from ci_coordinator.persistence.schema import reconciliation_subjects, shadow_evidence
 from ci_coordinator.persistence.shadow_evidence_codec import (
     decode_shadow_evidence_row,
     encode_shadow_evidence_row,
@@ -22,6 +22,7 @@ from ci_coordinator.persistence.shadow_reconciliation_state_profile import (
     ShadowReconciliationStateProfile,
 )
 from ci_coordinator.shadow_mode import (
+    RepositoryShadowEvidence,
     ShadowEvidenceConflict,
     ShadowEvidenceDuplicate,
     ShadowEvidenceRecord,
@@ -78,21 +79,36 @@ class _PostgresShadowEvidenceRepository:
             self._mark_rollback_required()
             raise StoreUnavailable("shadow evidence persistence is unavailable") from error
 
-    async def list_records(self, profile_id: str) -> tuple[ShadowEvidenceRecord, ...]:
+    async def list_records(self, profile_id: str, repository_id: int) -> RepositoryShadowEvidence:
+        """List the records of one repository, whatever name it had when they were retained.
+
+        The event of a record is the reconciliation subject that owns the numeric identity.
+        """
         self._ensure_active()
         try:
             admitted_profile_id = validate_shadow_profile_id(profile_id, self._profile)
             result = await self._connection.execute(
                 select(shadow_evidence)
-                .where(shadow_evidence.c.profile_id == admitted_profile_id)
+                .join(
+                    reconciliation_subjects,
+                    reconciliation_subjects.c.subject_id == shadow_evidence.c.event,
+                )
+                .where(
+                    shadow_evidence.c.profile_id == admitted_profile_id,
+                    reconciliation_subjects.c.repository_id == repository_id,
+                )
                 .order_by(
                     shadow_evidence.c.repository,
                     shadow_evidence.c.event,
                     shadow_evidence.c.surface,
                 )
             )
-            return tuple(
-                decode_shadow_evidence_row(dict(row), self._profile) for row in result.mappings()
+            return RepositoryShadowEvidence(
+                repository_id,
+                tuple(
+                    decode_shadow_evidence_row(dict(row), self._profile)
+                    for row in result.mappings()
+                ),
             )
         except asyncio.CancelledError:
             self._mark_rollback_required()

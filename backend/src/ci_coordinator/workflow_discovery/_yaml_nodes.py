@@ -2,22 +2,30 @@
 
 from __future__ import annotations
 
-import math
-from collections.abc import Iterator
 from dataclasses import dataclass
 
 from ruamel.yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from ci_coordinator.kernel.canonical_json import MAX_SAFE_JSON_INTEGER
-from ci_coordinator.workflow_discovery._validation import require_text
+from ci_coordinator.workflow_discovery._validation import is_within_text_bound, require_text
 
+_INTEGER_TAG = "tag:yaml.org,2002:int"
+_FLOAT_TAG = "tag:yaml.org,2002:float"
 type YamlScalarValue = bool | int | float | str | None
-type YamlNode = YamlScalar | YamlSequence | YamlMapping
+type YamlNode = YamlScalar | YamlUnretainedNumber | YamlSequence | YamlMapping
 
 
 @dataclass(frozen=True, slots=True)
 class YamlScalar:
     value: YamlScalarValue
+    line: int
+    column: int
+
+
+@dataclass(frozen=True, slots=True)
+class YamlUnretainedNumber:
+    """A declared number that evidence cannot retain, so no projection may prove a value."""
+
     line: int
     column: int
 
@@ -44,7 +52,15 @@ class YamlMapping:
 
 def project_yaml_node(node: Node) -> YamlNode:
     if isinstance(node, ScalarNode):
-        return YamlScalar(_scalar_value(node), node.start_mark.line + 1, node.start_mark.column + 1)
+        line, column = node.start_mark.line + 1, node.start_mark.column + 1
+        if node.tag not in {_INTEGER_TAG, _FLOAT_TAG}:
+            return YamlScalar(_scalar_value(node), line, column)
+        number = _retained_number(node.tag, node.value)
+        return (
+            YamlUnretainedNumber(line, column)
+            if number is None
+            else YamlScalar(number, line, column)
+        )
     if isinstance(node, SequenceNode):
         return YamlSequence(
             tuple(project_yaml_node(item) for item in node.value),
@@ -87,23 +103,6 @@ def contains_expression(value: str) -> bool:
     return "${{" in value
 
 
-def walk_scalars(
-    node: YamlNode,
-    *,
-    skip_mapping_keys: frozenset[str] = frozenset(),
-) -> Iterator[YamlScalar]:
-    if isinstance(node, YamlScalar):
-        yield node
-        return
-    if isinstance(node, YamlSequence):
-        for item in node.items:
-            yield from walk_scalars(item, skip_mapping_keys=skip_mapping_keys)
-        return
-    for key, value in node.entries:
-        if key not in skip_mapping_keys:
-            yield from walk_scalars(value, skip_mapping_keys=skip_mapping_keys)
-
-
 def _scalar_value(node: ScalarNode) -> YamlScalarValue:
     if type(node.value) is not str:
         raise TypeError("YAML scalar value must be exact text")
@@ -117,17 +116,15 @@ def _scalar_value(node: ScalarNode) -> YamlScalarValue:
         if normalized not in {"true", "false"}:
             raise ValueError("YAML boolean is not canonical YAML 1.2")
         return normalized == "true"
-    if node.tag == "tag:yaml.org,2002:int":
-        integer = _parse_integer(value)
-        if abs(integer) > MAX_SAFE_JSON_INTEGER:
-            raise ValueError("YAML integer exceeds the JSON safe-integer range")
-        return integer
-    if node.tag == "tag:yaml.org,2002:float":
-        number = float(value.replace("_", ""))
-        if not math.isfinite(number) or abs(number) > MAX_SAFE_JSON_INTEGER:
-            raise ValueError("YAML number is not finite and safely bounded")
-        return number
     raise ValueError("YAML scalar tag is not admitted")
+
+
+def _retained_number(tag: str, value: str) -> int | float | None:
+    """Return a number within the JSON safe-integer range, or None for any other number."""
+    if not is_within_text_bound(value) or value.lstrip("+-").lower() in {".inf", ".nan"}:
+        return None
+    number = _parse_integer(value) if tag == _INTEGER_TAG else float(value.replace("_", ""))
+    return number if abs(number) <= MAX_SAFE_JSON_INTEGER else None
 
 
 def _parse_integer(value: str) -> int:

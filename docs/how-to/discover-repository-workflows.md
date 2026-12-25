@@ -42,10 +42,16 @@ discovery request.
 | Signal                        | Meaning                                                                                                                                              |
 |-------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `complete = true`             | Every admitted source terminated as one parsed workflow; it does not mean runtime behavior is proven.                                                |
-| `localGraphClosed = true`     | Every local reusable-workflow call resolved in the same snapshot without a cycle or depth violation.                                                 |
+| `localGraphClosed = true`     | Every declared call is known, and every local call resolved in the same snapshot to a `workflow_call` target without a cycle or limit violation.     |
 | Safety unknown                | A required effective or dynamic fact is not proven and cannot authorize reduced validation.                                                          |
-| `proposal.state = reviewable` | The observe-only source passed existing policy admission; it is not reviewed, registered, or active until the separate affirmative command succeeds. |
+| `proposal.state = reviewable` | The observe-only source passed existing policy admission. Discovery does not review, register, or activate it; the workbench shows when it is active. |
 | `proposal.state = blocked`    | No policy source exists; inspect blockers and diagnostics.                                                                                           |
+
+A local call with the resolution `missing` names a file that the commit does not
+contain. `not_analyzed` means that the file exists but could not be read or
+parsed; look up its path in **Explicit unknowns** for the cause. A job whose
+`uses` value is empty, not text or too long has no resolution, but it also keeps
+the graph open; **Explicit unknowns** lists it as `job.uses` with its location.
 
 A reviewable proposal also identifies the selected CI events and one stable
 provider signal. For a multi-job workflow, that signal is an admitted
@@ -56,6 +62,10 @@ workflow may publish a colliding provider signal. This proves static terminal
 topology and signal availability, not FullCI step semantics.
 
 Secret names are metadata. Secret values are never fetched or returned.
+A proven list contains every name that the declared expressions use, including
+expressions in scripts. `Unknown` means that a job passes the whole secrets
+context, computes a name or inherits all secrets of its caller; inspect that
+workflow before you decide which credentials it needs.
 
 ## Use The API
 
