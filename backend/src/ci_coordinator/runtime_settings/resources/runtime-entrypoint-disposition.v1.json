@@ -111,6 +111,17 @@
     },
     {
       "callerId": null,
+      "currentTarget": "ci-coordinator-capacity-qualification = ci_coordinator.capacity_qualification.cli:main",
+      "disposition": "non_runtime",
+      "kind": "python_console_script",
+      "memberIds": [
+        "ci-coordinator-capacity-qualification"
+      ],
+      "path": "backend/pyproject.toml",
+      "sourceId": "python.capacity-qualification.console"
+    },
+    {
+      "callerId": null,
       "currentTarget": "ci-coordinator-consumer-lab = ci_coordinator.consumer_contract_lab.bootstrap:main",
       "disposition": "non_runtime",
       "kind": "python_console_script",

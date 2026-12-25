@@ -162,7 +162,7 @@
         "backend/tests/integration/persistence/test_audit_persistence.py",
         "-q",
         "-k",
-        "readiness_requires_exact_migration_head"
+        "readiness_rejects_a_database_without_a_recorded_revision"
       ],
       "environment": { "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": "backend/src" }
     },
