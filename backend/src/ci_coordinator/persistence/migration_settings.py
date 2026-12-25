@@ -13,7 +13,7 @@ MIGRATION_DATABASE_DSN_ENV: Final = "CI_COORDINATOR_MIGRATION_DATABASE_DSN"
 MIGRATION_DATABASE_URL_PLACEHOLDER: Final = "postgresql+psycopg://invalid/ci_coordinator"
 MAX_MIGRATION_DATABASE_DSN_BYTES: Final = 4_096
 # The part that SQLAlchemy reads as scheme, user name and password.
-_SCHEME_AND_CREDENTIALS: Final = re.compile(r"[\w+]+://(?:[^:/]*(?::[^@]*)?@)?")
+_SCHEME_AND_CREDENTIALS: Final = re.compile(r"[\w+]++://(?:[^:/]*(?::[^@]*+)?@)?")
 
 
 def resolve_migration_database_url(
@@ -35,7 +35,8 @@ def resolve_migration_database_url(
         raise ValueError("migration database DSN is missing or invalid")
     # An unescaped "@" ends the password early. The rest would become a host, port or database name,
     # and connection errors print those.
-    if "@" in _SCHEME_AND_CREDENTIALS.sub("", candidate, count=1):
+    credentials = _SCHEME_AND_CREDENTIALS.match(candidate)
+    if "@" in candidate[credentials.end() if credentials else 0 :]:
         raise ValueError("migration database DSN is missing or invalid")
     try:
         url = make_url(candidate)
