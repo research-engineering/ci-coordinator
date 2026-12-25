@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from io import StringIO
+from itertools import pairwise
 from typing import cast
 from unittest.mock import Mock
 
@@ -125,6 +126,46 @@ async def test_each_item_receives_its_own_deadline(monkeypatch: pytest.MonkeyPat
                 assert completed == [1, 2]
             finally:
                 assert await worker.stop()
+
+
+async def test_locked_due_work_is_retried_after_a_short_pause_without_polling_empty_lanes() -> None:
+    loop = asyncio.get_running_loop()
+    calls = dict.fromkeys(HISTORY_WORK_LANES, 0)
+    attempts: list[float] = []
+    applied = asyncio.Event()
+
+    async def collect(lane: HistoryWorkLane, abort: asyncio.Event) -> HistoryItemOutcome:
+        calls[lane] += 1
+        if lane != "backfill" or applied.is_set():
+            return "none_due"
+        attempts.append(loop.time())
+        if len(attempts) < 3:
+            return "busy"
+        applied.set()
+        return "applied"
+
+    worker = _worker(collect)
+    async with asyncio.timeout(3):
+        await worker.start()
+        try:
+            await applied.wait()
+            waits = [later - earlier for earlier, later in pairwise(attempts)]
+            assert min(waits) >= 0.09
+            assert all(calls[lane] == 1 for lane in HISTORY_WORK_LANES if lane != "backfill")
+        finally:
+            assert await worker.stop()
+
+
+def test_busy_pause_is_jittered_within_its_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    bounds: list[int] = []
+
+    def draw(upper: int) -> int:
+        bounds.append(upper)
+        return 0 if len(bounds) == 1 else upper - 1
+
+    monkeypatch.setattr("secrets.randbelow", draw)
+    pauses = [history_collection_worker._busy_wait_seconds() for _ in range(2)]
+    assert pauses == [0.1, 0.5] and bounds == [401, 401]
 
 
 @pytest.mark.parametrize(

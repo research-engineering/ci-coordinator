@@ -136,9 +136,12 @@ def _snapshot_digest(jobs: tuple[WorkflowJobFact, ...]) -> str:
 
 
 def recorded_measurements(
-    *, independent: bool = False, attempt: AttemptIdentity = ATTEMPT
+    *,
+    independent: bool = False,
+    attempt: AttemptIdentity = ATTEMPT,
+    started_at: datetime | None = NOW + timedelta(minutes=1),
 ) -> RecordedAttemptEconomics:
-    facts = (job(attempt=attempt, delivery_id=None),)
+    facts = (job(attempt=attempt, started_at=started_at, delivery_id=None),)
     digest = hash_object(
         {"attempt": attempt.canonical_mapping(), "jobs": [facts[0].canonical_mapping()]}
     )

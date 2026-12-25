@@ -74,3 +74,40 @@ def application_routines_are_security_invoker_sync(connection: Connection) -> bo
         {"schema": APPLICATION_SCHEMA},
     )
     return result is True
+
+
+async def application_enforcement_is_active(connection: AsyncConnection) -> bool:
+    """Reject foreign owners, suspended triggers, and rewrite rules in the application schema."""
+    return await connection.run_sync(application_enforcement_is_active_sync)
+
+
+def application_enforcement_is_active_sync(connection: Connection) -> bool:
+    # Foreign keys are enforced by internal triggers, so this covers referential integrity too.
+    result = connection.scalar(
+        text(
+            "SELECT current_setting('session_replication_role') = 'origin' "
+            "AND NOT EXISTS ("
+            "SELECT 1 FROM pg_class AS relation "
+            "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
+            "WHERE namespace.nspname = :schema AND relation.relkind IN ('r', 'p') "
+            "AND relation.relowner <> namespace.nspowner"
+            ") AND NOT EXISTS ("
+            "SELECT 1 FROM pg_proc AS routine "
+            "JOIN pg_namespace AS namespace ON namespace.oid = routine.pronamespace "
+            "WHERE namespace.nspname = :schema AND routine.proowner <> namespace.nspowner"
+            ") AND NOT EXISTS ("
+            "SELECT 1 FROM pg_trigger AS trigger_metadata "
+            "JOIN pg_class AS relation ON relation.oid = trigger_metadata.tgrelid "
+            "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
+            "WHERE namespace.nspname = :schema "
+            "AND (trigger_metadata.tgenabled <> 'O' OR trigger_metadata.tgqual IS NOT NULL)"
+            ") AND NOT EXISTS ("
+            "SELECT 1 FROM pg_rewrite AS rule_metadata "
+            "JOIN pg_class AS relation ON relation.oid = rule_metadata.ev_class "
+            "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
+            "WHERE namespace.nspname = :schema AND relation.relkind IN ('r', 'p')"
+            ")"
+        ),
+        {"schema": APPLICATION_SCHEMA},
+    )
+    return result is True

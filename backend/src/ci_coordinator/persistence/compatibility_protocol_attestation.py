@@ -6,9 +6,17 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from ci_coordinator.persistence.catalog_observation import (
+    constraint_rows,
+    routine_rows,
+    trigger_rows,
+)
 from ci_coordinator.persistence.schema import APPLICATION_SCHEMA
 
 type ColumnFact = tuple[str, str, str, bool, str | None]
+
+_RELATIONS: Final = ("database_compatibility_capabilities", "database_compatibility_declarations")
+_IMMUTABILITY_ROUTINE: Final = "reject_compatibility_mutation"
 
 _EXPECTED_COMPATIBILITY_COLUMNS: Final[tuple[ColumnFact, ...]] = (
     (
@@ -65,48 +73,111 @@ _EXPECTED_COMPATIBILITY_COLUMNS: Final[tuple[ColumnFact, ...]] = (
     ),
 )
 
-_EXPECTED_COMPATIBILITY_CONSTRAINTS: Final[tuple[tuple[str, str, str, bool], ...]] = (
-    ("database_compatibility_capabilities", "ck_database_capability_descriptor_hash", "c", True),
-    ("database_compatibility_capabilities", "fk_database_capability_revision", "f", True),
-    ("database_compatibility_capabilities", "pk_database_compatibility_capability", "p", True),
-    (
-        "database_compatibility_declarations",
-        "ck_database_compatibility_declaration_hash",
-        "c",
-        True,
-    ),
-    (
-        "database_compatibility_declarations",
-        "ck_database_compatibility_generation_positive",
-        "c",
-        True,
-    ),
-    ("database_compatibility_declarations", "ck_database_compatibility_parent_shape", "c", True),
-    (
-        "database_compatibility_declarations",
-        "ck_database_compatibility_transition_kind",
-        "c",
-        True,
-    ),
-    ("database_compatibility_declarations", "fk_database_compatibility_parent_revision", "f", True),
-    ("database_compatibility_declarations", "pk_database_compatibility_declarations", "p", True),
-    ("database_compatibility_declarations", "uq_database_compatibility_revision", "u", True),
+_EXPECTED_COMPATIBILITY_CONSTRAINTS: Final = tuple(
+    (*identity, definition, False, False, True, True)
+    for identity, definition in (
+        (
+            ("database_compatibility_capabilities", "ck_database_capability_descriptor_hash", "c"),
+            "CHECK (descriptor_hash::text ~ '^[0-9a-f]{64}$'::text)",
+        ),
+        (
+            ("database_compatibility_capabilities", "fk_database_capability_revision", "f"),
+            "FOREIGN KEY (revision_id) REFERENCES "
+            "ci_coordinator.database_compatibility_declarations(revision_id) ON DELETE RESTRICT",
+        ),
+        (
+            ("database_compatibility_capabilities", "pk_database_compatibility_capability", "p"),
+            "PRIMARY KEY (revision_id, capability_id)",
+        ),
+        (
+            (
+                "database_compatibility_declarations",
+                "ck_database_compatibility_declaration_hash",
+                "c",
+            ),
+            "CHECK (declaration_hash::text ~ '^[0-9a-f]{64}$'::text)",
+        ),
+        (
+            (
+                "database_compatibility_declarations",
+                "ck_database_compatibility_generation_positive",
+                "c",
+            ),
+            "CHECK (generation >= 1)",
+        ),
+        (
+            ("database_compatibility_declarations", "ck_database_compatibility_parent_shape", "c"),
+            "CHECK (generation = 1 AND parent_revision_id IS NULL "
+            "AND transition_kind::text = 'bootstrap'::text "
+            "OR generation > 1 AND parent_revision_id IS NOT NULL "
+            "AND (transition_kind::text = ANY "
+            "(ARRAY['expand'::character varying, 'contract'::character varying]::text[])))",
+        ),
+        (
+            (
+                "database_compatibility_declarations",
+                "ck_database_compatibility_transition_kind",
+                "c",
+            ),
+            "CHECK (transition_kind::text = ANY (ARRAY['bootstrap'::character varying, "
+            "'expand'::character varying, 'contract'::character varying]::text[]))",
+        ),
+        (
+            (
+                "database_compatibility_declarations",
+                "fk_database_compatibility_parent_revision",
+                "f",
+            ),
+            "FOREIGN KEY (parent_revision_id) REFERENCES "
+            "ci_coordinator.database_compatibility_declarations(revision_id)",
+        ),
+        (
+            ("database_compatibility_declarations", "pk_database_compatibility_declarations", "p"),
+            "PRIMARY KEY (generation)",
+        ),
+        (
+            ("database_compatibility_declarations", "uq_database_compatibility_revision", "u"),
+            "UNIQUE (revision_id)",
+        ),
+    )
 )
 
-_EXPECTED_COMPATIBILITY_TRIGGERS: Final[tuple[tuple[str, str, str, str, bool], ...]] = (
+_EXPECTED_COMPATIBILITY_TRIGGERS: Final = tuple(
     (
-        "database_compatibility_capabilities",
-        "tr_database_compatibility_capabilities_immutable",
-        "ci_coordinator",
-        "reject_compatibility_mutation",
+        relation,
+        f"tr_{relation}_immutable",
+        _IMMUTABILITY_ROUTINE,
+        APPLICATION_SCHEMA,
         False,
-    ),
+        "O",
+        27,
+        True,
+        True,
+        0,
+        0,
+        "",
+        True,
+        True,
+        False,
+        False,
+    )
+    for relation in _RELATIONS
+)
+
+_EXPECTED_COMPATIBILITY_ROUTINES: Final = (
     (
-        "database_compatibility_declarations",
-        "tr_database_compatibility_declarations_immutable",
-        "ci_coordinator",
-        "reject_compatibility_mutation",
+        _IMMUTABILITY_ROUTINE,
+        "",
+        "trigger",
+        "plpgsql",
         False,
+        "v",
+        False,
+        False,
+        True,
+        None,
+        "BEGIN RAISE EXCEPTION 'database compatibility history is append-only' "
+        "USING ERRCODE = '42501'; END;",
     ),
 )
 
@@ -139,41 +210,9 @@ def compatibility_protocol_schema_matches_contract_sync(connection: Connection) 
     column_facts: tuple[ColumnFact, ...] = tuple(
         (row[0], row[1], row[2], row[3] is True, row[4]) for row in columns
     )
-    constraints = connection.execute(
-        text(
-            "SELECT relation.relname, conname, contype, convalidated "
-            "FROM pg_constraint "
-            "JOIN pg_class AS relation ON relation.oid = conrelid "
-            "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
-            "WHERE namespace.nspname = :schema "
-            "AND relation.relname IN "
-            "('database_compatibility_declarations', 'database_compatibility_capabilities') "
-            "AND contype <> 'n' ORDER BY 1, 2"
-        ),
-        {"schema": APPLICATION_SCHEMA},
-    )
-    constraint_facts = tuple(tuple(row) for row in constraints)
-    triggers = connection.execute(
-        text(
-            "SELECT relation.relname, trigger_metadata.tgname, function_namespace.nspname, "
-            "function_metadata.proname, function_metadata.prosecdef "
-            "FROM pg_trigger AS trigger_metadata "
-            "JOIN pg_class AS relation ON relation.oid = trigger_metadata.tgrelid "
-            "JOIN pg_namespace AS relation_namespace "
-            "ON relation_namespace.oid = relation.relnamespace "
-            "JOIN pg_proc AS function_metadata ON function_metadata.oid = trigger_metadata.tgfoid "
-            "JOIN pg_namespace AS function_namespace "
-            "ON function_namespace.oid = function_metadata.pronamespace "
-            "WHERE relation_namespace.nspname = :schema "
-            "AND relation.relname IN "
-            "('database_compatibility_declarations', 'database_compatibility_capabilities') "
-            "AND NOT trigger_metadata.tgisinternal ORDER BY 1, 2"
-        ),
-        {"schema": APPLICATION_SCHEMA},
-    )
-    trigger_facts = tuple(tuple(row) for row in triggers)
     return (
         column_facts == _EXPECTED_COMPATIBILITY_COLUMNS
-        and constraint_facts == _EXPECTED_COMPATIBILITY_CONSTRAINTS
-        and trigger_facts == _EXPECTED_COMPATIBILITY_TRIGGERS
+        and constraint_rows(connection, _RELATIONS) == _EXPECTED_COMPATIBILITY_CONSTRAINTS
+        and trigger_rows(connection, _RELATIONS) == _EXPECTED_COMPATIBILITY_TRIGGERS
+        and routine_rows(connection, (_IMMUTABILITY_ROUTINE,)) == _EXPECTED_COMPATIBILITY_ROUTINES
     )

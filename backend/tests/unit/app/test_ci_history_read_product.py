@@ -11,6 +11,7 @@ from ci_coordinator.app.ci_history_read import (
     HistoryReadResult,
 )
 from ci_coordinator.ci_economics.history_read import (
+    HistoryDetailView,
     HistoryReadPage,
     HistoryReadQuery,
     HistoryReadRejected,
@@ -18,6 +19,9 @@ from ci_coordinator.ci_economics.history_read import (
 from ci_coordinator.ci_economics.history_read_cursor import HistoryCursorCodec
 from ci_coordinator.ci_economics.history_retention_commands import (
     ApplyHistoryRetention,
+    HistoryRetentionEffect,
+    HistoryRetentionPreview,
+    HistoryRetentionResult,
     HistoryRetentionSelection,
 )
 
@@ -142,3 +146,60 @@ async def test_retention_reads_and_writes_recheck_exact_repository_authority(
         )
     )
     assert type(applied) is expected and not store.mock_calls
+
+
+async def test_retention_receipt_may_follow_unrelated_archive_growth() -> None:
+    authorizer, store = AsyncMock(), AsyncMock(spec=HistoryProductStore)
+    authorizer.allows_scope.return_value = True
+    service = CiHistoryReadService(
+        authorizer=authorizer,
+        store=store,
+        cursors=HistoryCursorCodec(b"test-only-archive-cursor-key-value"),
+    )
+    selection = HistoryRetentionSelection.model_validate(
+        {
+            "installationId": 101,
+            "repositoryId": 202,
+            "generation": 1,
+            "configurationRevision": 1,
+            "dataRevision": 5,
+            "defaultRevision": 1,
+            "importedThrough": ARCHIVE_TIME.isoformat(),
+            "action": "erase_details",
+            "keys": [{"workflowRunId": 303, "runAttempt": 1}],
+        }
+    )
+    detail = HistoryDetailView(
+        state="not_imported",
+        firstImportedAt=None,
+        expiresAt=None,
+        appliedPolicy=None,
+        policySource=None,
+        policyRevision=None,
+        content="not_imported",
+    )
+    preview = HistoryRetentionPreview(
+        selection=selection,
+        effects=(
+            HistoryRetentionEffect(
+                key=selection.keys[0],
+                before=detail,
+                after=detail,
+                payloadBytes=0,
+                deletePayload=False,
+            ),
+        ),
+        releasedBytes=0,
+        deletedDetails=0,
+    )
+    command = ApplyHistoryRetention(
+        selection=selection,
+        reviewedDigest=preview.review_digest,
+        operationId="apply",
+        actor="operator",
+    )
+    receipt = HistoryRetentionResult(
+        outcome="committed", operationId="apply", preview=preview, dataRevision=9
+    )
+    store.apply_retention.return_value = receipt
+    assert await service.apply(command) == receipt

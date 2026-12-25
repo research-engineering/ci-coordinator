@@ -94,6 +94,27 @@ class ProviderRunDiscoveryPage:
 
 
 @dataclass(frozen=True, slots=True)
+class DiscoveryPageBeyondPopulation:
+    """An empty later page of a window that lost runs since its previous page was read."""
+
+    scope: RepositoryScope
+    window: RunDiscoveryWindow
+    page_number: int
+    provider_total: int
+
+    def __post_init__(self) -> None:
+        if type(self.scope) is not RepositoryScope or type(self.window) is not RunDiscoveryWindow:
+            raise TypeError("page beyond population requires exact scope and window")
+        if type(self.page_number) is not int or not 2 <= self.page_number <= MAX_DISCOVERY_PAGES:
+            raise ValueError("only a later bounded page can lie beyond its population")
+        if (
+            type(self.provider_total) is not int
+            or not 0 <= self.provider_total < (self.page_number - 1) * DISCOVERY_PAGE_SIZE
+        ):
+            raise ValueError("page beyond population requires a smaller provider total")
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderObservationPage:
     page: ProviderRunDiscoveryPage
     workflow_ids: tuple[int, ...]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
@@ -152,4 +153,18 @@ def _provision_runtime_principal(database_url: str) -> None:
                         sql.Literal(RUNTIME_PASSWORD),
                     )
                 )
+        wait_for_runtime_role_drain(database_url)
         apply_runtime_principal_access(connection, RUNTIME_ROLE)
+
+
+def wait_for_runtime_role_drain(database_url: str) -> None:
+    """Outlast the backends of closed connections, which PostgreSQL ends asynchronously."""
+    deadline = time.monotonic() + 5
+    with psycopg.connect(to_psycopg_connection_string(database_url), autocommit=True) as observer:
+        while observer.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+            "WHERE datname = current_database() AND usename = %s)",
+            (RUNTIME_ROLE,),
+        ).fetchone() != (False,):
+            assert time.monotonic() < deadline, "a runtime role session is still open"
+            time.sleep(0.01)

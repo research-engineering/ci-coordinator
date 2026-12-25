@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 from io import StringIO
 from types import TracebackType
@@ -21,7 +22,7 @@ from ci_coordinator.audit_replay.replay import (
     AuditEventIdReplayFilter,
     SubjectAuditReplayFilter,
 )
-from ci_coordinator.persistence.errors import PersistenceInvariantViolation
+from ci_coordinator.persistence.errors import PersistenceInvariantViolation, StoreUnavailable
 from ci_coordinator.replay_cli import (
     ReplayCliConfigurationError,
     ReplayCommand,
@@ -265,9 +266,26 @@ def test_non_empty_replay_uses_two_bounded_passes_over_one_frozen_epoch() -> Non
     ]
 
 
-def test_second_pass_failure_publishes_no_partial_replay_document() -> None:
+@pytest.mark.parametrize(
+    ("change", "expected_exit_code", "expected_code"),
+    [
+        ("damaged event", 4, "persisted_audit_invalid"),
+        ("replaced event", 4, "persisted_audit_invalid"),
+        ("missing event", 4, "persisted_audit_invalid"),
+        ("unavailable store", 2, "configuration_or_storage_failure"),
+    ],
+)
+def test_second_pass_failure_publishes_no_partial_replay_document(
+    change: str, expected_exit_code: int, expected_code: str
+) -> None:
     engine = _FakeEngine()
-    repository = _ChangingSecondPassRepository(_valid_events(1))
+    second_passes: dict[str, tuple[AuditEventRecord, ...] | Exception] = {
+        "damaged event": (replace(_valid_event(), payload_hash="0" * 64),),
+        "replaced event": _valid_events(1, accepted=False),
+        "missing event": (),
+        "unavailable store": StoreUnavailable("private storage evidence"),
+    }
+    repository = _ChangingSecondPassRepository((_valid_event(),), second_passes[change])
     unit_of_work_factory = _FakeUnitOfWorkFactory(repository)
     stdout = StringIO()
     stderr = StringIO()
@@ -282,12 +300,38 @@ def test_second_pass_failure_publishes_no_partial_replay_document() -> None:
         )
     )
 
-    assert exit_code == 2
+    assert exit_code == expected_exit_code
     assert stdout.getvalue() == ""
-    assert stderr.getvalue() == '{"code":"configuration_or_storage_failure"}\n'
+    assert stderr.getvalue() == f'{{"code":"{expected_code}"}}\n'
     assert len(unit_of_work_factory.units) == 2
     assert all(unit.exited for unit in unit_of_work_factory.units)
     assert engine.disposed
+
+
+def test_retained_receipt_reveals_a_removed_or_rewritten_newest_record() -> None:
+    original = _valid_events(5)
+    receipt = json.loads(_run(("--all",), original[:3])[1])["ledger"]
+    assert receipt == {
+        "valid": True,
+        "totalEvents": 3,
+        "lastEventHash": original[2].event_hash,
+    }
+    newest_retained = ("--audit-event-id", f"audit_{receipt['lastEventHash'][:32]}")
+
+    exit_code, stdout, *_ = _run(newest_retained, original)
+    compared = json.loads(stdout)
+    assert exit_code == 0
+    assert [(event["eventHash"], event["sequence"]) for event in compared["events"]] == [
+        (receipt["lastEventHash"], receipt["totalEvents"])
+    ]
+    assert compared["ledger"]["totalEvents"] == 5
+
+    for changed in (original[:2], _valid_events(5, accepted=False)):
+        # The shorter or rewritten chain is valid by itself; only the receipt shows the change.
+        assert _run(("--all",), changed)[0] == 0
+        exit_code, stdout, *_ = _run(newest_retained, changed)
+        assert exit_code == 3
+        assert json.loads(stdout)["status"] == "not-found"
 
 
 def test_replay_entrypoint_rejects_an_unsupported_interpreter_before_parsing(
@@ -395,6 +439,14 @@ class _FakeAuditEventRepository:
 
 
 class _ChangingSecondPassRepository(_FakeAuditEventRepository):
+    def __init__(
+        self,
+        records: tuple[AuditEventRecord, ...],
+        second_pass: tuple[AuditEventRecord, ...] | Exception,
+    ) -> None:
+        super().__init__(records)
+        self._second_pass = second_pass
+
     async def load_page(
         self,
         *,
@@ -407,9 +459,11 @@ class _ChangingSecondPassRepository(_FakeAuditEventRepository):
             through_sequence=through_sequence,
             limit=limit,
         )
-        if len(self.page_requests) == 2:
-            return (replace(page[0], payload_hash="0" * 64),)
-        return page
+        if len(self.page_requests) != 2:
+            return page
+        if isinstance(self._second_pass, Exception):
+            raise self._second_pass
+        return self._second_pass
 
 
 class _FakeUnitOfWork:
@@ -447,7 +501,7 @@ def _valid_event() -> AuditEventRecord:
     return _valid_events(1)[0]
 
 
-def _valid_events(count: int) -> tuple[AuditEventRecord, ...]:
+def _valid_events(count: int, *, accepted: bool = True) -> tuple[AuditEventRecord, ...]:
     events: list[AuditEventRecord] = []
     previous: AuditEventRecord | None = None
     for index in range(count):
@@ -459,7 +513,7 @@ def _valid_events(count: int) -> tuple[AuditEventRecord, ...]:
                 event_type="dynamic-ci-plan.verified",
                 created_at="2026-07-15T00:00:00.000Z",
                 actor="test-suite",
-                payload={"accepted": True, "index": index},
+                payload={"accepted": accepted, "index": index},
             ),
             previous,
         )

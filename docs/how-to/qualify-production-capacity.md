@@ -2,7 +2,7 @@
 
 Status: owner-run how-to
 
-Last updated: 2026-08-22
+Last updated: 2026-12-24
 
 ## Outcome
 
@@ -39,23 +39,35 @@ no weaker.
 
 The service owner and platform owner must approve finite values for:
 
-| Budget                | Required measurement                                                                                                                      |
-|-----------------------|-------------------------------------------------------------------------------------------------------------------------------------------|
-| HTTP admission        | offered rate, admitted rate, rejection rate, latency percentiles, retained bytes                                                          |
-| Webhook normalization | body-size distribution, worker occupancy, busy rejection, CPU time, parent-side process-serialization latency, event-loop heartbeat delay |
-| GitHub transport      | exchange concurrency, credential refresh wait, provider rate response                                                                     |
-| Reconciliation        | subjects per round, round duration, retry delay, stale work count                                                                         |
-| PostgreSQL            | transaction rate, lock wait, pool occupancy, query latency, storage growth                                                                |
-| Audit and history     | rows per day, bytes per row, replay throughput, retention horizon                                                                         |
-| Shutdown              | in-flight requests, drain duration, cleanup duration, forced termination count                                                            |
+| Budget                | Metrics in the signed receipt                                                                                                                                                                                                                                                                               | Kept only with the raw evidence                                           |
+|-----------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------|
+| HTTP admission        | `request-latency-p999-microseconds`, `readiness-latency-p999-microseconds`, `retained-request-body-bytes`, `transient-request-body-bytes`, `frontend-response-memory-bytes`                                                                                                                                 | offered, admitted, and rejection rate; other latency percentiles          |
+| Webhook normalization | `webhook-normalization-cpu-p999-microseconds`, `webhook-parent-serialization-p999-microseconds`, `event-loop-delay-p999-microseconds`                                                                                                                                                                       | body-size distribution, worker occupancy, busy rejection                  |
+| GitHub transport      | `provider-bulkhead-wait-p999-microseconds`, `full-ci-fallback-microseconds`                                                                                                                                                                                                                                 | exchange concurrency, credential refresh wait, provider rate response     |
+| Reconciliation        | `reconciliation-round-microseconds`, `reconciliation-stale-work-count`                                                                                                                                                                                                                                      | subjects per round, retry delay                                           |
+| PostgreSQL            | `database-query-p999-microseconds`, `database-lock-wait-p999-microseconds`, `database-pool-wait-p999-microseconds`, `database-storage-bytes`                                                                                                                                                                | transaction rate, pool occupancy, storage growth outside the audit ledger |
+| Audit and history     | `audit-live-row-count`, `audit-live-data-bytes`, `audit-growth-bytes-per-day`, `audit-key-binding-count`, `audit-wal-bytes`, `audit-quarantine-bytes`, `audit-backup-bytes`, `audit-backup-microseconds`, `audit-restore-microseconds`, `audit-replay-microseconds`, `audit-replay-temporary-storage-bytes` | rows per day, replay throughput, retention horizon                        |
+| Process and shutdown  | `process-resident-memory-bytes`, `shutdown-microseconds`, `forced-termination-count`, `safety-invariant-violation-count`                                                                                                                                                                                    | in-flight requests at the stop signal, cleanup duration                   |
+
+The packaged profile fixes the middle column: a receipt with another metric is
+rejected, so a budget from the last column cannot be part of the verdict. Bind
+those values through the workload, retention, and provider-capacity policy
+digests and review them separately.
+
+The profile also fixes a minimum sample count for each metric. A 99.9th
+percentile needs 2995 independent samples: with fewer, even the largest sample
+is below the true percentile in more than 5 percent of runs. The other metrics
+are totals, maxima, or single durations and need one sample. A receipt with
+fewer samples is `not_qualified`, and an admitted result reports every count.
 
 Each budget requires an alert threshold strictly below the hard resource limit.
 An unspecified limit is an unresolved obligation, not an infinite budget.
 
 ## Exercise The Envelope
 
-1. Restore a production-shaped database snapshot containing the approved
-   retention horizon and synthetic non-secret payloads.
+1. [Restore](deploy-container.md#10-back-up-and-restore-the-database) a
+   production-shaped database snapshot containing the approved retention horizon
+   and synthetic non-secret payloads.
 2. Start the exact immutable artifact with the frozen deployment topology.
 3. Replay a workload that covers ordinary, burst, maximum-body, provider-slow,
    database-contention, reconciliation-backlog, and shutdown-under-load cases.
@@ -88,7 +100,7 @@ and end instants, and the complete acceptance identity. The measurement
 completion time is `observedAt`; it must not follow receipt issuance. Derive the
 conclusion from those artifacts in a separate canonical Ed25519-signed receipt
 whose metric domain exactly equals the packaged
-`capacity-qualification-profile.v1.json` domain.
+`capacity-qualification-profile.v2.json` domain.
 
 ```text
 CapacityQualified
@@ -102,6 +114,38 @@ Any timeout, missing sample, truncated output, identity mismatch, or unexplained
 error makes the result `UNPROVEN`. Local unit tests, static analysis, and a
 successful smoke deployment are necessary witnesses but are not capacity
 evidence.
+
+## Check The Receipt
+
+The deployment owner pins the expected epoch independently of the signer, in a
+file with exactly these keys. `identity` has the same keys as the `identity` of
+the receipt:
+
+```json
+{
+  "budgetSetDigest": "<sha256 of the approved budget set>",
+  "identity": { "artifactDigest": "sha256:...", "environmentId": "..." },
+  "schemaVersion": "ci-coordinator-capacity-expectation/v1"
+}
+```
+
+Check a received envelope against it, for example in the runtime image:
+
+```sh
+ci-coordinator-capacity-qualification \
+  --receipt capacity-envelope.json \
+  --public-key capacity-signer.pem \
+  --key-id <expected key id> \
+  --expectation capacity-expectation.json
+```
+
+The command reads only these files and prints one JSON line. Exit code `0`
+means `qualified` and gives the digest of the envelope and the sample count of
+every metric. Exit code `2` gives a fixed code: `not_qualified` for the receipt
+or `rejected` for an unusable argument, key, or expectation file. A key file
+without an Ed25519 public key is `public_key_invalid`;
+`capacity_signature_invalid` means that the supplied key did not sign the
+receipt.
 
 The current repository supplies an offline decoder and verifier, not a private
 key, measurement producer, signer service, or runtime startup integration. A

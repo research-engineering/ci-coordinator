@@ -5,10 +5,10 @@ from typing import Any
 
 import pytest
 from ci_economics.archive_factories import ARCHIVE_TIME, archived_job, archived_statistics
-from sqlalchemy import func, literal, update
+from sqlalchemy import Text, cast, func, literal, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
-from sqlalchemy.sql.selectable import Select
+from sqlalchemy.sql.selectable import CTE, Select
 
 from ci_coordinator.ci_economics.analytics_configuration import (
     ConfigurePurposeSettings,
@@ -538,10 +538,10 @@ def test_sql_limit_overflow_does_not_execute_the_daily_projection(
     import ci_coordinator.persistence.ci_history_analytics_snapshot as snapshot
 
     def guarded_daily(
-        query: AnalyticsQuery, mapping: PurposeMapping | None
+        query: AnalyticsQuery, mapping: PurposeMapping | None, attempts: CTE
     ) -> Select[tuple[object, ...]]:
         execution_time_zero = func.random(0, 0)
-        return queries.analytics_daily(query, mapping).add_columns(
+        return queries.analytics_daily(query, mapping, attempts).add_columns(
             (literal(1) / execution_time_zero).label("must_not_execute")
         )
 
@@ -567,6 +567,46 @@ def test_sql_limit_overflow_does_not_execute_the_daily_projection(
                     await store.read_analytics(_query())
                 assert isinstance(failure.value.__cause__, DBAPIError)
                 assert getattr(failure.value.__cause__.orig, "sqlstate", None) == "22012"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_statement_timeout_reports_the_query_budget_instead_of_an_outage(
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ci_coordinator.persistence.ci_history_analytics as adapter
+    import ci_coordinator.persistence.ci_history_analytics_snapshot as snapshot
+
+    async def shortened(
+        connection: AsyncConnection, query: PurposeSettingsQuery
+    ) -> PurposeSettingsSnapshot:
+        setting = select(func.current_setting("statement_timeout"))
+        assert await connection.scalar(setting) == "5s"
+        await connection.execute(select(func.set_config("statement_timeout", "200", True)))
+        return await load_purpose_settings(connection, query)
+
+    def slow(query: AnalyticsQuery, mapping: PurposeMapping | None) -> Select[tuple[object, ...]]:
+        rows = snapshot.analytics_snapshot_rows(query, mapping)
+        return rows.add_columns(cast(func.pg_sleep(30), Text).label("slow"))
+
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        store = TransactionalHistoryAnalyticsStore(lambda: PostgresPurposeUnitOfWork(engine))
+        try:
+            await _seed(engine, (_record(1),))
+            with monkeypatch.context() as patch:
+                # noinspection PyUnresolvedReferences
+                patch.setattr(adapter, "load_purpose_settings", shortened)
+                # noinspection PyUnresolvedReferences
+                patch.setattr(adapter, "analytics_snapshot_rows", slow)
+                assert await store.read_analytics(_query()) == AnalyticsUnavailable(
+                    reason="query_budget_exceeded"
+                )
+            recovered = await store.read_analytics(_query())
+            assert not isinstance(recovered, AnalyticsUnavailable)
         finally:
             await engine.dispose()
 

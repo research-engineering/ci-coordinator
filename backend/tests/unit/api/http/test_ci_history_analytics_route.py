@@ -55,7 +55,7 @@ def test_typed_wire_contract_and_exact_query_reach_the_authorized_use_case() -> 
         response = client.get(PATH + QUERY)
         schema = client.get("/openapi.json").json()
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
-    assert response.json()["report"]["schemaVersion"] == "ci-history-analytics/v1"
+    assert response.json()["report"]["schemaVersion"] == "ci-history-analytics/v2"
     assert response.json()["report"]["buckets"][0]["observedRunnerMs"] == 30000
     assert response.json()["report"]["providerCoverage"] == "unknown"
     use_case.read.assert_awaited_once_with(actor=human_principal().actor_id, query=query)

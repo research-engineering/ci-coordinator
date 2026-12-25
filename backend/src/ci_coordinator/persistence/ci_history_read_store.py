@@ -197,9 +197,10 @@ async def read_history(
         return HistoryReadRejected("dataset_fenced")
     if dataset.generation != query.generation:
         return HistoryReadRejected("stale_cursor")
+    # Newly archived rows cannot invalidate an ordered key, so later data revisions continue.
     if cursor is not None and (
         cursor.configuration_revision != dataset.configuration_revision
-        or cursor.data_revision != dataset.data_revision
+        or cursor.data_revision > dataset.data_revision
         or not cursor.observed_at <= now < cursor.observed_at + timedelta(minutes=20)
     ):
         return HistoryReadRejected("stale_cursor")

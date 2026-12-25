@@ -5,6 +5,10 @@ import os
 from alembic import context
 from sqlalchemy import engine_from_config, pool, text
 
+from ci_coordinator.persistence.compatibility_fence import (
+    CLEAR_TRANSACTION_TIMEOUT_SQL,
+    FIXED_TRANSACTION_SETTINGS_SQL,
+)
 from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
 from ci_coordinator.persistence.migration_settings import (
     config_parser_url,
@@ -31,13 +35,17 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
         hide_parameters=True,
     )
-    with connectable.connect() as connection:
-        profile = load_bundled_profile()
+    profile = load_bundled_profile()
+    with connectable.connect() as raw_connection:
+        connection = raw_connection.execution_options(isolation_level=profile.isolation_level)
         with connection.begin():
+            effective_isolation = connection.scalar(text("SHOW transaction_isolation"))
+            if effective_isolation != profile.isolation_expected_value:
+                raise RuntimeError("database migration transaction is not READ COMMITTED")
+            connection.execute(text(CLEAR_TRANSACTION_TIMEOUT_SQL))
             connection.execute(
                 text(
-                    "SELECT pg_catalog.set_config('search_path', "
-                    "'pg_catalog', true), "
+                    f"SELECT {FIXED_TRANSACTION_SETTINGS_SQL}, "
                     "pg_catalog.set_config('lock_timeout', :lock_timeout, true), "
                     "pg_catalog.set_config('statement_timeout', :statement_timeout, true), "
                     "pg_catalog.set_config('transaction_timeout', :transaction_timeout, true)"

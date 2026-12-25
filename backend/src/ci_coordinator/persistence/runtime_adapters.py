@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 
 from ci_coordinator.config_control import RepositoryScope, ValidatedEpochDraft
 from ci_coordinator.config_epochs import (
@@ -76,7 +77,9 @@ from ci_coordinator.shadow_mode import (
 type ConfigEpochUnitOfWorkFactory = Callable[[], PostgresConfigEpochUnitOfWork]
 type IngressUnitOfWorkFactory = Callable[[], PostgresIngressIssuanceUnitOfWork]
 type WebhookUnitOfWorkFactory = Callable[[], PostgresWebhookIngestionUnitOfWork]
-type ShadowUnitOfWorkFactory = Callable[[], PostgresShadowReconciliationUnitOfWork]
+type ShadowUnitOfWorkFactory = Callable[
+    [], AbstractAsyncContextManager[PostgresShadowReconciliationUnitOfWork]
+]
 
 
 class TransactionalConfigEpochResolver:

@@ -25,10 +25,15 @@ class ObservationWorkflowChoice:
 
     def __post_init__(self) -> None:
         positive_id(self.workflow_id, "workflow ID")
-        for value, limit in ((self.name, 256), (self.path, 1024), (self.state, 64)):
+        # The provider lists some workflows without a path. The path is display text only.
+        for value, limit, blank in (
+            (self.name, 256, False),
+            (self.path, 1024, True),
+            (self.state, 64, False),
+        ):
             if (
                 type(value) is not str
-                or not value.strip()
+                or not (blank or value.strip())
                 or len(value) > limit
                 or any(ord(character) < 32 or ord(character) == 127 for character in value)
             ):

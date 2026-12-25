@@ -15,11 +15,13 @@ class CapacityMetricDefinition:
     metric_id: str
     unit: CapacityMetricUnit
     comparison: CapacityMetricComparison
+    minimum_sample_count: int
 
     def to_mapping(self) -> dict[str, object]:
         return {
             "comparison": self.comparison,
             "metricId": self.metric_id,
+            "minimumSampleCount": self.minimum_sample_count,
             "unit": self.unit,
         }
 
@@ -79,7 +81,7 @@ class CapacityQualificationProfile:
 def _load_profile() -> CapacityQualificationProfile:
     content = (
         files(__package__)
-        .joinpath("resources", "capacity-qualification-profile.v1.json")
+        .joinpath("resources", "capacity-qualification-profile.v2.json")
         .read_bytes()
     )
     try:
@@ -114,14 +116,18 @@ def _load_profile() -> CapacityQualificationProfile:
     except (KeyError, StrictJsonError, TypeError, ValueError) as error:
         raise RuntimeError("capacity qualification profile is invalid") from error
     if (
-        profile.schema_version != 1
-        or profile.profile_id != "ci-coordinator-capacity-qualification/v1"
+        profile.schema_version != 2
+        or profile.profile_id != "ci-coordinator-capacity-qualification/v2"
         or profile.receipt_schema != "ci-coordinator-capacity-receipt/v1"
         or profile.envelope_schema != "ci-coordinator-capacity-envelope/v1"
         or profile.algorithm != "Ed25519"
         or tuple(metric_id for metric_id, _ in profile.fixed_budgets)
         != ("forced-termination-count", "safety-invariant-violation-count")
         or not {metric_id for metric_id, _ in profile.fixed_budgets}.issubset(profile.metric_ids)
+        or any(
+            metric.minimum_sample_count > profile.limits.maximum_sample_count
+            for metric in profile.metrics
+        )
         or not profile.non_claims
     ):
         raise RuntimeError("capacity qualification profile identity is invalid")
@@ -163,7 +169,7 @@ def _metrics(value: object) -> tuple[CapacityMetricDefinition, ...]:
         raise ValueError("capacity profile requires metrics")
     metrics: list[CapacityMetricDefinition] = []
     for item in value:
-        record = _exact_object(item, {"comparison", "metricId", "unit"})
+        record = _exact_object(item, {"comparison", "metricId", "minimumSampleCount", "unit"})
         comparison = _text(record["comparison"], "metric comparison")
         unit = _text(record["unit"], "metric unit")
         if comparison != "lte" or unit not in {"bytes", "bytes-per-day", "count", "microseconds"}:
@@ -173,6 +179,9 @@ def _metrics(value: object) -> tuple[CapacityMetricDefinition, ...]:
                 metric_id=_text(record["metricId"], "metric id"),
                 unit=cast(CapacityMetricUnit, unit),
                 comparison=cast(CapacityMetricComparison, comparison),
+                minimum_sample_count=_positive_integer(
+                    record["minimumSampleCount"], "minimum sample count"
+                ),
             )
         )
     metric_ids = tuple(metric.metric_id for metric in metrics)

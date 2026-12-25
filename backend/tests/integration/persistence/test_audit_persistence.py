@@ -422,7 +422,7 @@ def test_readiness_rejects_corrupt_chain_and_missing_head(
                     {"payload": b'{"value":1}', "digest": b"x" * 32},
                 )
             invalid_digest = await check_database_readiness(runtime_engine, ALEMBIC_CONFIG_PATH)
-            assert invalid_digest == type(invalid_digest)(False, "store_unavailable_or_invalid")
+            assert invalid_digest == type(invalid_digest)(False, "audit_chain_invalid")
             async with migration_engine.begin() as connection:
                 await connection.execute(
                     text("UPDATE ci_coordinator.audit_events SET idempotency_key_digest = :digest"),
@@ -559,7 +559,7 @@ def test_database_constraints_reject_malformed_hash(
     asyncio.run(scenario())
 
 
-def test_readiness_requires_exact_migration_head(
+def test_readiness_rejects_a_database_without_a_recorded_revision(
     postgres_database_url: str,
     runtime_postgres_database_url: str,
 ) -> None:
@@ -575,14 +575,14 @@ def test_readiness_requires_exact_migration_head(
     command.stamp(config, "base", purge=True)
     try:
 
-        async def behind() -> None:
+        async def unversioned() -> None:
             engine = create_postgres_engine(runtime_postgres_database_url)
             result = await check_database_readiness(engine, ALEMBIC_CONFIG_PATH)
             await engine.dispose()
             assert not result.ready
             assert result.reason == "database_compatibility_invalid"
 
-        asyncio.run(behind())
+        asyncio.run(unversioned())
     finally:
         command.stamp(config, "head", purge=True)
 

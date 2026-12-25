@@ -33,8 +33,12 @@ from ci_coordinator.integrations.github._routes import (
     workflow_run_attempt_path,
 )
 from ci_coordinator.integrations.github.actions_client import ActionsClient
-from ci_coordinator.integrations.github.app_transport_profile import GITHUB_API_VERSION
+from ci_coordinator.integrations.github.app_transport_profile import (
+    GITHUB_API_VERSION,
+    GITHUB_MAXIMUM_RESPONSE_BODY_BYTES,
+)
 from ci_coordinator.integrations.github.ci_economics_admission import (
+    MAX_ECONOMICS_RESPONSE_BYTES,
     bound_economics_response,
     load_economics_repository,
 )
@@ -221,9 +225,13 @@ class GitHubHistoryProvider:
                 api_version=self._api_version,
                 query=page.query(),
                 paginated=True,
+                maximum_bytes=GITHUB_MAXIMUM_RESPONSE_BODY_BYTES,
             )
             if isinstance(body, ProviderAttemptDeferred):
                 return body
+            if len(body) > MAX_ECONOMICS_RESPONSE_BYTES:
+                # The page is authentic but too large to decode: the population is capped.
+                return total, tuple(jobs[key] for key in sorted(jobs)), None
             if not isinstance(outcome, (GitHubSuccess, GitHubIncomplete)):
                 return ProviderAttemptDeferred("provider_unavailable")
             decoded = decode_history_job_page(body, cursor, head_sha=header.attempt.head_sha)
@@ -316,6 +324,6 @@ def _bound_not_found(
         and response.api_version == api_version
         and response.status == 404
         and type(response.body) is bytes
-        and len(response.body) <= 1_048_576
+        and len(response.body) <= MAX_ECONOMICS_RESPONSE_BYTES
         and terminal_pagination(response.pagination)
     )

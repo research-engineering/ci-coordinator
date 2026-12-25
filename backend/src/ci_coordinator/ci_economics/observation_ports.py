@@ -3,7 +3,11 @@ from datetime import datetime
 from typing import Literal, Protocol
 
 from ci_coordinator.ci_economics._observation_values import utc_time
-from ci_coordinator.ci_economics.discovery import ProviderObservationPage, RunDiscoveryWindow
+from ci_coordinator.ci_economics.discovery import (
+    DiscoveryPageBeyondPopulation,
+    ProviderObservationPage,
+    RunDiscoveryWindow,
+)
 from ci_coordinator.ci_economics.observation import ObservationSnapshot
 from ci_coordinator.ci_economics.observation_commands import (
     ConfigureObservation,
@@ -153,4 +157,4 @@ class ObservationProvider(Protocol):
         window: RunDiscoveryWindow,
         *,
         page_number: int,
-    ) -> ProviderObservationPage | ProviderAttemptDeferred: ...
+    ) -> ProviderObservationPage | DiscoveryPageBeyondPopulation | ProviderAttemptDeferred: ...

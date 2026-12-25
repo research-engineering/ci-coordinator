@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from importlib.resources import files
 from pathlib import Path
 
 import pytest
 
+from ci_coordinator.ci_economics import load_bundled_ci_economics_profile
 from ci_coordinator.persistence.compatibility_profile import (
     PROFILE_RESOURCE_NAME,
     PROFILE_SHA256,
@@ -13,6 +15,23 @@ from ci_coordinator.persistence.compatibility_profile import (
     load_bundled_profile,
     parse_profile,
 )
+from ci_coordinator.persistence.runtime_state_profile import load_bundled_runtime_state_profile
+from ci_coordinator.persistence.shadow_reconciliation_state_profile import (
+    load_bundled_shadow_reconciliation_state_profile,
+)
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        load_bundled_profile,
+        load_bundled_runtime_state_profile,
+        load_bundled_shadow_reconciliation_state_profile,
+        load_bundled_ci_economics_profile,
+    ],
+)
+def test_pinned_profile_is_admitted_once_per_process(load: Callable[[], object]) -> None:
+    assert load() is load()
 
 
 def test_bundled_profile_is_digest_pinned_and_projects_admitted_coordinates() -> None:

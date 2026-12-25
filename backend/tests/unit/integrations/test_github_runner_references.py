@@ -99,6 +99,14 @@ def _assert_reference(references: dict[str, object], expected: Reference) -> Non
         pytest.param(
             (101, "runner", 0, "arbitrary label"), (101, "runner", None, None), id="no-label-policy"
         ),
+        pytest.param(
+            (101, "hosted", None, "GitHub Actions"),
+            (101, "hosted", None, None),
+            id="hosted-repeated-in-rerun",
+        ),
+        pytest.param(
+            (None, None, None, "GitHub Actions"), _ABSENT, id="unassigned-with-group-label"
+        ),
         pytest.param((101, "runner", 0, ""), (101, "runner", None, None), id="empty-group"),
         pytest.param((101, "runner", 0, None), (101, "runner", None, None), id="null-group-name"),
         pytest.param((0, "", 0, ""), _ABSENT, id="unassigned"),
@@ -146,10 +154,11 @@ def test_runner_reference_ids_reject_non_integer_or_out_of_range_values(
     [
         ("runner_name", (0, "", None, None), _ABSENT),
         ("runner_group_name", (101, "runner", 0, ""), (101, "runner", None, None)),
+        ("runner_group_name", (101, "runner", None, ""), (101, "runner", None, None)),
     ],
 )
 @pytest.mark.parametrize("value", ["x" * 257, False, 0, [], {}])
-def test_zero_reference_does_not_hide_invalid_name(
+def test_unknown_reference_does_not_hide_invalid_name(
     field: str, control: Reference, expected: Reference, value: object
 ) -> None:
     references: dict[str, object] = dict(zip(_FIELDS, control, strict=True))
@@ -173,8 +182,16 @@ def test_invalid_json_is_rejected_before_webhook_preparation(raw: Reference) -> 
     assert page is None
 
 
-@pytest.mark.parametrize("prefix", ["runner", "runner_group"])
-@pytest.mark.parametrize(("identifier", "name"), [(None, "name"), (101, None), (101, "")])
+@pytest.mark.parametrize(
+    ("prefix", "identifier", "name"),
+    [
+        ("runner", None, "name"),
+        ("runner", 101, None),
+        ("runner", 101, ""),
+        ("runner_group", 101, None),
+        ("runner_group", 101, ""),
+    ],
+)
 def test_nonzero_reference_pairs_must_remain_coherent(
     prefix: str, identifier: int | None, name: str | None
 ) -> None:
@@ -190,3 +207,8 @@ def test_nonzero_reference_pairs_must_remain_coherent(
 @pytest.mark.parametrize("identifier", [0, None])
 def test_group_identity_without_runner_is_rejected(identifier: int | None) -> None:
     _assert_unsupported(dict(zip(_FIELDS, (identifier, None, 12, "group"), strict=True)))
+
+
+@pytest.mark.parametrize("group", [(None, None), (None, "GitHub Actions"), (0, "")])
+def test_runner_name_without_an_identity_is_rejected(group: tuple[int | None, str | None]) -> None:
+    _assert_unsupported(dict(zip(_FIELDS, (None, "runner", *group), strict=True)))

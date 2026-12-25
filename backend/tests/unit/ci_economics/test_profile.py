@@ -212,6 +212,7 @@ def test_profile_parser_rejects_non_mapping_and_non_exact_sections() -> None:
 def test_bundled_profile_rejects_bytes_outside_the_pinned_digest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    load_bundled_ci_economics_profile.cache_clear()
     monkeypatch.setattr(profile_module, "CI_ECONOMICS_PROFILE_SHA256", "0" * 64)
 
     with pytest.raises(ValueError, match="digest does not match"):

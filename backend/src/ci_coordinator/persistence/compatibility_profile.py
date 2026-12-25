@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from functools import cache
 from hashlib import sha256
 from importlib.resources import files
 from typing import Literal, cast
@@ -54,6 +55,7 @@ class CompatibilityProfile:
     capability_id_pattern: re.Pattern[str]
 
 
+@cache
 def load_bundled_profile() -> CompatibilityProfile:
     resource = files("ci_coordinator.persistence.resources").joinpath(PROFILE_RESOURCE_NAME)
     profile_bytes = resource.read_bytes()

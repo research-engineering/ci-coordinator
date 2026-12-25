@@ -5,6 +5,10 @@ from __future__ import annotations
 from typing import Final, Literal
 
 from ci_coordinator.observability.logging import StructuredEventLogger
+from ci_coordinator.observability.readiness import (
+    DATABASE_READINESS_REASONS,
+    LEDGER_INTEGRITY_REASONS,
+)
 
 type RuntimeDiagnosticStage = Literal[
     "activity_cleanup",
@@ -100,4 +104,22 @@ class RuntimeDiagnosticObserver:
             },
             correlation_id=correlation_id,
             severity="ERROR",
+        )
+
+    def database_readiness_changed(self, reason: str) -> None:
+        """Report the closed reason code of a database readiness result that differs."""
+        admitted_reason = reason if reason in DATABASE_READINESS_REASONS else "diagnostic_contract"
+        self._logger.emit(
+            {
+                "event": "database_readiness_changed",
+                "reason": admitted_reason,
+                "stage": "readiness_database",
+            },
+            severity=(
+                "ERROR"
+                if admitted_reason in LEDGER_INTEGRITY_REASONS
+                else "INFO"
+                if admitted_reason in {"ready", "audit_verification_in_progress"}
+                else "WARNING"
+            ),
         )

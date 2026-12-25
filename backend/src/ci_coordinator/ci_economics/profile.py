@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from functools import cache
 from hashlib import sha256
 from importlib.resources import files
 from typing import Final, cast
@@ -21,7 +22,7 @@ from ci_coordinator.ci_economics.model import (
 
 CI_ECONOMICS_PROFILE_RESOURCE: Final = "ci-economics-profile.v1.json"
 CI_ECONOMICS_PROFILE_SHA256: Final = (
-    "ba46639981fc7ade4c015d4db53c6065977f4d49435d80526c5c69212226a287"
+    "2ab5faf6482439fc1f6a1fae901c0739a55c6204c39ca86244289150bb4420fb"
 )
 _EXPECTED_COLLECTION: Final = {
     "windowSeconds": 604_800,
@@ -167,6 +168,7 @@ class CiEconomicsProfile:
             raise ValueError("collection concurrency cannot exceed the per-round claim bound")
 
 
+@cache
 def load_bundled_ci_economics_profile() -> CiEconomicsProfile:
     raw = (
         files("ci_coordinator.ci_economics.resources")

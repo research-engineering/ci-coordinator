@@ -8,7 +8,10 @@ import pytest
 from sqlalchemy import func, insert, select
 from sqlalchemy.exc import DBAPIError
 from tests.integration.persistence._ci_economics_support import database_now, store
-from tests.integration.persistence._temporal_lock_support import wait_for_blocked_operation
+from tests.integration.persistence._temporal_lock_support import (
+    wait_for_blocked_operation,
+    wait_for_database_deadline,
+)
 
 from ci_coordinator.ci_economics import (
     AttemptIdentity,
@@ -207,6 +210,50 @@ def test_concurrent_registration_enforces_scope_quota_and_preserves_replay(
                 sources[0], attempt=replace(sources[0].attempt, scope=RepositoryScope(101, 203))
             )
             assert await store(engine).register_provider_source(other_scope) == "registered"
+        finally:
+            await engine.dispose()
+            await admin.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_source_window_that_closes_during_the_quota_wait_admits_nothing(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        try:
+            policy = load_bundled_ci_economics_profile().collection_policy
+            window = timedelta(seconds=policy.collection_window_seconds)
+            now = await database_now(engine)
+            closing = _source(1, now - window + timedelta(seconds=3))
+            other = _source(2, now)
+            waiter_pid: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+
+            async def register_late() -> ProviderSourceRegistrationResult:
+                async with PostgresCiEconomicsUnitOfWork(engine) as transaction:
+                    repository = transaction.ci_economics_collection
+                    pid = await repository._connection.scalar(select(func.pg_backend_pid()))
+                    assert type(pid) is int
+                    waiter_pid.set_result(pid)
+                    return await repository.register_provider_source(closing)
+
+            async with (
+                asyncio.timeout(20),
+                asyncio.TaskGroup() as group,
+                PostgresCiEconomicsUnitOfWork(engine) as holder,
+            ):
+                repository = holder.ci_economics_collection
+                assert await repository.register_provider_source(other) == "registered"
+                pid = await repository._connection.scalar(select(func.pg_backend_pid()))
+                assert type(pid) is int
+                late = group.create_task(register_late())
+                await wait_for_blocked_operation(admin, pid, late, waiter_pid=await waiter_pid)
+                await wait_for_database_deadline(admin, closing.run_created_at + window)
+                await holder.commit()
+            assert late.result() == "outside_source_window"
         finally:
             await engine.dispose()
             await admin.dispose()

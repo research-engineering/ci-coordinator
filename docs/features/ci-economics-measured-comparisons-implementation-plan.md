@@ -151,8 +151,10 @@ bundled AnyIO pytest plugin with the repository's asyncio backend. Strict pytest
 configuration remains enabled; collection or a missing runner is not execution.
 Retained report, comparison and budget reads must serialize valid nested typed
 payloads and reject independently mutated fields at every payload boundary.
-REST-only measurement fixtures must retain unknown queue/wall results rather
-than invent webhook observations. Keep the exact requirement, response-alias,
+REST-only measurement fixtures take the job creation time from the jobs endpoint
+and can yield exact queue/wall results. If an executed job has no creation time,
+its queue delay and the attempt wall must stay unknown. No fixture may invent
+webhook observations. Keep the exact requirement, response-alias,
 request-protocol and concrete-service import inventories synchronized; their
 negative cases remain mandatory. These controls preserve existing semantics
 and close the complete portable failure set before another publication.

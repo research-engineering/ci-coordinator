@@ -93,12 +93,22 @@ Runtime waves project completed true facts as one and completed false facts as
 zero. A still-unresolved dependency removes only its named gauge child; it is
 not a dependency failure and cannot reuse an earlier ready sample as current
 evidence. Missing required facts still make the overall response not ready.
-Only the current live wave can publish partial or final facts, with background
-health sampled after probes. Overload and caller cancellation publish no sample.
+Only the current live wave can publish partial or final facts, and its overall
+result samples background health after probes. Overload and caller cancellation
+publish no sample.
 Stop can publish lifecycle unavailability, but not fabricated database or
 provider failures; obsolete completions cannot overwrite a later observation.
 Late database-only prefix progress does not refresh an expired runtime sample.
-This is demand-driven observation, not a freshness or zero-traffic guarantee.
+This is demand-driven observation, not a freshness or zero-traffic guarantee:
+`ci_coordinator_ready` and `ci_coordinator_dependency_ready` describe the last
+readiness wave, and `ci_coordinator_ready` is zero before the first one. A
+deployment must therefore request `/readyz` on every replica at the interval that
+the [deployment obligations](../../reference/service-level-objectives.md#6-deployment-obligations)
+require.
+
+The background-health gauges do not depend on readiness requests. Each metrics
+exposition reads them from the in-memory state of the background owner, without
+a timer or a database query.
 
 `/metrics` uses the content type emitted by
 `prometheus-client`; it is not a product JSON API.
@@ -151,6 +161,7 @@ models.
   unavailable store;
 - HTTP count and duration by method, route template, and status class;
 - overall and dependency readiness gauges;
+- completed database readiness checks by closed private reason;
 - reconciliation background health, terminal transitions, and round outcomes;
 - CI-economics subjects registered for collection and collection-item attempts by
   the closed capability outcome algebra;
@@ -237,6 +248,15 @@ tracebacks, source lines, locals and frame coordinates remain excluded.
 `reconciliation_loop` distinguishes an unexpected terminal periodic-loop
 exception from an ordinary failed `reconciliation_round`.
 
+Every completed database readiness wave increments
+`ci_coordinator_database_readiness_results_total` by its closed reason. When the
+reason differs from the previous one, the process emits one
+`database_readiness_changed` event with the same reason: `ERROR` for
+`audit_chain_invalid` and `audit_head_invalid`, `INFO` for `ready` and
+`audit_verification_in_progress`, and `WARNING` for every other reason. The wave
+owns this signal, so a failure that is found while no request waits is also
+reported. The public readiness body stays identical for every reason.
+
 The dedicated runtime's stream handler reports formatting/write/flush failure
 back to the structured boundary without stdlib's raw `handleError` output.
 The boundary counts each failed record and attempts at most one fixed ERROR
@@ -277,6 +297,7 @@ CancelledPlanningWork => propagate cancellation
 | Readiness state is epoch-local. | A readiness response is cacheable across a dependency transition.     |
 | Issuance is traceable.          | A successful plan log lacks provider-run or durable-plan coordinates. |
 | Safety failures are alertable.  | Unsafe omission or replay mismatch has no executable alert.           |
+| Ledger failure is attributable. | A changed audit row and ordinary catch-up have the same signals.      |
 | Rules match emitted series.     | A rule references a metric or label value the runtime cannot emit.    |
 
 ## 10. Implementation Mapping

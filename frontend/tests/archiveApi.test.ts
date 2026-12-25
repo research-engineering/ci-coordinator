@@ -327,6 +327,32 @@ test("retention preview and exact replay preserve reviewed effects", async () =>
 });
 
 test.each([
+  [6, "ready"],
+  [9, "ready"],
+  [5, "invalid-response"],
+  [null, "invalid-response"],
+] as const)("a retention receipt at data revision %s is %s", async (dataRevision, kind) => {
+  const reviewed = retentionPreview();
+  const command = {
+    selection: reviewed.preview.selection,
+    reviewedDigest: reviewed.reviewedDigest,
+    operationId: "operation",
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        outcome: "committed",
+        operationId: "operation",
+        preview: reviewed.preview,
+        dataRevision,
+      }),
+    ),
+  );
+  expect((await applyArchiveRetention(command, reviewed, "c".repeat(43))).kind).toBe(kind);
+});
+
+test.each([
   { releasedBytes: 1 },
   { deletedDetails: 1 },
   { statisticsPreserved: false },
@@ -392,6 +418,7 @@ const refusedDeletion = {
 test.each([
   ["committed deletion", deletionReceipt(), 200],
   ["replayed deletion", deletionReceipt({ outcome: "replayed" }), 200],
+  ["deletion during an unrelated import", deletionReceipt({ dataRevision: 7 }), 200],
   ["revision refusal", deletionReceipt(refusedDeletion), 409],
 ] as const)("admits the exact %s receipt", async (_name, receipt, status) => {
   vi.stubGlobal(
@@ -406,7 +433,6 @@ test.each([
   ["another operation refusal", deletionReceipt({ ...refusedDeletion, operationId: "other" }), 409],
   ["another reviewed effect", deletionReceipt({ preview: deletionPreview(102).preview }), 200],
   ["an unchanged data revision", deletionReceipt({ dataRevision: 5 }), 200],
-  ["a skipped data revision", deletionReceipt({ dataRevision: 7 }), 200],
   ["a conflict status", deletionReceipt(), 409],
   ["a refusal with a success status", deletionReceipt(refusedDeletion), 200],
 ] as const)("rejects a coherent retention receipt with %s", async (_name, receipt, status) => {

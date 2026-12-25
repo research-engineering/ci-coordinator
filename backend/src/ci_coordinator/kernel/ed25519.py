@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import base64
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
@@ -21,7 +21,7 @@ def admit_ed25519_public_key(
         return None
     try:
         public_key = load_pem_public_key(public_key_pem)
-    except (TypeError, ValueError):
+    except (TypeError, UnsupportedAlgorithm, ValueError):
         return None
     return public_key if isinstance(public_key, Ed25519PublicKey) else None
 

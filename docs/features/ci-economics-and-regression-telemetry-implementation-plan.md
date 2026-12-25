@@ -217,7 +217,7 @@ runtime composition, and HTTP router assembly.
 | Job identity                   | Run, attempt, repository, head SHA, or job ID is substituted                               |
 | Temporal admission             | `created > started`, `started > completed`, or naive time passes                           |
 | Pagination completeness        | Truncated, duplicate, count-changing, unstable, or over-budget page is promoted            |
-| Coverage                       | Missing workflow-job webhook produces an exact queue or wall value                         |
+| Coverage                       | Unknown job creation time produces an exact queue or wall value                            |
 | Unit correctness               | Milliseconds are confused with seconds or CPU utilization                                  |
 | Estimate honesty               | Self-hosted labels mint a core count without a profile                                     |
 | Route versus consumption       | A planned route is reported as consumed without a receipt                                  |

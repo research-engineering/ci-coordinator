@@ -1,34 +1,42 @@
 from collections.abc import Sequence
+from typing import Final
 
 import sqlalchemy as sa
 from alembic import op
 
-from ci_coordinator.persistence.activity_capability import ADMINISTRATOR_ACTIVITY
 from ci_coordinator.persistence.ci_economics_schema_attestation import (
     ci_economics_schema_matches_contract_sync,
 )
 from ci_coordinator.persistence.ci_economics_v3_schema_contract import V3_CATALOG
 from ci_coordinator.persistence.compatibility_contracts import (
     CapabilityDeclaration,
-    build_declaration,
+    RevisionDeclaration,
 )
 from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
 from ci_coordinator.persistence.migration_protocol import apply_forward_declaration
 from ci_coordinator.persistence.migration_result_attestation import attest_resulting_capabilities
-from ci_coordinator.persistence.schema_capabilities import (
-    ANALYTICS_PURPOSE_SETTINGS,
-    CI_ECONOMICS_EVIDENCE_V4,
-)
 
 revision: str = "20260915_0015"
 down_revision: str | None = "20260915_0014"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
-_RETAINED_CAPABILITIES = (
+_CAPABILITIES: Final = (
+    (
+        "administrator-activity/v1",
+        "2c51c328de2a4c88ebb5c43c25fbb6106acb63e197d54f1c4d0d6853c4bb7453",
+    ),
     ("audit-ledger/v1", "fe3386e46ad68c320bdf906cc242ddb9d6ad7f3a211ae39550ef9d973dbe0d76"),
     (
         "ci-actions-history-archive/v1",
         "ca8c5fee9cb41a354d782619873ec107de4ae57e96835e35970c4ece9e531094",
+    ),
+    (
+        "ci-analytics-purpose-settings/v1",
+        "97f851bb49467b859bd48ee34b74ab90e54058214f5ae18ae00eefb37a784814",
+    ),
+    (
+        "ci-economics-evidence/v4",
+        "2fc10a941084d76b9a99832c152eaa05c2e0aeba7f1682a8a060351852509ed7",
     ),
     (
         "ci-repository-observation/v1",
@@ -78,6 +86,18 @@ _RETAINED_CAPABILITIES = (
         "webhook-body-identity/v1",
         "5f193c2af0d781808fd92df0c172301a741750455114be8faa6be67424d0eee5",
     ),
+)
+_DECLARATION: Final = RevisionDeclaration(
+    generation=15,
+    lineage_id="ci-coordinator-postgresql/v1",
+    revision_id=revision,
+    parent_revision_id=down_revision,
+    transition_kind="expand",
+    protocol_version=1,
+    capabilities=tuple(
+        CapabilityDeclaration(capability, digest) for capability, digest in _CAPABILITIES
+    ),
+    declaration_hash="6330fbb3558e3167fa285e6d7ee59f757bc65039a854dfe3f0234ee806be88f9",
 )
 
 _TABLE = "ci_coordinator.ci_workflow_attempt_collections"
@@ -139,25 +159,11 @@ def upgrade() -> None:
             (f"DROP CONSTRAINT {name}", f"ADD CONSTRAINT {name} CHECK (({predicate}) IS TRUE)")
         )
     op.execute(sa.text(f"ALTER TABLE {_TABLE} " + ", ".join(changes)))
-    profile = load_bundled_profile()
-    declaration = build_declaration(
-        profile,
-        generation=15,
-        revision_id=revision,
-        parent_revision_id=down_revision,
-        transition_kind="expand",
-        capabilities=(
-            *(CapabilityDeclaration(name, digest) for name, digest in _RETAINED_CAPABILITIES),
-            ADMINISTRATOR_ACTIVITY.declaration(),
-            ANALYTICS_PURPOSE_SETTINGS.declaration(),
-            CI_ECONOMICS_EVIDENCE_V4.declaration(),
-        ),
-    )
     apply_forward_declaration(
         connection,
-        profile,
+        load_bundled_profile(),
         previous_revision_id="20260915_0014",
-        proposed=declaration,
+        proposed=_DECLARATION,
         attest_resulting_capabilities=lambda admitted: attest_resulting_capabilities(
             connection, admitted
         ),

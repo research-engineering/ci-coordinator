@@ -27,7 +27,7 @@ and [operator procedure](../how-to/recover-webhook-deliveries.md) have separate 
 | Non-completed `workflow_run` actions                      | Delivery identity and synchronous classification.                                                     | No retained execution timeline is promised.                                                                            |
 | Completed `workflow_run` and `workflow_job`               | Delivery identity and normalized observation commit together.                                         | A rejected request can leave no observation. Raw request payloads are not an inbox.                                    |
 | Already registered reconciliation subject                 | REST polling checks its exact run and attempt within its retained lease, deadline and attempt budget. | It does not discover every unregistered workflow or recover every historical event.                                    |
-| Economics for a terminal reconciliation subject           | The collector registers from durable reconciliation subjects and reads stable REST job snapshots.     | Missing job webhook timing can leave queue and attempt-wall values partial or unknown. REST occupancy is not CPU time. |
+| Economics for a terminal reconciliation subject           | The collector registers from durable reconciliation subjects and reads stable REST job snapshots.     | A missing job webhook does not hide queue or attempt-wall values: REST supplies them. REST occupancy is not CPU time.  |
 
 The source authorities are `complete_webhook_ingestion`,
 `DurableReconciliationRegistrar`, `register_eligible` in the collection

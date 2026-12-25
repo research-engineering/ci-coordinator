@@ -74,6 +74,17 @@ async def test_provider_paths_are_display_metadata_not_execution_admission(path:
     assert result.workflows[0].state == row["state"]
 
 
+@pytest.mark.parametrize("path", ["", " "])
+async def test_a_workflow_without_a_path_does_not_hide_the_catalogue(path: str) -> None:
+    rows = [choice(1), {**choice(2), "name": "Release statistics", "path": path}, choice(3)]
+    result, _ = await read(response({"total_count": 3, "workflows": rows}))
+    assert isinstance(result, ObservationWorkflowPage)
+    assert result.termination == "exhausted"
+    assert [item.workflow_id for item in result.workflows] == [1, 2, 3]
+    assert result.workflows[1].path == path
+    assert result.workflows[1].name == "Release statistics"
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -87,7 +98,9 @@ async def test_provider_paths_are_display_metadata_not_execution_admission(path:
         ("name", None),
         ("name", " "),
         ("name", "x" * 257),
+        ("path", None),
         ("path", False),
+        ("path", "a\nb"),
         ("path", "x" * 1025),
         ("state", ""),
         ("state", "x" * 65),

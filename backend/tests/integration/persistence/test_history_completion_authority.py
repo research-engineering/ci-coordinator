@@ -3,16 +3,23 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from ci_economics.archive_factories import archived_statistics, history_dataset, history_scan
+from ci_economics.archive_factories import (
+    ARCHIVE_TIME,
+    archived_statistics,
+    history_dataset,
+    history_scan,
+)
 from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 from tests.integration.persistence._ci_economics_support import database_now
 from tests.integration.persistence._temporal_lock_support import wait_for_database_deadline
 
+from ci_coordinator.ci_economics.history_attempts import HistoryAttemptCursor
 from ci_coordinator.ci_economics.history_commands import ConfigureHistory, HistoryConfigured
 from ci_coordinator.ci_economics.history_gap import HistoryGap
 from ci_coordinator.ci_economics.history_payload import HistoryCursorPayload
-from ci_coordinator.ci_economics.history_scan import HistoryClaim, HistoryScanState
+from ci_coordinator.ci_economics.history_rechecks import HistoryRecheckClaim, HistoryRecheckHint
+from ci_coordinator.ci_economics.history_scan import HistoryClaim, HistoryScanLane, HistoryScanState
 from ci_coordinator.ci_economics.observation_scan import ObservationLease
 from ci_coordinator.persistence import ci_history_completion
 from ci_coordinator.persistence.ci_history_control_codec import (
@@ -53,7 +60,7 @@ def test_immutable_gap_replay_uses_parent_lock_without_update_privilege(
         try:
             assert isinstance(await store.configure_history(command), HistoryConfigured)
             claimed = await store.claim_history(worker_id="a" * 64)
-            assert claimed is not None
+            assert isinstance(claimed, tuple)
             original, claim = claimed
             gap = HistoryGap(
                 schemaVersion="ci-economics-history-gap/v1",
@@ -127,6 +134,42 @@ def test_immutable_gap_replay_uses_parent_lock_without_update_privilege(
     asyncio.run(scenario())
 
 
+def test_locked_due_work_is_busy_only_while_another_holder_keeps_it(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        store = history_store(engine)
+        command = history_command()
+        hint = HistoryRecheckHint(
+            HistoryAttemptCursor(command.scope, 303, 1), 404, ARCHIVE_TIME, "recent"
+        )
+        try:
+            assert await store.claim_history(worker_id="a" * 64) is None
+            assert isinstance(await store.configure_history(command), HistoryConfigured)
+            assert await store.enqueue_recheck(hint) == "admitted"
+            async with engine.connect() as holder:
+                await lock_history_scope(holder, command.scope)
+                lanes: tuple[HistoryScanLane, ...] = ("backfill", "discovery")
+                for lane in lanes:
+                    assert await store.claim_history(worker_id="a" * 64, lane=lane) == "busy"
+                assert await store.claim_recheck(worker_id="a" * 64, source="recent") == "busy"
+                assert await store.claim_recheck(worker_id="a" * 64, source="repair") is None
+                await holder.rollback()
+            scan = await store.claim_history(worker_id="a" * 64)
+            recheck = await store.claim_recheck(worker_id="a" * 64, source="recent")
+            assert isinstance(scan, tuple) and isinstance(recheck, HistoryRecheckClaim)
+            async with engine.connect() as holder:
+                await lock_history_scope(holder, command.scope)
+                assert await store.claim_history(worker_id="b" * 64) is None
+                assert await store.claim_recheck(worker_id="b" * 64, source="recent") is None
+                await holder.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("workflow_id", [404, 405])
 @pytest.mark.parametrize("missing", [False, True])
 def test_completion_requires_selected_workflow_and_only_skip_advances_excluded_work(
@@ -148,12 +191,12 @@ def test_completion_requires_selected_workflow_and_only_skip_advances_excluded_w
         try:
             assert isinstance(await store.configure_history(command), HistoryConfigured)
             page_claim = await store.claim_history(worker_id="a" * 64)
-            assert page_claim is not None
+            assert isinstance(page_claim, tuple)
             assert await store.record_history_page(page_claim[1], history_page(page_claim[1])) == (
                 "applied"
             )
             claimed = await store.claim_history(worker_id="a" * 64)
-            assert claimed is not None
+            assert isinstance(claimed, tuple)
             before, claim = claimed
             result = (
                 await store.record_unavailable_history_attempt(claim)
@@ -208,12 +251,12 @@ def test_sql_expiry_after_contribution_writes_rolls_back_and_only_fresh_reclaim_
                     )
                 )
             page_claim = await store.claim_history(worker_id="a" * 64)
-            assert page_claim is not None
+            assert isinstance(page_claim, tuple)
             assert await store.record_history_page(page_claim[1], history_page(page_claim[1])) == (
                 "applied"
             )
             claimed = await store.claim_history(worker_id="a" * 64)
-            assert claimed is not None and claimed[1].state.lease is not None
+            assert isinstance(claimed, tuple) and claimed[1].state.lease is not None
             original_lease = claimed[1].state.lease
             shift = original_lease.expires_at - await database_now(admin) - timedelta(seconds=4)
             lease = replace(
@@ -273,7 +316,7 @@ def test_sql_expiry_after_contribution_writes_rolls_back_and_only_fresh_reclaim_
                 assert await load_history_dataset(connection, dataset.scope) == dataset
                 assert await load_history_scan(connection, dataset.scope) == claim.state
             reclaimed = await store.claim_history(worker_id="b" * 64)
-            assert reclaimed is not None and reclaimed[1].state.lease is not None
+            assert isinstance(reclaimed, tuple) and reclaimed[1].state.lease is not None
             assert reclaimed[1].state.lease.token != lease.token
             assert reclaimed[1].state.revision == claim.state.revision + 1
             assert await store.record_history_statistics(claim, statistics) == "claim_lost"

@@ -354,7 +354,11 @@ separately verifies canonical
 Ed25519 evidence and validity; an admitted clock-skew interval is applied
 identically to admission and the returned capability's validity predicate.
 Candidate generation does not prove that an external system signed, retained,
-monitored, or can recover the checkpoint.
+monitored, or can recover the checkpoint. The checkpoint is a library contract:
+no installed command or service operation creates, signs, or admits one. An
+operator compares the ledger with a
+[retained replay receipt](../../how-to/replay-audit-evidence.md#compare-with-a-retained-receipt)
+instead.
 
 A bounded non-empty successor verifier proves sequence, hash-link, event
 content, and suffix-local idempotency uniqueness from the authenticated tip.
@@ -395,10 +399,12 @@ restore, failover, production availability, semantic plan recomputation, or
 sufficiency of current event payloads for every future subject-specific replay
 handler. A generated checkpoint candidate does not prove external custody.
 Without its independently authenticated and retained envelope, local chain
-verification does not detect terminal truncation or a fully recomputed suffix.
-In-memory records detach payloads from caller-owned input, but nested JSON
-values are not a deep-immutable host representation; persistence and replay
-boundaries therefore snapshot and re-admit them. Native conformance covers only
-the admitted executable cases, including the normative scalar, structural, and
-byte boundaries. Structural limits do not bound ledger cardinality, transport
-bodies, or total durable storage.
+verification does not detect terminal truncation or a fully recomputed suffix. A
+retained replay receipt detects both only up to its own last event, and only as
+reliably as its unsigned bytes were kept outside the database. In-memory records
+detach payloads from caller-owned input, but nested JSON values are not a
+deep-immutable host representation; persistence and replay boundaries therefore
+snapshot and re-admit them. Native conformance covers only the admitted
+executable cases, including the normative scalar, structural, and byte
+boundaries. Structural limits do not bound ledger cardinality, transport bodies,
+or total durable storage.

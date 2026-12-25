@@ -28,6 +28,20 @@ Monitor Prometheus and Alertmanager from an independent signal path. The rules
 cannot detect the loss of their own evaluator or infer a removed replica from
 an inventory that no longer names it.
 
+## Poll Readiness
+
+Request `/readyz` on every replica at least once every 30 seconds, from the start
+of the replica. The readiness check of a load balancer or orchestrator is
+sufficient if it addresses each replica directly; `/readyz` needs no credential.
+The container health probe requests `/healthz` and does not replace this monitor.
+
+`ci_coordinator_ready` and `ci_coordinator_dependency_ready` store the result of
+the last `/readyz` request. Without the monitor, `CICoordinatorNotReady` stays
+silent when a dependency fails, keeps firing after recovery, and fires for a
+healthy replica that was never asked. After a restart, `503` is normal until the
+retained audit ledger is verified. `CIReconciliationUnhealthy` works without the
+monitor, but it covers only the background reconciliation.
+
 ## Verify The Signal Path
 
 1. Check liveness and readiness separately:
@@ -49,7 +63,9 @@ an inventory that no longer names it.
 3. In Prometheus, verify `ci_coordinator_ready`,
    `ci_coordinator_plan_requests_total`, and
    `ci_coordinator_http_request_duration_seconds_count` have fresh samples for
-   every serving replica.
+   every serving replica. A fresh sample of `ci_coordinator_ready` does not prove
+   a recent readiness check: verify that
+   `ci_coordinator_http_requests_total{route="/readyz"}` increases for each replica.
 
 4. Confirm the `ci-coordinator.safety`, `ci-coordinator.availability`,
    `ci-coordinator.telemetry`, `ci-coordinator.latency`, and
@@ -92,11 +108,13 @@ they do not describe all ingress or client receipt.
 |------------------------------------------|---------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `CIUnsafeOmissionObserved`               | Authenticated workbench shadow result and pair-owned audit event                                        | Keep or return enforcement to FullCI, preserve evidence, and identify the missing obligation or witness.                                                                                      |
 | `CIReplayMismatchObserved`               | Workbench replay status and `ci-coordinator-audit-replay`                                               | Stop rollout expansion, verify the ledger from the last trusted prefix, and treat unresolved integrity as a release blocker.                                                                  |
+| `CIAuditLedgerIntegrityFailure`          | The `reason` label, the `database_readiness_changed` event and `ci-coordinator-audit-replay --all`      | Stop rollout expansion, preserve the database and its backups, find the first invalid record with the replay command (it reports a record that cannot be decoded only as `persisted_audit_invalid`), and treat unresolved integrity as a release blocker. Do not repair rows. While the damage remains, each `/readyz` or workbench request costs up to about one second of repeated verification; keep the 30-second interval and do not poll faster. After an approved restore, restart the replica: a running process checks the restored ledger by one such step for each request and reports the failure until it reaches the end. |
 | `CIReconciliationTerminalFailure`        | Readiness dependency, reconciliation round counters, and process log correlation                        | Remove the replica from service, preserve logs, restart only after the failure class is understood, and verify another healthy round.                                                         |
 | `CIPlanAvailabilityFastBurn` | The five BAD result rates above, cancellation exclusion and classification coverage | Check dependency, internal-error, owned-timeout and response-failure evidence; FullCI remains the target workflow fallback. |
 | `CIPlanAvailabilitySlowBurn`             | The same result split over 30m and 6h                                                                   | Open a tracked reliability repair before the remaining budget reaches the release threshold.                                                                                                  |
 | `CIPlanLatencyFastBurn`                  | Route histogram and dependency latency                                                                  | Compare request duration with database and GitHub availability; do not increase the timeout until the blocking owner is measured.                                                             |
-| `CICoordinatorNotReady`                  | Generic `/readyz` status, authenticated readiness dependency metrics and correlated private diagnostics | Identify the failing dependency from private evidence before repair; the public response intentionally omits identifiers. Liveness success does not override readiness.                       |
+| `CICoordinatorNotReady`                  | Generic `/readyz` status, authenticated readiness dependency metrics and correlated private diagnostics | Identify the failing dependency from private evidence before repair; the public response intentionally omits identifiers. For the database, read the reason in `ci_coordinator_database_readiness_results_total` and in the last `database_readiness_changed` event. Liveness success does not override readiness. |
+| `CIReconciliationUnhealthy`              | `ci_coordinator_reconciliation_rounds_total` by result and `reconciliation_round` diagnostics           | Check the database connection first: every round uses it. Failed rounds repeat at the configured interval, and the alert clears after one successful round. Do not restart a replica only to clear it. |
 | `CICoordinatorTargetsAbsent`             | Scrape discovery and `up{job="ci-coordinator"}`                                                         | Restore the expected target inventory; silence from a missing job is not availability.                                                                                                        |
 | `CICoordinatorScrapeFailed`              | Failed target status, TLS and metrics authentication                                                    | Restore scraping for that instance; a 401 requires credential repair, not a service restart.                                                                                                  |
 | `CICoordinatorReadinessTelemetryAbsent`  | Successful scrape without a matching readiness series                                                   | Verify target identity, metric relabeling and artifact compatibility; another replica's samples do not close the alert.                                                                       |

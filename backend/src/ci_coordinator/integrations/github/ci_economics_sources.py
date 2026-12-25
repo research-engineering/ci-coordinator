@@ -6,6 +6,7 @@ from datetime import date, datetime
 from ci_coordinator.ci_economics.discovery import (
     DISCOVERY_PAGE_SIZE,
     MAX_DISCOVERY_PAGES,
+    DiscoveryPageBeyondPopulation,
     DiscoveryPageTermination,
     ProviderObservationPage,
     ProviderRunDiscoveryPage,
@@ -28,7 +29,10 @@ from ci_coordinator.integrations.github._routes import (
     workflow_run_path,
 )
 from ci_coordinator.integrations.github.actions_client import ActionsClient
-from ci_coordinator.integrations.github.app_transport_profile import GITHUB_API_VERSION
+from ci_coordinator.integrations.github.app_transport_profile import (
+    GITHUB_API_VERSION,
+    GITHUB_MAXIMUM_RESPONSE_BODY_BYTES,
+)
 from ci_coordinator.integrations.github.ci_economics_admission import (
     bound_economics_response,
     load_economics_repository,
@@ -133,6 +137,8 @@ class GitHubCiEconomicsSources:
         page_number: int,
     ) -> ProviderRunDiscoveryPage | ProviderAttemptDeferred:
         result = await self._read_discovery_page(scope, window, page_number=page_number)
+        if isinstance(result, DiscoveryPageBeyondPopulation):
+            return ProviderAttemptDeferred("provider_malformed")
         return result if isinstance(result, ProviderAttemptDeferred) else result[0]
 
     async def discover_observation_page(
@@ -141,9 +147,9 @@ class GitHubCiEconomicsSources:
         window: RunDiscoveryWindow,
         *,
         page_number: int,
-    ) -> ProviderObservationPage | ProviderAttemptDeferred:
+    ) -> ProviderObservationPage | DiscoveryPageBeyondPopulation | ProviderAttemptDeferred:
         result = await self._read_discovery_page(scope, window, page_number=page_number)
-        if isinstance(result, ProviderAttemptDeferred):
+        if isinstance(result, (ProviderAttemptDeferred, DiscoveryPageBeyondPopulation)):
             return result
         page, raw_workflow_ids = result
         workflow_ids: list[int] = []
@@ -160,7 +166,11 @@ class GitHubCiEconomicsSources:
         window: RunDiscoveryWindow,
         *,
         page_number: int,
-    ) -> tuple[ProviderRunDiscoveryPage, tuple[object, ...]] | ProviderAttemptDeferred:
+    ) -> (
+        tuple[ProviderRunDiscoveryPage, tuple[object, ...]]
+        | DiscoveryPageBeyondPopulation
+        | ProviderAttemptDeferred
+    ):
         if type(scope) is not RepositoryScope or type(window) is not RunDiscoveryWindow:
             raise TypeError("discovery requires an exact scope and window")
         if type(page_number) is not int or not 1 <= page_number <= MAX_DISCOVERY_PAGES:
@@ -185,6 +195,7 @@ class GitHubCiEconomicsSources:
             api_version=self._api_version,
             query=(*required_query, *page.query()),
             paginated=True,
+            maximum_bytes=GITHUB_MAXIMUM_RESPONSE_BODY_BYTES,
         )
         if isinstance(body, ProviderAttemptDeferred):
             return body
@@ -227,7 +238,10 @@ class GitHubCiEconomicsSources:
                 return ProviderAttemptDeferred("provider_incomplete")
             termination = "truncated" if page_number == MAX_DISCOVERY_PAGES else "next_page"
         elif terminal_pagination(pagination):
-            end_offset = (page_number - 1) * DISCOVERY_PAGE_SIZE + len(sources)
+            offset = (page_number - 1) * DISCOVERY_PAGE_SIZE
+            if not sources and total < offset:
+                return DiscoveryPageBeyondPopulation(scope, window, page_number, total)
+            end_offset = offset + len(sources)
             termination = "exhausted" if end_offset == total else "truncated"
         else:
             return ProviderAttemptDeferred("provider_incomplete")

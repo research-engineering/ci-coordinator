@@ -13,13 +13,13 @@ from ci_coordinator.ci_economics.history_commands import (
     HistoryConfigurationResult,
     HistoryConfigured,
 )
-from ci_coordinator.ci_economics.history_configuration import HistoryDataset
 from ci_coordinator.ci_economics.history_gap_recovery import (
     HistoryGapRepairResult,
     RepairHistoryGaps,
 )
 from ci_coordinator.ci_economics.history_ports import (
     ClaimedHistoryRecheck,
+    ClaimedHistoryScan,
     HistoryDeferral,
     HistoryDeliveryTransfer,
     HistoryTransition,
@@ -40,6 +40,7 @@ from ci_coordinator.persistence.ci_history_completion import (
     complete_unselected_history_run,
     defer_history_claim,
     handoff_discovered_history_run,
+    restart_history_window,
 )
 from ci_coordinator.persistence.ci_history_configuration_store import configure_history
 from ci_coordinator.persistence.ci_history_delivery_transfer import (
@@ -101,11 +102,11 @@ class TransactionalHistoryStore:
 
     async def claim_history(
         self, *, worker_id: str, lane: HistoryScanLane = "backfill"
-    ) -> tuple[HistoryDataset, HistoryClaim] | None:
+    ) -> ClaimedHistoryScan:
         try:
             async with self._transaction() as transaction:
                 result = await claim_history(transaction.history_connection, worker_id, lane=lane)
-                if result is not None:
+                if isinstance(result, tuple):
                     await transaction.commit()
                 return result
         except HistoryWriteConflict:
@@ -117,6 +118,9 @@ class TransactionalHistoryStore:
         return await self._complete(
             lambda connection: complete_history_page(connection, claim, page)
         )
+
+    async def restart_history_window(self, claim: HistoryClaim) -> HistoryTransition:
+        return await self._complete(lambda connection: restart_history_window(connection, claim))
 
     async def record_history_statistics(
         self,
@@ -181,6 +185,7 @@ class TransactionalHistoryStore:
     async def transfer_deliveries(self, scope: RepositoryScope) -> HistoryDeliveryTransfer:
         try:
             async with self._transaction() as transaction:
+                await transaction.admit_delivery_sources()
                 result = await transfer_history_deliveries(transaction.history_connection, scope)
                 if result.transferred_count:
                     await transaction.commit()

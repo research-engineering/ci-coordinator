@@ -119,6 +119,11 @@ This module does not prove:
 - that an arbitrary historic Alembic revision is a supported release artifact;
 - runtime role separation, provider enforcement, or production admission.
 
+Every revision states its DDL limits, capability digests and declaration hash
+as literals. Taking them from application constants would let an ordinary code
+change give one revision identifier two different schemas; a changed value
+belongs in a new revision.
+
 The initial protocol migration remains self-contained. Importing this mutable
 helper from an already shipped historic revision would make old migration
 behavior depend on current application source. Future migrations may call the
@@ -135,3 +140,5 @@ helper only after its source and declaration are reviewed in the same release.
 6. A valid pre-retention ancestor selection inserts nothing.
 7. A failing resulting-capability attestor appends zero declaration and
    capability rows.
+8. A capability identifier that any retained declaration carries with another
+   descriptor hash rejects.

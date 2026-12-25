@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from io import StringIO
 from pathlib import Path
 from typing import cast
 
 import jwt
 import pytest
+from alembic import command
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
@@ -27,15 +31,23 @@ from production_admission_support import (
     SOURCE_COMMIT,
     make_production_admission_fixture,
 )
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+import ci_coordinator.persistence.readiness as readiness_module
 from ci_coordinator.api.http.control_plane_authentication import (
     BreakGlassBearerAuthenticator,
     ControlPlaneRequestAuthenticator,
     ControlPlaneRoleAuthorizer,
 )
 from ci_coordinator.api.http.control_plane_security import ControlPlaneMutationGuard
+from ci_coordinator.audit_replay import (
+    AuditAppendAppended,
+    AuditEventInput,
+    AuditEventRecord,
+    prepare_audit_event,
+)
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.control_plane_identity import (
     BrowserIdentityService,
@@ -48,15 +60,27 @@ from ci_coordinator.integrations.github.provider_inventory import GitHubProvider
 from ci_coordinator.integrations.github.repository_membership import GitHubRepositoryAccess
 from ci_coordinator.integrations.keycloak import KeycloakIntegration
 from ci_coordinator.kernel import SystemClock
+from ci_coordinator.observability import StructuredEventLogger
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
-from ci_coordinator.persistence import DatabaseReadiness, DatabaseReadinessProbe
+from ci_coordinator.persistence import (
+    DatabaseReadinessProbe,
+    PostgresUnitOfWork,
+)
+from ci_coordinator.persistence.compatibility_contracts import (
+    CapabilityDeclaration,
+    build_declaration,
+)
+from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
+from ci_coordinator.persistence.compatibility_repository import load_current_compatibility
 from ci_coordinator.persistence.connection import create_postgres_engine
+from ci_coordinator.persistence.migration_protocol import apply_forward_declaration
 from ci_coordinator.persistence.schema import (
     production_admission_authorities,
     production_admission_scope_bindings,
     production_scope_states,
     production_staged_grants,
 )
+from ci_coordinator.persistence.schema_capabilities import connected_runtime_requirements
 from ci_coordinator.production_admission import ProductionScopeSubject
 from ci_coordinator.provider_inventory import (
     InstallationSummary,
@@ -71,6 +95,7 @@ from ci_coordinator.runtime.application import (
     compose_runtime_application,
 )
 from ci_coordinator.runtime.control_plane_composition import ControlPlaneRuntimeDependencies
+from ci_coordinator.runtime.maintenance_round import BoundedMaintenanceOperation
 from ci_coordinator.runtime.readiness import RuntimeReadiness
 from ci_coordinator.runtime_settings import (
     BuildIdentity,
@@ -82,6 +107,8 @@ from ci_coordinator.runtime_settings.control_plane_identity import (
     CONTROL_PLANE_API_CLIENT_ID,
     CONTROL_PLANE_BROWSER_CLIENT_ID,
 )
+
+from .conftest import RUNTIME_PASSWORD, RUNTIME_ROLE, _provision_runtime_principal, alembic_config
 
 pytestmark = pytest.mark.persistence
 
@@ -235,6 +262,470 @@ def test_composed_workbench_and_readyz_share_managed_connection_lifetime(
             await original_dispose(resources.engine)
 
     asyncio.run(scenario())
+
+
+def test_composed_readiness_follows_ordinary_traffic_and_recovers_after_restart(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+    settings = _settings(runtime_postgres_database_url)
+
+    async def poll(client: AsyncClient, limit: int) -> list[int]:
+        statuses: list[int] = []
+        while len(statuses) < limit and 200 not in statuses:
+            statuses.append((await client.get("/readyz")).status_code)
+        return statuses
+
+    async def ordinary_traffic() -> None:
+        async with (
+            resources.lifespan(app),
+            AsyncClient(
+                transport=ASGITransport(app=app), base_url="https://example.test"
+            ) as client,
+        ):
+            assert await poll(client, 1) == [200]
+            await _append_audit_events(resources.engine, "burst", 31)
+            assert await poll(client, 1) == [200]
+            await _append_audit_events(resources.engine, "retained", 969)
+
+    async def restart() -> None:
+        admin = create_postgres_engine(postgres_database_url)
+        try:
+            async with (
+                resources.lifespan(app),
+                AsyncClient(
+                    transport=ASGITransport(app=app), base_url="https://example.test"
+                ) as client,
+            ):
+                assert (await poll(client, 16))[-1] == 200
+                await _append_audit_events(resources.engine, "changed", 3)
+                async with admin.begin() as connection:
+                    changed = await connection.execute(
+                        text(
+                            "UPDATE ci_coordinator.audit_events SET payload_hash = :hash "
+                            "WHERE sequence = "
+                            "(SELECT revision - 1 FROM ci_coordinator.audit_ledger_head)"
+                        ),
+                        {"hash": bytes(32)},
+                    )
+                    assert changed.rowcount == 1
+                assert await poll(client, 3) == [503] * 3
+        finally:
+            await admin.dispose()
+
+    for scenario in (ordinary_traffic, restart):
+        app, resources = runtime_composition.compose_non_enforcing_dependencies(settings)
+        asyncio.run(scenario())
+
+
+def test_composed_readyz_follows_the_capabilities_declared_by_the_database(
+    unmigrated_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+    monkeypatch.setattr(
+        runtime_composition,
+        "compose_control_plane_runtime_dependencies",
+        lambda **_: _control_plane_dependencies(),
+    )
+    settings = _settings(
+        make_url(unmigrated_database_url)
+        .set(username=RUNTIME_ROLE, password=RUNTIME_PASSWORD)
+        .render_as_string(hide_password=False),
+        control_plane_identity=True,
+    )
+
+    def readyz() -> int:
+        app, resources = runtime_composition.compose_non_enforcing_dependencies(settings)
+
+        async def request() -> int:
+            async with (
+                resources.lifespan(app),
+                AsyncClient(
+                    transport=ASGITransport(app=app), base_url="https://example.test"
+                ) as client,
+            ):
+                return (await client.get("/readyz")).status_code
+
+        return asyncio.run(request())
+
+    observed = []
+    for revision in ("20260915_0014", "20260915_0015", "20260926_0016", "head"):
+        command.upgrade(alembic_config(unmigrated_database_url), revision)
+        _provision_runtime_principal(unmigrated_database_url)
+        observed.append(readyz())
+    assert observed == [503, 503, 503, 200]
+
+    _declare_additional_capability(unmigrated_database_url)
+    assert readyz() == 200
+
+
+def test_composed_workbench_keeps_a_verified_ledger_when_another_capability_is_missing(
+    runtime_postgres_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+    monkeypatch.setattr(
+        runtime_composition,
+        "compose_control_plane_runtime_dependencies",
+        lambda **_: _control_plane_dependencies(),
+    )
+    missing = CapabilityDeclaration("test-unavailable/v1", "0" * 64)
+    monkeypatch.setattr(
+        runtime_composition,
+        "connected_runtime_requirements",
+        lambda profile, **options: (*connected_runtime_requirements(profile, **options), missing),
+    )
+    app, resources = runtime_composition.compose_non_enforcing_dependencies(
+        _settings(runtime_postgres_database_url, control_plane_identity=True)
+    )
+
+    async def scenario() -> None:
+        async with (
+            resources.lifespan(app),
+            AsyncClient(
+                transport=ASGITransport(app=app), base_url="https://example.test"
+            ) as client,
+        ):
+            await _append_audit_events(resources.engine, "retained", 2)
+            for _ in range(2):
+                readiness = await client.get("/readyz")
+                assert readiness.status_code == 503
+                assert readiness.json() == {"ok": False, "status": "not_ready"}
+                snapshot = await client.get(
+                    "/api/v1/workbench/repositories/1001/2002",
+                    headers={"authorization": f"Bearer {_MACHINE_TOKEN}"},
+                )
+                assert snapshot.status_code == 200
+                replay = snapshot.json()["replay"]
+                assert (replay["status"], replay["verifiedRevision"]) == ("valid", 2)
+
+    asyncio.run(scenario())
+
+
+def test_composed_ledger_corruption_has_its_own_private_signal(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+    monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 0.0)
+    settings = _settings(runtime_postgres_database_url)
+
+    async def observe(expected: str) -> tuple[list[tuple[str, str]], dict[str, float], object]:
+        """Return changed reasons, result counters and the first public response body."""
+        output = StringIO()
+        logger = logging.Logger("composed-readiness-test")
+        logger.addHandler(logging.StreamHandler(output))
+        monkeypatch.setattr(
+            runtime_composition,
+            "runtime_event_logger",
+            lambda observe: StructuredEventLogger(logger, observe_failure=observe),
+        )
+        app, resources = await asyncio.to_thread(
+            runtime_composition.compose_non_enforcing_dependencies, settings
+        )
+
+        def changes() -> list[tuple[str, str]]:
+            events = [json.loads(line) for line in output.getvalue().splitlines()]
+            return [
+                (event["reason"], event["level"])
+                for event in events
+                if event["event"] == "database_readiness_changed"
+            ]
+
+        async with (
+            resources.lifespan(app),
+            AsyncClient(
+                transport=ASGITransport(app=app), base_url="https://example.test"
+            ) as client,
+        ):
+            first = await client.get("/readyz")
+            assert first.status_code == 503
+            for _ in range(3_000):
+                if expected in dict(changes()):
+                    break
+                await asyncio.sleep(0.01)
+            exposition = await client.get(
+                "/metrics", headers={"authorization": f"Bearer {'m' * 32}"}
+            )
+            counted = {
+                line.split('"')[1]: float(line.rsplit(" ", 1)[1])
+                for line in exposition.text.splitlines()
+                if line.startswith("ci_coordinator_database_readiness_results_total{")
+            }
+        return changes(), counted, first.json()
+
+    async def scenario() -> None:
+        admin = create_postgres_engine(postgres_database_url)
+        try:
+            writer = create_postgres_engine(runtime_postgres_database_url)
+            await _append_audit_events(writer, "retained", 5)
+            await writer.dispose()
+            healthy, healthy_counts, healthy_body = await observe("ready")
+            async with admin.begin() as connection:
+                await connection.execute(
+                    text(
+                        "UPDATE ci_coordinator.audit_events SET payload_hash = :hash "
+                        "WHERE sequence = 4"
+                    ),
+                    {"hash": bytes(32)},
+                )
+            corrupted, corrupted_counts, corrupted_body = await observe("audit_chain_invalid")
+        finally:
+            await admin.dispose()
+        assert healthy == [("audit_verification_in_progress", "INFO"), ("ready", "INFO")]
+        assert (healthy_counts["ready"], healthy_counts["audit_chain_invalid"]) == (1, 0)
+        assert corrupted == [
+            ("audit_verification_in_progress", "INFO"),
+            ("audit_chain_invalid", "ERROR"),
+        ]
+        assert (corrupted_counts["ready"], corrupted_counts["audit_chain_invalid"]) == (0, 1)
+        assert healthy_body == corrupted_body == {"ok": False, "status": "not_ready"}
+
+    asyncio.run(scenario())
+
+
+class _DatabaseProxy:
+    """Forward database connections and disturb the established ones on demand."""
+
+    def __init__(self, database_url: str) -> None:
+        self._target = make_url(database_url)
+        self._port = 0
+        self._server: asyncio.Server | None = None
+        self._links: set[asyncio.Task[object]] = set()
+        self._writers: set[asyncio.StreamWriter] = set()
+        self._flowing = asyncio.Event()
+
+    async def start(self) -> str:
+        self._flowing = asyncio.Event()
+        self._flowing.set()
+        self._server = await asyncio.start_server(self._forward, "127.0.0.1", self._port)
+        self._port = self._server.sockets[0].getsockname()[1]
+        return self._target.set(host="127.0.0.1", port=self._port).render_as_string(
+            hide_password=False
+        )
+
+    def freeze_established(self) -> int:
+        """Keep every open socket acknowledged but move no more bytes on it."""
+        self._flowing.clear()
+        self._flowing = asyncio.Event()
+        self._flowing.set()
+        return len(self._links)
+
+    async def interrupt(self) -> None:
+        """Reset every open connection and refuse new ones until the next start."""
+        if self._server is not None:
+            self._server.close()
+        for writer in self._writers:
+            writer.transport.abort()
+        for link in self._links:
+            link.cancel()
+        await asyncio.gather(*self._links, return_exceptions=True)
+
+    async def _forward(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        link = asyncio.current_task()
+        assert link is not None
+        flowing = self._flowing
+        host, port = self._target.host, self._target.port
+        self._links.add(link)
+        self._writers.add(writer)
+        try:
+            server_reader, server_writer = await asyncio.open_connection(host, port)
+            self._writers.add(server_writer)
+            try:
+                async with asyncio.TaskGroup() as group:
+                    group.create_task(_pump(reader, server_writer, flowing))
+                    group.create_task(_pump(server_reader, writer, flowing))
+            finally:
+                server_writer.transport.abort()
+                self._writers.discard(server_writer)
+        except* OSError:
+            pass
+        finally:
+            writer.transport.abort()
+            self._writers.discard(writer)
+            self._links.discard(link)
+
+
+async def _pump(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, flowing: asyncio.Event
+) -> None:
+    while data := await reader.read(65_536):
+        await flowing.wait()
+        writer.write(data)
+        await writer.drain()
+    writer.close()
+
+
+async def _metrics_until(
+    client: AsyncClient, reached: Callable[[dict[str, float]], bool], *, seconds: float
+) -> dict[str, float]:
+    """Read only the metrics endpoint until the state is reached or its bound ends."""
+    deadline = asyncio.get_running_loop().time() + seconds
+    while True:
+        response = await client.get("/metrics", headers={"authorization": f"Bearer {'m' * 32}"})
+        samples = {
+            name: float(value)
+            for name, _, value in (
+                line.rpartition(" ")
+                for line in response.text.splitlines()
+                if not line.startswith("#")
+            )
+        }
+        if reached(samples) or asyncio.get_running_loop().time() >= deadline:
+            return samples
+        await asyncio.sleep(0.05)
+
+
+_HEALTHY = "ci_coordinator_reconciliation_background_healthy"
+_FAILED_ROUNDS = 'ci_coordinator_reconciliation_rounds_total{result="failed"}'
+_SUCCEEDED_ROUNDS = 'ci_coordinator_reconciliation_rounds_total{result="succeeded"}'
+
+
+def test_composed_reconciliation_health_follows_database_loss_without_readiness_requests(
+    runtime_postgres_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+
+    async def scenario() -> None:
+        proxy = _DatabaseProxy(runtime_postgres_database_url)
+        settings = replace(_settings(await proxy.start()), reconciliation_interval_seconds=1)
+        app, resources = await asyncio.to_thread(
+            runtime_composition.compose_non_enforcing_dependencies, settings
+        )
+        try:
+            async with (
+                resources.lifespan(app),
+                AsyncClient(
+                    transport=ASGITransport(app=app), base_url="https://example.test"
+                ) as client,
+            ):
+                assert (await client.get("/readyz")).status_code == 200
+                before = await _metrics_until(client, lambda _: True, seconds=0)
+                assert (before[_HEALTHY], before["ci_coordinator_ready"]) == (1, 1)
+
+                await proxy.interrupt()
+                lost = await _metrics_until(client, lambda now: now[_HEALTHY] == 0, seconds=15)
+                assert lost[_HEALTHY] == 0 and lost[_FAILED_ROUNDS] >= 1
+                # The overall gauge describes the last readiness request, so a monitor must poll.
+                assert lost["ci_coordinator_ready"] == 1
+
+                await proxy.start()
+                restored = await _metrics_until(client, lambda now: now[_HEALTHY] == 1, seconds=15)
+                assert restored[_HEALTHY] == 1
+        finally:
+            await proxy.interrupt()
+
+    asyncio.run(scenario())
+
+
+def test_composed_reconciliation_recovers_from_connections_that_stop_answering(
+    runtime_postgres_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
+    # The bound must stay well above an ordinary transaction, which shares one event loop with the
+    # maintenance: on a busy machine that already takes more than one second.
+    bound = 4
+    monkeypatch.setattr(runtime_composition, "ROUND_TRANSACTION_TIMEOUT_SECONDS", bound)
+    # A round also awaits its maintenance, whose own bounds are up to four minutes.
+    monkeypatch.setattr(
+        runtime_composition,
+        "BoundedMaintenanceOperation",
+        lambda name, _deadline, operation: BoundedMaintenanceOperation(name, bound, operation),
+    )
+
+    async def scenario() -> None:
+        proxy = _DatabaseProxy(runtime_postgres_database_url)
+        settings = replace(_settings(await proxy.start()), reconciliation_interval_seconds=1)
+        app, resources = await asyncio.to_thread(
+            runtime_composition.compose_non_enforcing_dependencies, settings
+        )
+        try:
+            async with (
+                resources.lifespan(app),
+                AsyncClient(
+                    transport=ASGITransport(app=app), base_url="https://example.test"
+                ) as client,
+            ):
+                running = await _metrics_until(
+                    client, lambda now: now[_SUCCEEDED_ROUNDS] >= 3, seconds=20
+                )
+                assert (running[_HEALTHY], running[_FAILED_ROUNDS]) == (1, 0)
+
+                assert proxy.freeze_established() > 0
+                silent = await _metrics_until(client, lambda now: now[_HEALTHY] == 0, seconds=30)
+                assert silent[_HEALTHY] == 0 and silent[_FAILED_ROUNDS] >= 1
+                recovered = await _metrics_until(client, lambda now: now[_HEALTHY] == 1, seconds=60)
+                assert recovered[_HEALTHY] == 1
+                assert recovered[_SUCCEEDED_ROUNDS] > silent[_SUCCEEDED_ROUNDS]
+                await proxy.interrupt()
+        finally:
+            await proxy.interrupt()
+
+    asyncio.run(scenario())
+
+
+def _declare_additional_capability(database_url: str) -> None:
+    profile = load_bundled_profile()
+    engine = create_postgres_engine(database_url)
+
+    async def declare() -> None:
+        async with engine.begin() as connection:
+            current = (await load_current_compatibility(connection, profile)).declaration
+            successor = build_declaration(
+                profile,
+                generation=current.generation + 1,
+                revision_id="20991231_9999",
+                parent_revision_id=current.revision_id,
+                transition_kind="expand",
+                capabilities=(
+                    *current.capabilities,
+                    CapabilityDeclaration("test-additional/v1", "0" * 64),
+                ),
+            )
+            await connection.run_sync(
+                lambda migration: apply_forward_declaration(
+                    migration,
+                    profile,
+                    previous_revision_id=current.revision_id,
+                    proposed=successor,
+                    attest_resulting_capabilities=lambda _: None,
+                )
+            )
+            await connection.execute(
+                text("UPDATE public.alembic_version SET version_num = :revision"),
+                {"revision": successor.revision_id},
+            )
+        await engine.dispose()
+
+    asyncio.run(declare())
+
+
+async def _append_audit_events(engine: AsyncEngine, prefix: str, count: int) -> None:
+    async with PostgresUnitOfWork(engine) as unit_of_work:
+        for index in range(count):
+            appended = await unit_of_work.audit_events.append(
+                prepare_audit_event(
+                    AuditEventInput(
+                        idempotency_key=f"{prefix}-{index}",
+                        subject_type="dynamic-ci-plan",
+                        subject_id="plan",
+                        event_type="plan.persisted",
+                        created_at="2026-07-11T12:00:00.000Z",
+                        actor="test-suite",
+                        payload={"value": index},
+                    )
+                )
+            )
+            assert isinstance(appended, AuditAppendAppended)
+        await unit_of_work.commit()
 
 
 class _AvailableJwksProvider:
@@ -550,15 +1041,29 @@ def test_enforcing_runtime_registers_authority_without_staging_or_activating_it(
         control_plane_identity=control_plane_identity,
     )
 
-    original_check = DatabaseReadinessProbe.check
-    observed_budgets: list[int] = []
+    async def retain_events() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            await _append_audit_events(engine, "retained", 150)
+        finally:
+            await engine.dispose()
 
-    async def check(probe: DatabaseReadinessProbe) -> DatabaseReadiness:
-        observed_budgets.append(probe.audit_batch_size)
-        assert probe.audit_batch_size == 4096
-        return await original_check(probe)
+    original_load = readiness_module.load_audit_records_after
+    pages: list[int] = []
 
-    monkeypatch.setattr(DatabaseReadinessProbe, "check", check)
+    async def load(
+        connection: AsyncConnection, sequence: int, *, through_sequence: int, limit: int
+    ) -> tuple[AuditEventRecord, ...]:
+        records = await original_load(
+            connection, sequence, through_sequence=through_sequence, limit=limit
+        )
+        pages.append(len(records))
+        return records
+
+    asyncio.run(retain_events())
+    # The page size is under test, so one wave may take as long as a slow runner needs.
+    monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 60.0)
+    monkeypatch.setattr(readiness_module, "load_audit_records_after", load)
     runtime = compose_runtime_application(settings)
 
     assert isinstance(runtime, RuntimeApplication)
@@ -577,7 +1082,7 @@ def test_enforcing_runtime_registers_authority_without_staging_or_activating_it(
             assert response.status_code == 401
 
     assert (readiness.status_code, readiness.json()["status"]) == (200, "ready")
-    assert observed_budgets and set(observed_budgets) == {4096}
+    assert pages[:2] == [64, 64] and max(pages) == 64 and sum(pages) >= 150
     registration = admission.grant.registration
     assert stored[:2] == (
         (

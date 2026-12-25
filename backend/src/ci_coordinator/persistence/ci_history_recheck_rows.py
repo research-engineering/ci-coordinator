@@ -105,12 +105,21 @@ async def admit_history_recheck(
             revisit_completed=revisit_completed,
         )
         return "admitted"
-    # The caller holds the dataset scope lock, which serializes every queue admission.
+    if not recheck_capacity_available(
+        *await recheck_occupancy(connection, dataset.scope), hint.source
+    ):
+        return "capacity_reached"
+    await connection.execute(insert(rechecks).values(**encode_history_recheck(initial)))
+    return "admitted"
+
+
+async def recheck_occupancy(connection: AsyncConnection, scope: RepositoryScope) -> tuple[int, int]:
+    """Count all queued runs and repair runs; the caller's scope lock serializes admission."""
     sources = (
         (
             await connection.execute(
                 select(rechecks.c.source)
-                .where(history_scope_predicate(rechecks, dataset.scope))
+                .where(history_scope_predicate(rechecks, scope))
                 .limit(MAX_HISTORY_RECHECK_RUNS + 1)
             )
         )
@@ -119,10 +128,7 @@ async def admit_history_recheck(
     )
     if any(source not in {"recent", "repair"} for source in sources):
         raise ValueError("history recheck capacity contains an unknown source")
-    if not recheck_capacity_available(len(sources), sources.count("repair"), hint.source):
-        return "capacity_reached"
-    await connection.execute(insert(rechecks).values(**encode_history_recheck(initial)))
-    return "admitted"
+    return len(sources), sources.count("repair")
 
 
 async def write_history_recheck(

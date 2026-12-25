@@ -65,6 +65,17 @@ async def complete_history_page(
     return await _finish(connection, dataset, prior, claim, checkpoint, "page_recorded", page=1)
 
 
+async def restart_history_window(
+    connection: AsyncConnection, claim: HistoryClaim
+) -> HistoryTransition:
+    checkpoint = claim.state.checkpoint.restart_window()
+    locked = await lock_current_history_claim(connection, claim)
+    if locked is None:
+        return "claim_lost"
+    dataset, prior, _ = locked
+    return await _finish(connection, dataset, prior, claim, checkpoint, "provider_unavailable")
+
+
 async def complete_history_statistics(
     connection: AsyncConnection,
     claim: HistoryClaim,

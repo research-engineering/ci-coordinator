@@ -68,16 +68,18 @@ Archive storage records the provider facts exactly. `timing_quality` is derived,
 not another persisted authority. Only a consistent `JobTiming` may be projected;
 an inconsistent tuple returns no timing projection, never a negative duration or
 invented timestamp. Job population completeness does not imply timing quality.
-This changes archive admission only, not current CI evidence or its strict timing
-contract. Native witnesses bind realistic rerun input, canonical storage roundtrip,
+Native witnesses bind realistic rerun input, canonical storage roundtrip,
 unchanged raw timestamps and explicit absent timing; malformed identity remains
 rejected independently.
 
 The provider adapter must use the shared structural job-fact decoder, not the
-reconciliation wrapper that additionally requires ordered start/end times.
-The wrapper retains that strict predicate for existing reconciliation consumers;
-the archive admits raw facts and projects timing quality at its own boundary.
-There is no caller flag that silently weakens reconciliation admission.
+wrapper that additionally returns only ordered job times. The wrapper serves CI
+economics snapshots, which derive durations: it withholds the interval of a job
+whose times contradict each other and keeps the other jobs of the page. The
+archive admits raw facts and projects timing quality at its own boundary.
+Reconciliation decides only on job identity and conclusion, so no job time may
+hide the outcome of its run. Each entrypoint names its decoder; no caller flag
+selects a weaker admission.
 
 For H14, preserve the existing audit-before-observation lock order. Reordering
 locks could create a cycle with other writers; a nonblocking observation guard

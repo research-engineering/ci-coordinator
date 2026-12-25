@@ -13,13 +13,16 @@ from ci_coordinator.ci_economics.archive_analytics_models import (
 )
 
 
-def usable_duration_day(bucket: DailyBucket, minimum_samples: int) -> bool:
+def _complete_duration_day(bucket: DailyBucket) -> bool:
     return (
         bucket.coverage == "complete_retained"
-        and bucket.selected.duration_samples >= minimum_samples
         and bucket.selected.duration_samples == bucket.selected.jobs
         and bucket.conflict_excluded_jobs == 0
     )
+
+
+def usable_duration_day(bucket: DailyBucket, minimum_samples: int) -> bool:
+    return _complete_duration_day(bucket) and bucket.selected.duration_samples >= minimum_samples
 
 
 def forecast_occupancy(
@@ -32,16 +35,18 @@ def forecast_occupancy(
     if (
         collection_incomplete
         or not buckets
-        or not all(usable_duration_day(bucket, query.minimum_daily_samples) for bucket in buckets)
+        or not all(_complete_duration_day(bucket) for bucket in buckets)
     ):
-        return _unavailable(query, "incomplete_daily_coverage")
+        return _unavailable(query, buckets, "incomplete_daily_coverage")
+    if not all(usable_duration_day(bucket, query.minimum_daily_samples) for bucket in buckets):
+        return _unavailable(query, buckets, "insufficient_daily_samples")
     if cohort.observed_definition_changes:
-        return _unavailable(query, "incompatible_cohort")
+        return _unavailable(query, buckets, "incompatible_cohort")
     horizon = query.horizon_days
     if len(buckets) < FORECAST_TRAINING_DAYS + horizon * (
         FORECAST_CALIBRATION_FOLDS + FORECAST_MINIMUM_EVALUATION_FOLDS
     ):
-        return _unavailable(query, "insufficient_backtest")
+        return _unavailable(query, buckets, "insufficient_backtest")
     values = [bucket.selected.runner_ms for bucket in buckets]
     prefix = [0]
     for value in values:
@@ -98,6 +103,7 @@ def forecast_occupancy(
 
 def _unavailable(
     query: AnalyticsQuery,
+    buckets: tuple[DailyBucket, ...],
     reason: str,
 ) -> ForecastResult:
     return ForecastResult.model_validate(
@@ -106,5 +112,9 @@ def _unavailable(
             "reason": reason,
             "cutoff": query.created_until,
             "horizon_days": query.horizon_days,
+            "usable_days": sum(
+                usable_duration_day(bucket, query.minimum_daily_samples) for bucket in buckets
+            ),
+            "duration_samples": sum(bucket.selected.duration_samples for bucket in buckets),
         }
     )

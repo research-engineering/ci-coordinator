@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "ledgerId": "ci-coordinator.published-contracts/v1",
+  "releases": [
+    {
+      "sourceCommit": "91f0254b77dc4bb0c78c6241fb0db62f186af509",
+      "contracts": [
+        {
+          "path": "docs/specs/ci-coordinator-core/audit-json-resource-profile.v1.json",
+          "sha256": "06085d02c5421b09b1dc6b3d66b24c5cae8600f790b52a7f7977ab8223aa83ab"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-core/audit-persistence-byte-profile.v1.json",
+          "sha256": "db4a37ab2f9d63effe7cdb0cb29d6c48fa189ab8ddebbe4802975368df7f90f1"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-core/compiled-repository-policy.schema.v1.json",
+          "sha256": "7fda8e5a4f4f1c165fa9f1fa6c49ebf1a389ca74dfe52e96092f2ec5da6d51dc"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-core/config-document-profile.v1.json",
+          "sha256": "5f64bc28a911a4fbc18e656ce0bb0c19dd7d9aa5a9920e0fe869e9c4b1385523"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-core/config-producer-feasibility-profile.v1.json",
+          "sha256": "9b1478fda0e1d616b07a53edba7298f64f333774f2ca79dc883ef9dca52e944b"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-core/policy-admission-result-profile.v1.json",
+          "sha256": "af64ef7fe35d168cb007a6596f9d7161e6c4f8dc833ab22ed73851cc7d3ef0e4"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-core/repository-policy-semantics.v1.json",
+          "sha256": "7a183bca48dabd7819da2cc0cb54a345c71af3723b68c6d7588641f355980b25"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-core/repository-policy.schema.v1.json",
+          "sha256": "6814181fa09be3a5b64969adc295f844b8e3ee7af2b878ae1b2e1f0c2677ee56"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-runtime/dependency-graph.schema.v1.json",
+          "sha256": "e347c3b12058e9b4e621a64e0a21f65e7fa25311ea1a4eb40197f10bb1db61d3"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-runtime/plan-trust-root.schema.v1.json",
+          "sha256": "4970211e19a5052057b515f4d61e4deaef29a998070da52dbccc53c3f55268b6"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-runtime/production-admission-envelope.schema.v1.json",
+          "sha256": "63cd501b19aaaa8510589f9ca2fc8de5fac8a2c5d01aea08744d1497eb9537ee"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-runtime/production-admission-envelope.schema.v2.json",
+          "sha256": "666491bb3dc53b6f6eec4cd7bc09c575dc06a7532a8ca5ad8c1da59d1897b7f7"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-runtime/target-artifacts-source.schema.v1.json",
+          "sha256": "8068141ddb4600f06b4924b90a88820b65278099e7478ac38eb03771c432b43c"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-runtime/target-execution-registry.schema.v1.json",
+          "sha256": "d910682f825943f3d5a22b7c729f11a90b57527876adc3c90bdb7b7a500433d2"
+        },
+        {
+          "path": "docs/specs/ci-coordinator-runtime/test-manifest.schema.v1.json",
+          "sha256": "43c4546cc36906a8861b6b9ce4ace08e1e9c0c0fc569fa3fc1771e487819efa3"
+        }
+      ]
+    }
+  ],
+  "nonClaims": [
+    "The ledger freezes named contract bytes; it does not list registries, inventories or profiles that ordinary changes extend.",
+    "Byte equality does not prove that a reader accepts the same domain or that an unlisted contract is unpublished."
+  ]
+}

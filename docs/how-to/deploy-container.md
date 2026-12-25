@@ -72,7 +72,9 @@ prove declarative synchronization.
 
 Supply the migration DSN through the deployment secret provider. It must use
 the `postgresql+psycopg` driver and a principal authorized for the migration
-protocol.
+protocol. Percent-encode reserved characters in the password, for example `%40`
+for `@`: a DSN with an unescaped `@` after the credentials is rejected, because
+the rest of the password would be read as a host name and printed in errors.
 
 ```sh
 export CI_COORDINATOR_MIGRATION_DATABASE_DSN='postgresql+psycopg://...'
@@ -146,7 +148,9 @@ must never receive it.
 Inject the variables listed in [`.env.example`](../../.env.example) from the
 deployment secret and configuration owners. The resolved
 `CI_COORDINATOR_DATABASE_DSN` must identify the restricted runtime principal,
-not the migration principal.
+not the migration principal. The runtime adds default limits that detect a
+vanished database peer. To change one, set the libpq parameter in the DSN query;
+[Persistence](../architecture/modules/persistence.md#4-failure-behavior) lists them.
 
 If the deployment requires a corporate egress proxy, set the one canonical
 credential-free `CI_COORDINATOR_OUTBOUND_PROXY_URL` shown in `.env.example`.
@@ -283,19 +287,29 @@ curl --disable --fail-with-body http://127.0.0.1:3000/workbench
 ```
 
 Liveness proves only process responsiveness. Readiness becomes successful only
-after database attestation, JWKS availability, and one complete reconciliation
-round. The public readiness body intentionally does not identify the failed
-dependency. Keep `/metrics` on a restricted observability network even though
-connected runtime also requires its distinct bearer. Authenticate configuration
-and control-plane commands separately; use
+after database attestation, verification of the retained audit ledger, JWKS
+availability, and one complete reconciliation round. A new process verifies the
+whole ledger again, so the first `503` period after a restart grows with the
+number of retained audit events; the first `/readyz` call starts this work, and
+it continues between calls. `/readyz` also stays at `503` while the database does
+not declare every schema capability that this build requires, for example after
+a skipped or failed migration, or when an older image runs after a migration
+that removed one of its capabilities. The public readiness body intentionally
+does not identify the failed dependency.
+
+Keep `/metrics` on a restricted observability network even though connected
+runtime also requires its distinct bearer. Authenticate configuration and
+control-plane commands separately; use
 [Manage Repository Policy](manage-repository-policy.md) for epoch registration
 and activation without process restart.
 
 The container health probe intentionally also accepts a pre-ASGI `503` as a
 responsive process, avoiding overload-driven restart amplification. Container
 `healthy` therefore proves neither readiness nor available request capacity.
-Retain separate readiness and edge admission/saturation observations; do not
-change this liveness contract to treat every overload as a restart condition.
+Request `/readyz` on each replica at least once every 30 seconds: the readiness
+metrics and their alert change only with these requests. Retain separate edge
+admission/saturation observations; do not change this liveness contract to treat
+every overload as a restart condition.
 
 ## 6. Promote To Receipt-Gated Enforcement
 
@@ -401,6 +415,12 @@ The matrix follows GitHub's endpoint and webhook contracts for
 [webhook events](https://docs.github.com/en/webhooks/webhook-events-and-payloads).
 The platform administrator must verify the live App configuration against this
 matrix; repository code and local tests cannot prove provider-side settings.
+
+Leave `workflow_job` unsubscribed. The runtime admits its `completed` action
+only as an optional cross-check of job facts; queue, runner occupancy and
+attempt wall come from the jobs API without it. GitHub sends several of these
+deliveries for every job, and each one occupies webhook admission and adds an
+audit event.
 
 ### Public Ingress Admission
 
@@ -520,6 +540,61 @@ the current compatible artifact with `CI_COORDINATOR_RUNTIME_MODE=non_enforcing`
 Neither action requires deleting retained authority evidence. Re-enabling a
 latch requires an audited exact-target `enable_omission` command plus
 still-valid production admission.
+
+## 10. Back Up And Restore The Database
+
+Both a physical backup and a logical dump can be restored. For a logical
+restore, use PostgreSQL 18 client tools and create the migration principal and
+the restricted runtime role from Step 3 in the target cluster first, because
+the dump names both. Then restore into an empty database as the migration
+principal:
+
+```sh
+pg_dump --format=custom --file=coordinator.dump --dbname="${SOURCE_DATABASE}"
+PGTZ=UTC pg_restore --exit-on-error --dbname="${TARGET_DATABASE}" coordinator.dump
+```
+
+`PGTZ=UTC` matters because retention constraints add calendar days while rows
+are loaded. Both variables are libpq connection strings; take them from the
+deployment secret provider.
+
+Finish the restore with the same image digest that served the source database:
+
+1. run `ci-coordinator-database-access apply` from Step 3. A dump does not
+   record privileges on table row types, so the service and `check` reject the
+   restored database until `apply` revokes the default PUBLIC access;
+2. run `check` from Step 3;
+3. verify the retained ledger with a
+   [complete audit replay](replay-audit-evidence.md);
+4. start the service with `CI_COORDINATOR_RUNTIME_MODE=non_enforcing` and wait
+   for readiness as in Step 5;
+5. before you return to `enforcing`, send again every repository
+   `disable_omission` latch that must still hold, as in
+   [emergency controls](emergency-controls.md), and repeat a production cutover
+   that began after the backup.
+
+The last step is needed because a restore returns the database to the time of
+the backup. Everything committed later is lost, including latches, cutovers and
+configuration activations. Everything removed later is back: deleted history,
+and ended sessions until they expire.
+
+Do not serve a database after an interrupted `pg_restore --disable-triggers` or
+with `session_replication_role = replica` left on the database or a role:
+foreign keys and immutability guards are off, and readiness stays
+`database_capability_unavailable`. Restore again into an empty database.
+Re-enabling the triggers does not check the rows loaded without them.
+
+Move to a newer image only after these steps, starting with its migration in
+Step 2. A database that an earlier image served with a daylight-saving default
+time zone can hold observations whose retention end is one hour off; a logical
+restore in UTC rejects them. They expire within 90 days, so keep a physical
+backup until then.
+
+This procedure restores availability. It does not reconcile the deletion fences
+of a [dataset erasure](../features/history-review-convergence.md#wp3-dataset-erasure-and-restart),
+so it qualifies neither a safe restore of erased history nor the erasure of all
+copies. It also does not prove a recovery time, a backup schedule, or the
+integrity of the storage that holds the backup.
 
 ## Evidence To Retain
 

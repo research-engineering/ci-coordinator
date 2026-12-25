@@ -12,10 +12,11 @@ Owner: GitHub job admission; REQ-CI-RUNTIME-038 and REQ-CI-RUNTIME-042
 
 ## Decision
 
-Normalize GitHub's zero runner-reference sentinel before constructing a
-canonical runner identity. Preserve positive identifiers and their names;
-never persist zero as an identity. REST and webhook admission implement the
-same conversion under their existing, separate module owners.
+Normalize GitHub's zero runner-reference sentinel, and a group reported without
+an ID, before constructing a canonical runner identity. Preserve positive
+identifiers and their names; never persist zero as an identity. REST and webhook
+admission implement the same conversion under their existing, separate module
+owners.
 
 This corrects provider compatibility, not CI selection. Valid jobs previously
 rejected as malformed become available to economics and reconciliation.
@@ -29,6 +30,13 @@ a zero runner-group sentinel. A positive-only REST decoder rejects otherwise
 valid timestamps, conclusions and identity; webhook normalization can share the
 same assumption. Positive self-hosted group fixtures alone do not cover this
 case. No former live collection receipt is carried into this export.
+
+A partial rerun is the second form of the same fact. For a job repeated from the
+previous attempt GitHub keeps the hosted runner's ID and name but reports a null
+group ID beside the group name `GitHub Actions`; the first attempt reported zero
+for that runner. Both forms say that no addressable group is known. A strict
+null pair would reject every such page, so no partially rerun attempt on hosted
+runners could be measured.
 
 The [GitHub jobs API](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
 owns the provider wire format. Its example is not an exhaustive value-domain
@@ -46,19 +54,21 @@ For each raw runner or group pair `(id, name)`, first validate both operands:
 Then normalize:
 
 ```text
-id = 0                         -> (None, None)
-id = None and name absent/empty -> (None, None)
-id > 0 and name nonempty        -> (id, name)
-every other pair                -> reject
+id = 0                                 -> (None, None)
+group id = None                        -> (None, None)
+runner id = None and name absent/empty -> (None, None)
+id > 0 and name nonempty               -> (id, name)
+every other pair                       -> reject
 
 canonical group present -> canonical runner present
 ```
 
-A bounded display name accompanying zero is not an identity and is discarded.
-In particular, a hosted group label does not become a fabricated group ID.
-No runner label, organization name or repository ID controls this conversion.
-Null with a nonempty name, positive ID with an absent/empty name, negative or
-unsafe IDs, invalid strings and a group without a runner remain rejected.
+A bounded display name accompanying zero, or a group without an ID, is not an
+identity and is discarded. In particular, a hosted group label does not become a
+fabricated group ID. No runner label, organization name or repository ID
+controls this conversion. A null runner ID with a nonempty name, a positive ID
+with an absent/empty name, negative or unsafe IDs, invalid strings and a group
+without a runner remain rejected.
 `0.0` and `False` must not take the integer-zero branch.
 
 For admitted input `x`, `N(N(x)) = N(x)` when canonical absent references are
@@ -82,6 +92,11 @@ independence: one conformance corpus exercises both owners. Revisit extraction
 if another consumer needs this policy and an admissible shared owner offers a
 lower total maintenance cost. Revisit sentinel semantics if GitHub establishes
 a meaningful addressable zero identity or a new contradictory representation.
+
+Admitting repeated jobs is safe only together with the rule that their old
+interval is not work of the later attempt; the
+[measurement definition](ci-economics-and-regression-telemetry.md#6-measurement-algebra)
+owns that rule.
 
 Pydantic is not added here: these bounded decoders already distinguish malformed
 outcomes and raw JSON types. Another model would not establish provider meaning

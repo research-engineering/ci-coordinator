@@ -546,7 +546,11 @@ def defer_collection_claim(
         return CollectionClaimLost(claim.source.source_id)
     delay = _stable_retry_delay(state.backoff_seconds, claim)
     next_attempt = checked_at + timedelta(seconds=delay)
-    if state.attempt_count >= state.max_attempts:
+    # Finding a run unfinished is waiting, not failure: only the source deadline bounds it.
+    # A deferred state must still record at least one claim, so the first one stays counted.
+    waiting = reason == "provider_not_terminal"
+    attempt_count = max(1, state.attempt_count - 1) if waiting else state.attempt_count
+    if attempt_count >= state.max_attempts:
         return _terminal_state(state, checked_at, "attempts_exhausted", reason)
     if next_attempt + timedelta(seconds=policy.lease_seconds) >= state.deadline_at:
         return _terminal_state(state, checked_at, "deadline_exceeded", reason)
@@ -554,6 +558,8 @@ def defer_collection_claim(
         state,
         status="deferred",
         revision=state.revision + 1,
+        attempt_count=attempt_count,
+        claim_generation=attempt_count,
         backoff_seconds=min(state.backoff_seconds * 2, state.max_backoff_seconds),
         next_attempt_at=next_attempt,
         lease_owner_id=None,

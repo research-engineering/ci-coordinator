@@ -30,6 +30,7 @@ from scripts.proofkit_retirements import (
 )
 from scripts.proofkit_route_contract import binds_executable_test
 from scripts.proofkit_route_sources import load_route_authority
+from scripts.published_contracts import validate_published_contracts
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _REQUIRED_TUPLES_PATH = "proofkit/required-binding-tuples.v1.json"
@@ -92,6 +93,7 @@ def requirements_report(
     transition_base_ref = requirement_transition_base_ref(
         requirement_files, repo_root=repo_root, env=selected_env
     )
+    published_contract_count = validate_published_contracts(repo_root, transition_base_ref)
     previous_requirement_files = (
         []
         if transition_base_ref is None
@@ -152,6 +154,7 @@ def requirements_report(
             "bindingAdmission": "passed",
             "bindingSourceCount": route_authority.source_count,
             "feedbackRecordCount": feedback_summary.record_count,
+            "publishedContractCount": published_contract_count,
             "requirementSourceCount": len(requirement_files),
             "sourceReplacementCount": source_replacement_count,
             "requirementTransitionCount": len(transition_reports),

@@ -54,7 +54,8 @@ export async function applyArchiveRetention(
       (value.preview === null
         ? status === 409
         : status === 200 &&
-          value.dataRevision === parsed.data.selection.dataRevision + 1 &&
+          value.dataRevision !== null &&
+          value.dataRevision > parsed.data.selection.dataRevision &&
           JSON.stringify(value.preview) === JSON.stringify(reviewed.preview)),
   });
 }

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from math import isfinite
@@ -15,6 +15,7 @@ from prometheus_client import Counter, Gauge, Histogram
 
 from ci_coordinator.observability.background_health import BackgroundHealth
 from ci_coordinator.observability.metrics import MetricsRegistry, PrometheusSnapshot
+from ci_coordinator.observability.readiness import DATABASE_READINESS_REASONS
 
 type PlanningStage = Literal[
     "active_epoch",
@@ -284,6 +285,7 @@ _HISTORY_ITEM_OUTCOMES: Final = frozenset(
         "claim_lost",
         "capacity_reached",
         "aborted",
+        "busy",
         "none_due",
         "recovered",
         "store_unavailable",
@@ -293,6 +295,7 @@ _HISTORY_ITEM_OUTCOMES: Final = frozenset(
 _HISTORY_PROVIDER_OUTCOMES: Final = frozenset(
     {
         "page",
+        "population_shrunk",
         "complete",
         "partial",
         "unavailable",
@@ -486,6 +489,12 @@ class RuntimeMetrics:
             ("dependency",),
             registry=prometheus,
         )
+        self._database_readiness_results = Counter(
+            "ci_coordinator_database_readiness_results_total",
+            "Completed database readiness checks by closed private reason.",
+            ("reason",),
+            registry=prometheus,
+        )
         self._background_healthy = Gauge(
             "ci_coordinator_reconciliation_background_healthy",
             "Whether periodic reconciliation is currently healthy.",
@@ -606,10 +615,22 @@ class RuntimeMetrics:
         self._instrumentation_failure_count = 0
         self._instrumentation_failure_lock = Lock()
         self._terminal_failure_observed = False
+        self._background_health_source: Callable[[], BackgroundHealth] | None = None
         self._initialize_bounded_series()
 
     def snapshot(self) -> PrometheusSnapshot:
+        if self._background_health_source is not None:
+            try:
+                health = self._background_health_source()
+            except Exception:
+                self._record_instrumentation_failure("background")
+            else:
+                self.background_health(health)
         return self._registry.snapshot()
+
+    def bind_background_health(self, source: Callable[[], BackgroundHealth]) -> None:
+        """Read the in-memory state at every exposition, so it needs no readiness request."""
+        self._background_health_source = source
 
     @property
     def instrumentation_failure_count(self) -> int:
@@ -766,6 +787,11 @@ class RuntimeMetrics:
             self._dependency_ready.remove(dependency)
         except Exception:
             self._record_instrumentation_failure("dependency_readiness")
+
+    def database_readiness_result(self, reason: str) -> None:
+        self._safe_increment(
+            self._database_readiness_results, _member(reason, set(DATABASE_READINESS_REASONS))
+        )
 
     def background_health(self, health: BackgroundHealth) -> None:
         try:
@@ -935,6 +961,7 @@ class RuntimeMetrics:
             ("other", "replay_mismatch", "safe", "unknown", "unsafe"),
         )
         _initialize(self._runner_snapshots, ("fresh", "missing", "other", "stale"))
+        _initialize(self._database_readiness_results, (*DATABASE_READINESS_REASONS, "other"))
         _initialize(self._reconciliation_rounds, ("failed", "succeeded"))
         for operation in _MAINTENANCE_OPERATIONS:
             for result in _MAINTENANCE_RESULTS:

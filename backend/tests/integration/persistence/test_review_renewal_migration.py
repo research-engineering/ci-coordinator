@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
-from datetime import timedelta
+from collections.abc import Callable
+from dataclasses import asdict, replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from alembic import command
-from sqlalchemy import Table, create_engine, select, text
+from sqlalchemy import Table, create_engine, delete, event, insert, select, text, update
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -14,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from ci_coordinator.persistence import PostgresUnitOfWork, compatibility_profile
 from ci_coordinator.persistence import review_renewal_migration as migration
 from ci_coordinator.persistence.compatibility_contracts import (
+    CapabilityDeclaration,
     RevisionDeclaration,
     build_declaration,
 )
@@ -22,13 +24,18 @@ from ci_coordinator.persistence.compatibility_profile import (
     load_bundled_profile,
 )
 from ci_coordinator.persistence.connection import create_postgres_engine
-from ci_coordinator.persistence.errors import DatabaseCapabilityUnavailable
+from ci_coordinator.persistence.errors import (
+    DatabaseCapabilityUnavailable,
+    DatabaseCompatibilityError,
+)
 from ci_coordinator.persistence.migration_protocol import apply_forward_declaration
 from ci_coordinator.persistence.migration_result_attestation import attest_resulting_capabilities
 from ci_coordinator.persistence.proposal_review_unit_of_work import PostgresProposalReviewUnitOfWork
 from ci_coordinator.persistence.schema import (
     audit_events,
     audit_ledger_head,
+    compatibility_capabilities,
+    compatibility_declarations,
     config_epochs,
     control_plane_sessions,
     repository_attestation_transactions,
@@ -60,6 +67,21 @@ from .test_proposal_review_registration import (
 
 pytestmark = pytest.mark.persistence
 
+_PENDING_ROW = {
+    "transaction_digest": b"p" * 32,
+    "session_handle_digest": b"s" * 32,
+    "installation_id": 1,
+    "repository_id": 2,
+    "operation_id": "fresh",
+    "proposal_manifest_id": "proposal:" + "a" * 32,
+    "provider_revision": "b" * 40,
+    "proposal_digest": "c" * 64,
+    "initiating_actor": "keycloak-human:v1:" + "d" * 64,
+    "authority_profile_digest": "e" * 64,
+    "issued_at": datetime(2026, 9, 26, 10, tzinfo=UTC),
+    "expires_at": datetime(2026, 9, 26, 10, 1, tzinfo=UTC),
+}
+
 
 class _OldRequiredReviewUow(PostgresProposalReviewUnitOfWork):
     def __init__(self, engine: AsyncEngine) -> None:
@@ -81,6 +103,12 @@ class _OldRequiredReviewUow(PostgresProposalReviewUnitOfWork):
     def _initialize_repositories(self) -> None:
         self.initialized = True
         super()._initialize_repositories()
+
+
+def _insert_pending(connection: Connection) -> None:
+    # The parent session is irrelevant here, so its foreign key is not enforced.
+    connection.execute(text("SET LOCAL session_replication_role = replica"))
+    connection.execute(insert(repository_attestation_transactions).values(_PENDING_ROW))
 
 
 def _rows(connection: Connection, table: Table) -> tuple[tuple[object, ...], ...]:
@@ -266,6 +294,146 @@ def test_cutoff_rolls_back_on_failure_then_preserves_history_and_rejects_old_pen
         with engine.connect() as connection:
             assert _rows(connection, repository_attestation_transactions) == current_pending
             assert tuple(_rows(connection, table) for table in protected) == before
+    finally:
+        engine.dispose()
+
+
+def test_each_revision_requires_its_exact_predecessor(unmigrated_database_url: str) -> None:
+    command.upgrade(alembic_config(unmigrated_database_url), "20260915_0015")
+    profile = load_bundled_profile()
+    previous, contracted, _expanded = migration.renewal_declarations()
+    engine = create_engine(unmigrated_database_url)
+
+    def reject(
+        connection: Connection, step: Callable[[Connection], None], damage: str, message: str
+    ) -> None:
+        with connection.begin_nested() as savepoint:
+            connection.execute(text(damage))
+            with pytest.raises(DatabaseCompatibilityError, match=message):
+                step(connection)
+            savepoint.rollback()
+
+    def reject_other_declaration(
+        connection: Connection,
+        step: Callable[[Connection], None],
+        released: RevisionDeclaration,
+        capabilities: tuple[CapabilityDeclaration, ...],
+    ) -> None:
+        """Declare a valid predecessor of the same name that this release never published."""
+        other = build_declaration(
+            profile,
+            generation=released.generation,
+            revision_id=released.revision_id,
+            parent_revision_id=released.parent_revision_id,
+            transition_kind=released.transition_kind,
+            capabilities=capabilities,
+        )
+        revision = compatibility_capabilities.c.revision_id == released.revision_id
+        with connection.begin_nested() as savepoint:
+            connection.execute(text("SET LOCAL session_replication_role = replica"))
+            connection.execute(delete(compatibility_capabilities).where(revision))
+            connection.execute(
+                insert(compatibility_capabilities),
+                [{"revision_id": other.revision_id, **asdict(item)} for item in other.capabilities],
+            )
+            connection.execute(
+                update(compatibility_declarations)
+                .where(compatibility_declarations.c.revision_id == other.revision_id)
+                .values(declaration_hash=other.declaration_hash)
+            )
+            connection.execute(text("SET LOCAL session_replication_role = origin"))
+            with pytest.raises(DatabaseCompatibilityError, match="exact predecessor declaration"):
+                step(connection)
+            savepoint.rollback()
+
+    drop_manifest_uniqueness = (
+        "ALTER TABLE ci_coordinator.workflow_proposal_reviews "
+        "DROP CONSTRAINT uq_workflow_proposal_reviews_scope_manifest"
+    )
+    try:
+        with engine.connect() as connection, connection.begin():
+            retire = migration.retire_pending_review_authority
+            reject(connection, retire, drop_manifest_uniqueness, "cutoff predecessor schema")
+            reject(
+                connection,
+                retire,
+                "ALTER TABLE ci_coordinator.repository_attestation_transactions "
+                "DROP CONSTRAINT ck_repository_attestation_transactions_time",
+                "cutoff predecessor schema",
+            )
+            unreleased = CapabilityDeclaration("unreleased-state/v1", "1" * 64)
+            reject_other_declaration(
+                connection, retire, previous, (*previous.capabilities, unreleased)
+            )
+            retire(connection)
+            connection.execute(
+                text("UPDATE public.alembic_version SET version_num = :revision"),
+                {"revision": contracted.revision_id},
+            )
+            expand = migration.expand_explicit_review_authority
+            reject(connection, expand, drop_manifest_uniqueness, "renewal predecessor schema")
+            reject_other_declaration(connection, expand, contracted, contracted.capabilities[1:])
+            expand(connection)
+    finally:
+        engine.dispose()
+
+
+def test_cutoff_rejects_a_challenge_committed_after_its_deletion(
+    unmigrated_database_url: str,
+) -> None:
+    command.upgrade(alembic_config(unmigrated_database_url), "20260915_0015")
+    engine = create_engine(unmigrated_database_url)
+
+    def insert_late(_connection: object, _cursor: object, statement: str, *_rest: object) -> None:
+        if statement.startswith("DELETE FROM ci_coordinator.repository_attestation_transactions"):
+            with engine.begin() as unfenced:
+                _insert_pending(unfenced)
+
+    event.listen(engine, "after_cursor_execute", insert_late)
+    try:
+        with (
+            engine.connect() as connection,
+            connection.begin(),
+            pytest.raises(DatabaseCompatibilityError, match="retained a pending challenge"),
+        ):
+            migration.retire_pending_review_authority(connection)
+    finally:
+        engine.dispose()
+
+
+def test_reapplied_revisions_validate_without_repeating_their_changes(
+    unmigrated_database_url: str,
+) -> None:
+    config = alembic_config(unmigrated_database_url)
+    command.upgrade(config, "20260926_0016")
+    engine = create_engine(unmigrated_database_url)
+    try:
+        with engine.begin() as connection:
+            _insert_pending(connection)
+        with engine.connect() as connection:
+            pending = _rows(connection, repository_attestation_transactions)
+        for predecessor, revision, generations in (
+            ("20260915_0015", "20260926_0016", 16),
+            ("20260926_0016", "20260926_0017", 17),
+            ("20260926_0016", "20260926_0017", 17),
+        ):
+            command.stamp(config, predecessor)
+            command.upgrade(config, revision)
+            with engine.connect() as connection:
+                assert _rows(connection, repository_attestation_transactions) == pending
+                assert (
+                    connection.scalar(
+                        text(
+                            "SELECT count(*) FROM "
+                            "ci_coordinator.database_compatibility_declarations"
+                        )
+                    )
+                    == generations
+                )
+                assert (
+                    connection.scalar(text("SELECT version_num FROM public.alembic_version"))
+                    == revision
+                )
     finally:
         engine.dispose()
 

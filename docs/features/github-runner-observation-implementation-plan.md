@@ -40,7 +40,7 @@ Design: [GitHub runner observation](github-runner-observation.md)
 | Zero is a wire sentinel, not canonical identity | Hosted zero-group and fully unassigned zero-ID controls                     |
 | Raw types remain strict                         | Bool, float, string, negative and unsafe-ID mutants                         |
 | Name validation cannot be skipped               | Oversized, surrogate and non-string names with zero ID                      |
-| References remain coherent                      | Missing/empty positive-ID name; null-ID nonempty name; group without runner |
+| References remain coherent                      | Missing/empty positive-ID name; null-ID runner name; group without runner   |
 | Both boundaries agree                           | Same corpus through signed webhook preparation and REST admission           |
 | Canonicalization is stable                      | Project admitted pairs back to the wire; normalize again                    |
 | Collection reaches the repaired path            | Native observer plus economics provider over complete wire responses        |

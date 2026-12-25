@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import re
 import traceback
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
@@ -12,11 +14,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 import ci_coordinator.persistence.readiness as readiness_module
+from ci_coordinator.audit_replay import AuditEventInput, AuditEventRecord, build_audit_event
+from ci_coordinator.observability.readiness import DATABASE_READINESS_REASONS
 from ci_coordinator.persistence import (
     DatabaseReadiness,
     DatabaseReadinessProbe,
     check_database_readiness,
 )
+from ci_coordinator.persistence.errors import PersistenceInvariantViolation
 
 
 @pytest.mark.parametrize("audit_batch_size", [1, 4, 4096])
@@ -103,6 +108,400 @@ def test_independent_database_readiness_probes_keep_distinct_audit_budgets(
                 await probe.drain()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("remaining_seconds", "pages"), [(20.0, 4), (1.0, 2), (0.0, 1)])
+def test_wave_catch_up_leaves_half_of_its_deadline_for_publication(
+    monkeypatch: pytest.MonkeyPatch, remaining_seconds: float, pages: int
+) -> None:
+    async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        records = _audit_chain(8)
+        clock = 100.0
+        limits: list[int] = []
+
+        async def load(
+            _connection: object, sequence: int, *, through_sequence: int, limit: int
+        ) -> tuple[AuditEventRecord, ...]:
+            nonlocal clock
+            clock += 0.25
+            limits.append(limit)
+            return records[sequence : min(through_sequence, sequence + limit)]
+
+        monkeypatch.setattr(readiness_module, "load_audit_records_after", load)
+        monkeypatch.setattr(loop, "time", lambda: clock)
+        try:
+            result = await readiness_module._extend_verified_prefix(
+                cast(AsyncConnection, object()),
+                readiness_module._LedgerHead(8, records[7].event_hash),
+                None,
+                audit_batch_size=1,
+                deadline=clock + remaining_seconds,
+            )
+        finally:
+            monkeypatch.setattr(loop, "time", real_time)
+        assert result == (
+            DatabaseReadiness(False, "audit_verification_in_progress"),
+            records[pages - 1],
+        )
+        assert limits == [1] * pages
+
+    asyncio.run(scenario())
+
+
+def test_enforcing_page_publishes_progress_where_a_whole_ledger_page_outlasts_its_wave(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        records = _audit_chain(160)
+        head = readiness_module._LedgerHead(160, records[-1].event_hash)
+        clock = 100.0
+
+        async def load(
+            _connection: object, sequence: int, *, through_sequence: int, limit: int
+        ) -> tuple[AuditEventRecord, ...]:
+            nonlocal clock
+            page = records[sequence : min(through_sequence, sequence + limit)]
+            clock += 0.05 * len(page)
+            return page
+
+        async def load_head(*_: object, **__: bool) -> dict[str, object]:
+            return {
+                "revision": 160,
+                "last_sequence": 160,
+                "last_event_hash": bytes.fromhex(records[-1].event_hash),
+                "maximum_sequence": 160,
+            }
+
+        async def check(
+            *_: object,
+            previous_record: AuditEventRecord | None,
+            audit_batch_size: int,
+            deadline: float,
+            **__: object,
+        ) -> tuple[DatabaseReadiness, AuditEventRecord | None]:
+            return await readiness_module._extend_verified_prefix(
+                cast(AsyncConnection, object()),
+                head,
+                previous_record,
+                audit_batch_size=audit_batch_size,
+                deadline=deadline,
+            )
+
+        monkeypatch.setattr(readiness_module, "load_audit_records_after", load)
+        monkeypatch.setattr(readiness_module, "_load_head_row", load_head)
+        monkeypatch.setattr(readiness_module, "_check_database_readiness", check)
+        monkeypatch.setattr(loop, "time", lambda: clock)
+        observed: list[list[DatabaseReadiness]] = []
+        try:
+            for page in (
+                readiness_module.ENFORCING_READINESS_AUDIT_BATCH_SIZE,
+                readiness_module.READINESS_AUDIT_BATCH_SIZE,
+            ):
+                probe = DatabaseReadinessProbe(
+                    cast(AsyncEngine, object()),
+                    tmp_path / "alembic.ini",
+                    timeout_ms=5_000,
+                    audit_batch_size=page,
+                )
+                observed.append([await probe.check() for _ in range(3)])
+        finally:
+            monkeypatch.setattr(loop, "time", real_time)
+        assert observed == [
+            [
+                DatabaseReadiness(False, "audit_verification_in_progress", 64),
+                DatabaseReadiness(False, "audit_verification_in_progress", 128),
+                DatabaseReadiness(True, "ready", 160),
+            ],
+            [DatabaseReadiness(False, "readiness_timeout")] * 3,
+        ]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("observed", "reason", "verified"),
+    [
+        ((3, 5, 5), "ready", 5),
+        ((3, 2), "audit_head_invalid", None),
+        ((3, -3), "audit_head_invalid", None),
+    ],
+)
+def test_wave_follows_ordinary_appends_but_not_a_replaced_head(
+    monkeypatch: pytest.MonkeyPatch,
+    observed: tuple[int, ...],
+    reason: str,
+    verified: int | None,
+) -> None:
+    async def scenario() -> None:
+        records = _audit_chain(5)
+        heads = iter(observed[1:])
+        loads: list[tuple[int, int]] = []
+
+        async def load(
+            _connection: object, sequence: int, *, through_sequence: int, limit: int
+        ) -> tuple[AuditEventRecord, ...]:
+            loads.append((sequence, through_sequence))
+            return records[sequence : min(through_sequence, sequence + limit)]
+
+        async def load_head(_connection: object, **_: bool) -> dict[str, object]:
+            revision = next(heads)
+            replaced, revision = revision < 0, abs(revision)
+            return {
+                "revision": revision,
+                "last_sequence": revision,
+                "last_event_hash": (
+                    bytes(32) if replaced else bytes.fromhex(records[revision - 1].event_hash)
+                ),
+                "maximum_sequence": revision,
+            }
+
+        monkeypatch.setattr(readiness_module, "load_audit_records_after", load)
+        monkeypatch.setattr(readiness_module, "_load_head_row", load_head)
+        result, last_record = await readiness_module._extend_verified_prefix(
+            cast(AsyncConnection, object()),
+            readiness_module._LedgerHead(observed[0], records[observed[0] - 1].event_hash),
+            None,
+            audit_batch_size=1,
+            deadline=asyncio.get_running_loop().time() + 60,
+        )
+        assert result == DatabaseReadiness(reason == "ready", reason)
+        assert last_record == (None if verified is None else records[verified - 1])
+        assert loads == [
+            (0, 3),
+            (1, 3),
+            (2, 3),
+            *([] if verified is None else [(3, 5), (4, 5)]),
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_undecodable_row_is_ledger_damage_but_a_failed_read_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        records = _audit_chain(3)
+        failure: Exception = PersistenceInvariantViolation("private stored evidence")
+
+        async def load(*_: object, **__: object) -> tuple[AuditEventRecord, ...]:
+            raise failure
+
+        async def extend() -> tuple[DatabaseReadiness, AuditEventRecord | None]:
+            return await readiness_module._extend_verified_prefix(
+                cast(AsyncConnection, object()),
+                readiness_module._LedgerHead(3, records[2].event_hash),
+                records[1],
+                audit_batch_size=1,
+                deadline=asyncio.get_running_loop().time() + 60,
+            )
+
+        monkeypatch.setattr(readiness_module, "load_audit_records_after", load)
+        assert await extend() == (DatabaseReadiness(False, "audit_chain_invalid"), None)
+        failure = SQLAlchemyError("private query failure")
+        with pytest.raises(SQLAlchemyError) as raised:
+            await extend()
+        assert raised.value is failure
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize("outcome", ["ready", "store_unavailable_or_invalid"])
+def test_only_a_managed_probe_finishes_catch_up_without_further_demand(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, managed: bool, outcome: str
+) -> None:
+    async def scenario() -> None:
+        records = _audit_chain(3)
+        checkpoints: list[AuditEventRecord | None] = []
+
+        async def check(
+            *_: object, previous_record: AuditEventRecord | None, **__: object
+        ) -> tuple[DatabaseReadiness, AuditEventRecord | None]:
+            checkpoints.append(previous_record)
+            await asyncio.sleep(0)
+            verified = len(checkpoints)
+            if verified <= 3:
+                return (
+                    DatabaseReadiness(False, "audit_verification_in_progress"),
+                    records[verified - 1],
+                )
+            return (
+                DatabaseReadiness(outcome == "ready", outcome),
+                previous_record if outcome == "ready" else None,
+            )
+
+        monkeypatch.setattr(readiness_module, "_check_database_readiness", check)
+        probe = DatabaseReadinessProbe(
+            cast(AsyncEngine, object()), tmp_path / "alembic.ini", managed=managed
+        )
+        probe.activate()
+        try:
+            assert await probe.check() == DatabaseReadiness(
+                False, "audit_verification_in_progress", 1
+            )
+            for _ in range(50):
+                await asyncio.sleep(0)
+            assert probe._inflight is not None and probe._inflight.done()
+            assert checkpoints == ([None, *records] if managed else [None])
+            assert probe._last_record == records[2 if managed else 0]
+        finally:
+            await probe.drain()
+
+    asyncio.run(scenario())
+
+
+def test_retained_ledger_failure_limits_each_demand_to_one_wave(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        records = _audit_chain(3)
+        damaged = True
+        checkpoints: list[int] = []
+
+        async def check(
+            *_: object, previous_record: AuditEventRecord | None, **__: object
+        ) -> tuple[DatabaseReadiness, AuditEventRecord | None]:
+            verified = 0 if previous_record is None else previous_record.sequence
+            checkpoints.append(verified)
+            await asyncio.sleep(0)
+            if verified == 2 and damaged:
+                return DatabaseReadiness(False, "audit_chain_invalid"), None
+            if verified == 3:
+                return DatabaseReadiness(True, "ready"), previous_record
+            return DatabaseReadiness(False, "audit_verification_in_progress"), records[verified]
+
+        async def demand() -> tuple[DatabaseReadiness, list[int]]:
+            """Return the answer and the checkpoint of every wave that one check started."""
+            checkpoints.clear()
+            result = await probe.check()
+            for _ in range(50):
+                await asyncio.sleep(0)
+            assert probe._inflight is not None and probe._inflight.done()
+            return result, checkpoints.copy()
+
+        monkeypatch.setattr(readiness_module, "_check_database_readiness", check)
+        probe = DatabaseReadinessProbe(
+            cast(AsyncEngine, object()), tmp_path / "alembic.ini", managed=True
+        )
+        probe.activate()
+        in_progress = DatabaseReadiness(False, "audit_verification_in_progress", 1)
+        failure = DatabaseReadiness(False, "audit_chain_invalid")
+        ready = DatabaseReadiness(True, "ready", 3)
+        try:
+            assert await demand() == (in_progress, [0, 1, 2])
+            assert [await demand() for _ in range(4)] == [
+                (failure, [verified]) for verified in (0, 1, 2, 0)
+            ]
+            damaged = False
+            assert [await demand() for _ in range(3)] == [
+                (failure, [1]),
+                (failure, [2]),
+                (ready, [3]),
+            ]
+            probe._last_record = records[0]
+            assert (await demand())[1] == [1, 2, 3]
+        finally:
+            await probe.drain()
+
+    asyncio.run(scenario())
+
+
+def test_stop_ends_autonomous_catch_up_and_keeps_its_published_prefix(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        records = _audit_chain(1)
+        calls = 0
+        entered = asyncio.Event()
+
+        async def check(*_: object, **__: object) -> tuple[DatabaseReadiness, AuditEventRecord]:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                entered.set()
+                await asyncio.Event().wait()
+            return DatabaseReadiness(False, "audit_verification_in_progress"), records[0]
+
+        monkeypatch.setattr(readiness_module, "_check_database_readiness", check)
+        probe = DatabaseReadinessProbe(
+            cast(AsyncEngine, object()), tmp_path / "alembic.ini", managed=True
+        )
+        probe.activate()
+        assert (await probe.check()).verified_revision == 1
+        async with asyncio.timeout(5):
+            await entered.wait()
+            worker = probe._inflight
+            await probe.drain()
+        assert worker is not None and worker.cancelled()
+        assert probe._inflight is worker and calls == 2
+        assert probe._last_record is records[0]
+        assert (await probe.check()).reason == "readiness_stopped"
+
+    asyncio.run(scenario())
+
+
+def test_each_wave_reports_its_reason_without_a_waiter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        record = _audit_chain(1)[0]
+        observed: list[str] = []
+        outcomes = iter(
+            (
+                (DatabaseReadiness(False, "audit_verification_in_progress"), record),
+                (DatabaseReadiness(False, "audit_chain_invalid"), None),
+                (DatabaseReadiness(False, "audit_verification_in_progress"), record),
+                (DatabaseReadiness(True, "ready"), record),
+                (DatabaseReadiness(True, "ready", runtime_capabilities_declared=False), record),
+            )
+        )
+
+        async def check(*_: object, **__: object) -> tuple[DatabaseReadiness, object]:
+            return next(outcomes)
+
+        async def settle() -> None:
+            for _ in range(20):
+                await asyncio.sleep(0)
+
+        monkeypatch.setattr(readiness_module, "_check_database_readiness", check)
+        probe = DatabaseReadinessProbe(
+            cast(AsyncEngine, object()),
+            tmp_path / "alembic.ini",
+            managed=True,
+            observe_reason=observed.append,
+        )
+        probe.activate()
+        assert (await probe.check()).reason == "audit_verification_in_progress"
+        await settle()
+        assert observed == ["audit_verification_in_progress", "audit_chain_invalid"]
+        # The known failure stays reported until a pass verifies the whole ledger.
+        for reasons in (["audit_chain_invalid"], ["audit_chain_invalid", "ready"]):
+            await probe.check()
+            await settle()
+            assert observed[2:] == reasons
+        result = await probe.check()
+        assert (result.ready, result.reason) == (True, "ready")
+        assert observed[4:] == ["database_capability_unavailable"]
+        await probe.drain()
+        assert (await probe.check()).reason == "readiness_stopped"
+        assert len(observed) == 5
+
+    asyncio.run(scenario())
+
+
+def test_every_wave_reason_belongs_to_the_closed_telemetry_set() -> None:
+    reasons = set(
+        re.findall(
+            r'DatabaseReadiness\(\s*(?:True|False),\s*"([a-z_]+)"',
+            inspect.getsource(readiness_module),
+        )
+    )
+    not_reported_by_a_wave = {"readiness_overloaded", "readiness_stopped"}
+    assert reasons - not_reported_by_a_wave == set(DATABASE_READINESS_REASONS)
 
 
 def test_multiple_migration_heads_fail_before_database_access(tmp_path: Path) -> None:
@@ -716,3 +1115,23 @@ def test_database_drain_distinguishes_caller_cancellation_when_worker_is_done(
             )
 
     asyncio.run(scenario())
+
+
+def _audit_chain(length: int) -> tuple[AuditEventRecord, ...]:
+    records: list[AuditEventRecord] = []
+    for sequence in range(1, length + 1):
+        records.append(
+            build_audit_event(
+                AuditEventInput(
+                    idempotency_key=f"readiness-chain-{sequence}",
+                    subject_type="dynamic-ci-plan",
+                    subject_id="plan",
+                    event_type="plan.persisted",
+                    created_at="2026-07-11T12:00:00.000Z",
+                    actor="test-suite",
+                    payload={"value": sequence},
+                ),
+                records[-1] if records else None,
+            )
+        )
+    return tuple(records)

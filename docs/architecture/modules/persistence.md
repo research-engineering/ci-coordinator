@@ -45,9 +45,9 @@ repository_attestations.create/consume
 
 ## 3. Storage Table Ownership
 
-The pre-release migration graph contains one immutable bootstrap revision.
-Product support begins with the first release, so a fresh database reaches the
-entire current schema without historical compatibility hops.
+The migration graph starts at one immutable bootstrap revision. Product support
+begins with the first release, so no compatibility hop exists for an earlier
+schema.
 
 ```text
 audit_events
@@ -278,9 +278,19 @@ independent. Cryptographic and lifecycle semantics are owned by
 DuplicateDelivery => idempotent read of existing record
 ActiveEpochCASConflict => activation rejected
 TransactionFailure => no partial activation
-MigrationMismatch => readiness fails
+MissingRuntimeCapability => readiness fails; a verified ledger stays reported as verified
+UndecodableAuditRow => readiness fails as an invalid ledger, not as an unavailable store
 StoreUnavailable => readiness fails; bootstrap uses FullCI fallback
 ```
+
+Every engine asks the operating system and libpq to detect a peer that vanished
+without closing the connection: a new connection has 10 seconds, an idle peer is
+probed after 30 seconds, and unacknowledged data ends the connection after 30
+seconds. Linux enforces the last limit; other systems use only the keepalive
+probes. A value in the DSN query, for example
+`?connect_timeout=5&tcp_user_timeout=60000`, replaces the default with the same
+name. These limits do not cover a peer that acknowledges packets but never
+answers. Such an operation ends at its caller's deadline.
 
 ### 4.1 Schema compatibility
 
@@ -319,6 +329,22 @@ admission under the fence. A cached attestation is keyed by revision,
 declaration hash, and required capabilities; it cannot replace the current-head
 read.
 
+Readiness attests the audit ledger completely and, in the same transaction,
+compares the declared capabilities with `connected_runtime_requirements`: the
+union of the requirements of every operation that connected composition wires.
+It compares declarations only and adds no query, because each operation attests
+its own schema facts. Capability sets, not revision identifiers, decide:
+
+```text
+Migration behind the build         => a required capability is missing => not ready
+Additive migration ahead of build  => all required capabilities remain  => ready
+Contract migration removes a required capability                        => not ready
+```
+
+This check affects runtime readiness only. The same probe reports the verified
+ledger to the workbench, and a capability that the ledger does not need cannot
+change that result.
+
 Config-registration pair integrity has two distinct proof planes. Migration
 admission verifies the complete two-way relation between registrations and
 their pair-owned audit events while holding the exclusive compatibility fence;
@@ -344,9 +370,17 @@ requires no event-row read. An advanced head loads only records after the
 checkpoint and proves contiguous sequence, previous-hash linkage, canonical
 record validity, and equality with the observed head. Database uniqueness owns
 idempotency across the already verified prefix. Corruption discards the
-checkpoint; ordinary progress and transient unavailability retain the verified
-prefix according to the probe's failure algebra. The stateless
-`check_database_readiness` entry point always starts with complete verification.
+checkpoint; a stored row that cannot be decoded as a canonical event is
+corruption too, because the store answered the read. Ordinary progress and every
+failure that is not an observed ledger corruption retain the verified prefix;
+this includes a lost connection, a cancelled query, or a fence wait during
+compatibility admission. Retention is not admission: the next check admits the
+database again and rejects a head that does not extend the retained checkpoint.
+An observed integrity failure stays the reported result until a later pass
+verifies the ledger up to its current head; progress inside that pass is not
+reported as ordinary catch-up, and each demand advances it by one wave only. The
+stateless `check_database_readiness` entry point always starts with complete
+verification.
 
 Each wave captures one monotonic deadline before migration metadata or profile
 loading. Checkpoint advancement and corruption invalidation require the current
@@ -363,12 +397,17 @@ through a repeated no-op. Managed probes begin closed, activate with their
 runtime lifetime and permanently reject new admission after stop. Standalone
 construction and the stateless helper retain their existing admission behavior.
 Each probe selects one read-only audit batch size in `1..4096` at construction.
-The default and stateless helper retain 4096; connected non-enforcing composition
-selects one row, while enforcing retains 4096. The existing SQL `LIMIT` bounds
-the suffix before materialization. This does not alter worker or lifetime
-authority. See the [readiness wave budget](../../features/readiness-wave-budget.md)
-for the conditional catch-up model and recovery tradeoff. Capacity, worst-case
-latency and autonomous progress are not qualified by this lifecycle contract.
+The default and stateless helper retain 4096; connected composition selects one row
+in non-enforcing mode and 64 rows in enforcing mode. The existing SQL `LIMIT` bounds
+each page before materialization. A wave verifies consecutive pages until the
+current head or its catch-up budget, and keeps time to publish the checkpoint
+before its deadline. The budget does not interrupt a page, so a page that outlasts
+the deadline makes no progress. A managed probe then continues with the next wave
+until the head, a failure or stop, unless it retains an integrity failure. This
+does not alter worker or lifetime authority. See
+the [readiness wave budget](../../features/readiness-wave-budget.md) for the
+catch-up model and recovery tradeoff. Capacity and worst-case latency are not
+qualified by this lifecycle contract.
 
 This induction relies on the capability-attested immutability and restricted
 runtime principal between checks. It does not detect a privileged external
@@ -381,6 +420,9 @@ The runtime principal neither owns the application schema nor has schema
 `CREATE` or compatibility-declaration mutation privileges. A declaration is
 not proof of its own schema claim: capability-specific code attests exact
 relations, columns, constraints, indexes, storage facts, ownership, and ACLs.
+One schema-wide query also proves that foreign keys and immutability guards are
+in force: every application trigger is enabled and unconditional, no table has a
+rewrite rule, and every table and routine belongs to the schema owner.
 The attestation also owns retained row domains, codecs, backfill state,
 trigger/routine behavior, role membership closure, and default privileges.
 Pure capability policy and PostgreSQL catalog fact collection are separate
@@ -409,13 +451,14 @@ the [compatibility profile](../../specs/ci-coordinator-core/database-compatibili
 binds the supported declarations, including source-aware economics in
 generation seven. The bootstrap list is not the complete current set.
 Future semantic schema changes must append a new migration and declaration;
-they may not mutate the released bootstrap. Before the first release, the
-current migration graph from an empty database remains the only supported
-database origin. A development database that recorded an earlier byte version
-under the same revision identifier is deliberately unsupported and must be
-recreated; it cannot justify retaining a compatibility hop for a product state
-that PA-6 excludes. The first product release freezes every migration included
-in that release, after which all schema changes are forward revisions.
+they may not mutate the released bootstrap. A development database that
+recorded a pre-release byte version under the same revision identifier is
+deliberately unsupported and must be recreated; it cannot justify retaining a
+compatibility hop for a product state that PA-6 excludes. The first product
+release, built from `91f0254`, freezes revisions `20260716_0001` through
+`20260926_0017`; all later schema changes are forward revisions.
+`test_released_migrations.py` pins the declaration hash of each released
+revision and the catalog those revisions create.
 
 Every runtime mutation executes through a task-owned PostgreSQL UnitOfWork:
 

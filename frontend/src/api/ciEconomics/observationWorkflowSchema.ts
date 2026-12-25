@@ -5,10 +5,10 @@ import { positiveInteger, repositoryScopeSchema } from "./sourceSchema";
 
 export type ObservationWorkflows = components["schemas"]["ObservationWorkflowsResponse"];
 
-function metadata(limit: number) {
+function metadata(limit: number, blank = false) {
   return z.string().refine(
     (text) =>
-      text.trim().length > 0 &&
+      (blank || text.trim().length > 0) &&
       Array.from(text).length <= limit &&
       !Array.from(text).some((character) => {
         const code = character.codePointAt(0) ?? 0;
@@ -29,7 +29,7 @@ export const observationWorkflowsSchema: z.ZodType<ObservationWorkflows> = z
         z.strictObject({
           workflowId: positiveInteger,
           name: metadata(256),
-          path: metadata(1024),
+          path: metadata(1024, true),
           state: metadata(64),
         }),
       )

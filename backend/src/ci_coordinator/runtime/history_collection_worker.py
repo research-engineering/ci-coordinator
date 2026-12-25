@@ -1,4 +1,5 @@
 import asyncio
+import secrets
 from collections.abc import Awaitable, Callable
 from math import isfinite
 from typing import Final
@@ -11,6 +12,7 @@ from ci_coordinator.app.ci_history_collection import (
 from ci_coordinator.observability import RuntimeDiagnosticObserver, RuntimeMetrics
 
 HISTORY_ITEM_TIMEOUT_SECONDS: Final = 45
+HISTORY_BUSY_WAIT_MILLISECONDS: Final = (100, 500)
 type CollectHistoryItem = Callable[[HistoryWorkLane, asyncio.Event], Awaitable[HistoryItemOutcome]]
 
 
@@ -86,8 +88,11 @@ class HistoryCollectionWorker:
                 if outcome in {"applied", "recovered"}:
                     await asyncio.sleep(0)
                 elif not self._stop.is_set():
+                    wait = _busy_wait_seconds() if outcome == "busy" else self._idle_seconds
                     try:
-                        await asyncio.wait_for(self._stop.wait(), timeout=self._idle_seconds)
+                        await asyncio.wait_for(
+                            self._stop.wait(), timeout=min(wait, self._idle_seconds)
+                        )
                     except TimeoutError:
                         continue
         except asyncio.CancelledError:
@@ -97,3 +102,9 @@ class HistoryCollectionWorker:
                 self._diagnostics.unexpected_failure("ci_history_collection", error)
         finally:
             self._metrics.ci_history_worker_running(lane, False)
+
+
+def _busy_wait_seconds() -> float:
+    """Due work was locked by another holder, which keeps it for one short transaction."""
+    shortest, longest = HISTORY_BUSY_WAIT_MILLISECONDS
+    return (shortest + secrets.randbelow(longest - shortest + 1)) / 1000

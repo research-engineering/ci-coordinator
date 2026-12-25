@@ -47,6 +47,8 @@ def test_unavailable_forecast_cannot_smuggle_an_actionable_number(field: str) ->
         reason="insufficient_backtest",
         cutoff=analytics_snapshot().query.created_until,
         horizon_days=1,
+        usable_days=0,
+        duration_samples=0,
     )
     with pytest.raises(ValueError, match="actionable estimate"):
         ForecastResult.model_validate(forecast.model_copy(update={field: 1}))
@@ -99,6 +101,15 @@ def test_report_binds_its_mapping_digest_cutoff_and_horizon() -> None:
     ):
         with pytest.raises(ValueError):
             AnalyticsReport.model_validate(report.model_copy(update=changes))
+
+
+@pytest.mark.parametrize("days", [30, 21], ids=["available", "unavailable"])
+@pytest.mark.parametrize("field", ["usable_days", "duration_samples"])
+def test_report_rejects_forecast_support_its_buckets_contradict(days: int, field: str) -> None:
+    report = summarize_archive(analytics_snapshot((10000,) * days))
+    forecast = report.forecast.model_copy(update={field: getattr(report.forecast, field) + 1})
+    with pytest.raises(ValueError, match="forecast support differs"):
+        AnalyticsReport.model_validate(report.model_copy(update={"forecast": forecast}))
 
 
 def test_get_aliases_and_json_mapping_arrays_cross_only_the_declared_boundary() -> None:

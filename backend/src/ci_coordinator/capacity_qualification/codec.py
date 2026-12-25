@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import cast
+from typing import Final, cast
 
 from ci_coordinator.capacity_qualification.model import (
     MAX_CAPACITY_MEASUREMENTS,
     CapacityEvidenceIdentity,
+    CapacityExpectation,
     CapacityMeasurement,
     CapacityReceipt,
     ReplicaTopology,
@@ -20,6 +21,7 @@ from ci_coordinator.kernel import (
     load_strict_json,
 )
 
+_EXPECTATION_SCHEMA: Final = "ci-coordinator-capacity-expectation/v1"
 _JSON_LIMITS = JsonResourceLimits(max_depth=8, max_nodes=4_096)
 
 
@@ -79,6 +81,24 @@ def decode_capacity_envelope(content: bytes) -> DecodedCapacityEnvelope:
         key_id=key_id,
         signature=signature,
         receipt=_receipt(root["receipt"]),
+    )
+
+
+def decode_capacity_expectation(content: bytes) -> CapacityExpectation:
+    """Decode the deployment identity and budget set that its owner pinned independently."""
+    root = _exact_object(
+        load_strict_json(
+            content,
+            max_bytes=CAPACITY_QUALIFICATION_PROFILE.limits.maximum_envelope_bytes,
+            resource_limits=_JSON_LIMITS,
+        ),
+        {"budgetSetDigest", "identity", "schemaVersion"},
+    )
+    if root["schemaVersion"] != _EXPECTATION_SCHEMA:
+        raise ValueError("capacity expectation schema is unsupported")
+    return CapacityExpectation(
+        identity=_identity(root["identity"]),
+        budget_set_digest=_text(root["budgetSetDigest"], "budget-set digest"),
     )
 
 

@@ -8,11 +8,12 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from ci_coordinator.governance_baseline import MAX_BASELINE_COMMAND_BYTES
+from ci_coordinator.persistence.catalog_definitions import definition_rows
+from ci_coordinator.persistence.catalog_observation import row_trigger_fact, trigger_rows
 from ci_coordinator.persistence.catalog_statements import (
     OWNED_RELATION_SQL,
     RELATION_COLUMNS_SQL,
     RELATION_CONSTRAINTS_SQL,
-    RELATION_TRIGGERS_SQL,
 )
 from ci_coordinator.persistence.schema import APPLICATION_SCHEMA
 
@@ -78,7 +79,7 @@ def governance_baseline_operation_schema_matches_contract_sync(
             {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
         )
     )
-    constraints = tuple(
+    constraints = definition_rows(
         connection.execute(
             text(RELATION_CONSTRAINTS_SQL),
             {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
@@ -98,10 +99,6 @@ def governance_baseline_operation_schema_matches_contract_sync(
         ),
         {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
     ).scalar_one_or_none()
-    trigger = connection.execute(
-        text(RELATION_TRIGGERS_SQL),
-        {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
-    ).one_or_none()
     unexpected = connection.execute(
         text(
             "SELECT (SELECT count(*) FROM pg_index AS index_metadata "
@@ -132,14 +129,14 @@ def governance_baseline_operation_schema_matches_contract_sync(
         )
         and table == ("r", "p", False, False, True, True)
         and storage == "x"
-        and trigger
+        and trigger_rows(connection, (_RELATION,))
         == (
-            "tr_governance_baseline_operations_immutable",
-            "reject_governance_baseline_mutation",
-            False,
-            "O",
-            27,
-            True,
+            row_trigger_fact(
+                _RELATION,
+                "tr_governance_baseline_operations_immutable",
+                "reject_governance_baseline_mutation",
+                27,
+            ),
         )
         and unexpected == 0
     )

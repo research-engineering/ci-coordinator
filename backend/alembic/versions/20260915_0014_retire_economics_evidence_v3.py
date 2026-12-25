@@ -1,26 +1,33 @@
 from collections.abc import Sequence
+from typing import Final
 
 from alembic import op
 
-from ci_coordinator.persistence.activity_capability import ADMINISTRATOR_ACTIVITY
 from ci_coordinator.persistence.compatibility_contracts import (
     CapabilityDeclaration,
-    build_declaration,
+    RevisionDeclaration,
 )
 from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
 from ci_coordinator.persistence.migration_protocol import apply_forward_declaration
 from ci_coordinator.persistence.migration_result_attestation import attest_resulting_capabilities
-from ci_coordinator.persistence.schema_capabilities import ANALYTICS_PURPOSE_SETTINGS
 
 revision: str = "20260915_0014"
 down_revision: str | None = "20260913_0013"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
-_RETAINED_CAPABILITIES = (
+_CAPABILITIES: Final = (
+    (
+        "administrator-activity/v1",
+        "2c51c328de2a4c88ebb5c43c25fbb6106acb63e197d54f1c4d0d6853c4bb7453",
+    ),
     ("audit-ledger/v1", "fe3386e46ad68c320bdf906cc242ddb9d6ad7f3a211ae39550ef9d973dbe0d76"),
     (
         "ci-actions-history-archive/v1",
         "ca8c5fee9cb41a354d782619873ec107de4ae57e96835e35970c4ece9e531094",
+    ),
+    (
+        "ci-analytics-purpose-settings/v1",
+        "97f851bb49467b859bd48ee34b74ab90e54058214f5ae18ae00eefb37a784814",
     ),
     (
         "ci-repository-observation/v1",
@@ -71,28 +78,27 @@ _RETAINED_CAPABILITIES = (
         "5f193c2af0d781808fd92df0c172301a741750455114be8faa6be67424d0eee5",
     ),
 )
+_DECLARATION: Final = RevisionDeclaration(
+    generation=14,
+    lineage_id="ci-coordinator-postgresql/v1",
+    revision_id=revision,
+    parent_revision_id=down_revision,
+    transition_kind="contract",
+    protocol_version=1,
+    capabilities=tuple(
+        CapabilityDeclaration(capability, digest) for capability, digest in _CAPABILITIES
+    ),
+    declaration_hash="2262a551225aa335c77e64d03273b73fcc7322a6acca0ebcd1c60ffb8407a139",
+)
 
 
 def upgrade() -> None:
     connection = op.get_bind()
-    profile = load_bundled_profile()
-    declaration = build_declaration(
-        profile,
-        generation=14,
-        revision_id=revision,
-        parent_revision_id=down_revision,
-        transition_kind="contract",
-        capabilities=(
-            *(CapabilityDeclaration(name, digest) for name, digest in _RETAINED_CAPABILITIES),
-            ADMINISTRATOR_ACTIVITY.declaration(),
-            ANALYTICS_PURPOSE_SETTINGS.declaration(),
-        ),
-    )
     apply_forward_declaration(
         connection,
-        profile,
+        load_bundled_profile(),
         previous_revision_id="20260913_0013",
-        proposed=declaration,
+        proposed=_DECLARATION,
         attest_resulting_capabilities=lambda admitted: attest_resulting_capabilities(
             connection, admitted
         ),

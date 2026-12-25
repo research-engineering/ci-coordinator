@@ -22,9 +22,18 @@ from ci_coordinator.app.ci_history_collection import (
     HistoryWorkLane,
 )
 from ci_coordinator.ci_economics.collection import ProviderCollectionFailureReason
-from ci_coordinator.ci_economics.discovery import ProviderObservationPage
+from ci_coordinator.ci_economics.discovery import (
+    DiscoveryPageBeyondPopulation,
+    ProviderObservationPage,
+)
+from ci_coordinator.ci_economics.history_checkpoint import HistoryCheckpoint
 from ci_coordinator.ci_economics.history_configuration import HistoryDataset
 from ci_coordinator.ci_economics.history_ports import HistoryAttemptNotFound, HistoryTransition
+from ci_coordinator.ci_economics.history_scan import (
+    HistoryClaim,
+    HistoryScanLane,
+    RecentHistoryProgress,
+)
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable, ProviderAttemptDeferred
 from ci_coordinator.operator_controls.auth import RepositoryAccessUnavailable
 
@@ -61,6 +70,17 @@ async def test_empty_item_claims_each_lane_once_without_provider_or_store_effect
     ]
     for lane in ("backfill", "discovery", "recent", "repair"):
         assert boundary.count("items", lane, "none_due") == 1
+
+
+async def test_locked_due_work_is_reported_apart_from_an_empty_queue() -> None:
+    boundary = CollectionBoundary(
+        history="busy", discovery_history="busy", rechecks={"recent": "busy", "repair": "busy"}
+    )
+    service = boundary.service()
+    for lane in HISTORY_WORK_LANES:
+        assert await service.collect_next(lane, asyncio.Event()) == "busy"
+        assert boundary.count("items", lane, "busy") == 1
+    assert all(name.startswith("claim_") for name, _ in boundary.calls)
 
 
 @pytest.mark.parametrize("lane", HISTORY_LANES)
@@ -212,6 +232,32 @@ async def test_foreign_page_cannot_advance_history(operand: str) -> None:
     assert ("defer", (CLAIM, "provider_malformed")) in boundary.calls
     assert not any(name == "page" for name, _ in boundary.calls)
     assert boundary.count("provider_results", "backfill", "provider_binding_mismatch") == 1
+
+
+@pytest.mark.parametrize("lane", ["backfill", "discovery"])
+@pytest.mark.parametrize("requested", [2, 3])
+async def test_only_the_requested_page_beyond_a_shrunk_population_restarts_its_window(
+    lane: HistoryScanLane, requested: int
+) -> None:
+    cursor = replace(CLAIM.state.checkpoint.cursor, page_number=2)
+    state = replace(CLAIM.state, checkpoint=HistoryCheckpoint(cursor))
+    if lane == "discovery":
+        state = replace(state, recent=RecentHistoryProgress(cursor.created_from))
+    claim = HistoryClaim(state)
+    boundary = CollectionBoundary(
+        history=(DATASET, claim) if lane == "backfill" else None,
+        discovery_history=(DATASET, claim) if lane == "discovery" else None,
+        page=DiscoveryPageBeyondPopulation(cursor.scope, cursor.window, requested, 90),
+    )
+    assert await boundary.service().collect_next(lane, asyncio.Event()) == "applied"
+    completions = [call for call in boundary.calls if call[0] in {"restart", "defer", "page"}]
+    if requested == 2:
+        assert completions == [("restart", claim)]
+        assert boundary.count("provider_results", lane, "population_shrunk") == 1
+    else:
+        assert completions == [("defer", (claim, "provider_malformed"))]
+        assert boundary.count("provider_results", lane, "provider_binding_mismatch") == 1
+        assert boundary.count("provider_results", lane, "population_shrunk") == 0
 
 
 async def test_excluded_workflow_uses_checked_skip_without_reading_provider() -> None:

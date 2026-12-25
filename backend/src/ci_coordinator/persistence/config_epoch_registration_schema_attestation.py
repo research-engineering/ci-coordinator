@@ -8,10 +8,11 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from ci_coordinator.persistence.catalog_definitions import definition_rows
+from ci_coordinator.persistence.catalog_observation import row_trigger_fact, trigger_rows
 from ci_coordinator.persistence.catalog_statements import (
     RELATION_COLUMNS_SQL,
     RELATION_CONSTRAINTS_SQL,
-    RELATION_TRIGGERS_SQL,
 )
 from ci_coordinator.persistence.schema import APPLICATION_SCHEMA
 
@@ -68,7 +69,7 @@ def config_epoch_registration_schema_matches_contract_sync(connection: Connectio
             {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
         )
     )
-    constraints = tuple(
+    constraints = definition_rows(
         connection.execute(
             text(RELATION_CONSTRAINTS_SQL),
             {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
@@ -83,12 +84,6 @@ def config_epoch_registration_schema_matches_contract_sync(connection: Connectio
         ),
         {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
     ).one_or_none()
-    triggers = tuple(
-        connection.execute(
-            text(RELATION_TRIGGERS_SQL),
-            {"schema": APPLICATION_SCHEMA, "relation": _RELATION},
-        )
-    )
     audit_storage = connection.scalar(
         text(
             "SELECT attribute.attstorage FROM pg_attribute AS attribute "
@@ -119,7 +114,6 @@ def config_epoch_registration_schema_matches_contract_sync(connection: Connectio
     observed_columns = tuple((row[0], row[1], row[2] is True, row[3]) for row in columns)
     observed_constraints = {row[0]: row[2] for row in constraints}
     observed_table = None if table is None else tuple(table)
-    observed_triggers = tuple(tuple(row) for row in triggers)
     return (
         observed_columns == _EXPECTED_COLUMNS
         and len(constraints) == len(_EXPECTED_CONSTRAINTS)
@@ -132,15 +126,13 @@ def config_epoch_registration_schema_matches_contract_sync(connection: Connectio
             for row in constraints
         )
         and observed_table == ("r", "p", False, False)
-        and observed_triggers
+        and trigger_rows(connection, (_RELATION,))
         == (
-            (
+            row_trigger_fact(
+                _RELATION,
                 "tr_config_epoch_registrations_immutable",
                 "reject_config_epoch_mutation",
-                False,
-                "O",
                 27,
-                True,
             ),
         )
         and audit_storage == "x"

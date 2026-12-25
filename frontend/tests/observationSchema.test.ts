@@ -208,11 +208,23 @@ test.each([
     items: [{ ...observationWorkflows().items[0], name }],
     providerTotal: 1,
   })),
+  ...[null, "a\n", "x".repeat(1025)].map((path) => ({
+    items: [{ ...observationWorkflows().items[0], path }],
+    providerTotal: 1,
+  })),
+  { items: [{ ...observationWorkflows().items[0], state: "" }], providerTotal: 1 },
 ])("rejects malformed provider catalogue %j", (delta) => {
   expect(observationWorkflowsSchema.safeParse(observationWorkflows()).success).toBe(true);
   expect(
     observationWorkflowsSchema.safeParse({ ...observationWorkflows(), ...delta }).success,
   ).toBe(false);
+});
+test.each(["", " "])("a workflow with the blank path %j stays selectable by its ID", (path) => {
+  const value = observationWorkflows();
+  const item = { ...value.items[0], path };
+  expect(
+    observationWorkflowsSchema.parse({ ...value, items: [item, value.items[1]] }).items,
+  ).toEqual([item, value.items[1]]);
 });
 test("catalogue text uses code points; moving totals remain explicitly truncated", () => {
   const value = {

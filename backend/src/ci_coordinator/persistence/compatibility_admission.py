@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Set
+from typing import Final
+
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -49,6 +52,10 @@ from ci_coordinator.persistence.errors import (
 from ci_coordinator.persistence.governance_baseline_schema_attestation import (
     governance_baseline_schema_matches_contract,
 )
+from ci_coordinator.persistence.operator_override_attestation import (
+    operator_override_runtime_principal_is_restricted,
+    operator_override_state_schema_matches_contract,
+)
 from ci_coordinator.persistence.principal_attestation import runtime_principal_is_restricted
 from ci_coordinator.persistence.production_cutover_schema_attestation import (
     production_cutover_schema_matches_contract,
@@ -67,6 +74,7 @@ from ci_coordinator.persistence.runtime_state_schema_attestation import (
     webhook_body_identity_schema_matches_contract,
 )
 from ci_coordinator.persistence.schema_attestation import (
+    application_enforcement_is_active,
     application_routines_are_security_invoker,
     compatibility_protocol_schema_matches_contract,
     public_access_is_restricted,
@@ -80,6 +88,8 @@ from ci_coordinator.persistence.shadow_reconciliation_principal_attestation impo
 from ci_coordinator.persistence.shadow_reconciliation_state_schema_attestation import (
     shadow_reconciliation_state_schema_matches_contract,
 )
+
+_IDENTITY_STATE: Final = "control-plane-identity-state/v1"
 
 
 async def admit_schema_dependent_operation(
@@ -97,148 +107,16 @@ async def admit_schema_dependent_operation(
         ) from error
     capability_ids = {definition.capability_id for definition in definitions}
     try:
-        if "ci-analytics-purpose-settings/v1" in capability_ids and not (
-            await connection.run_sync(analytics_purpose_schema_matches)
-        ):
-            raise DatabaseCapabilityUnavailable("analytics purpose schema facts do not match")
-        if "administrator-activity/v1" in capability_ids and not (
-            await activity_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable("administrator activity schema facts do not match")
-        if "audit-ledger/v1" in capability_ids and not await schema_matches_contract(connection):
-            raise DatabaseCapabilityUnavailable("audit ledger schema facts do not match")
-        if (
-            "audit-ledger/v1" in capability_ids
-            and not await audit_ledger_bridge_constraints_are_validated(connection)
-        ):
-            raise DatabaseCapabilityUnavailable(
-                "audit ledger data-domain bridge constraints are not validated"
-            )
-        if "audit-ledger/v1" in capability_ids and not await audit_ledger_seed_is_valid(connection):
-            raise DatabaseCapabilityUnavailable("audit ledger seed facts do not match")
-        if (
-            "database-compatibility-protocol/v1" in capability_ids
-            and not await compatibility_protocol_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable("database compatibility schema facts do not match")
-        if bool(
-            {"config-epoch-lifecycle/v1", "config-epoch-lifecycle/v2"} & capability_ids
-        ) and not await config_epoch_lifecycle_schema_matches_contract(connection):
-            raise DatabaseCapabilityUnavailable("config epoch lifecycle schema facts do not match")
-        if (
-            "config-epoch-registration-operations/v1" in capability_ids
-            and not await config_epoch_registration_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable(
-                "config epoch registration schema facts do not match"
-            )
-        if (
-            "runtime-ingress-issuance-state/v1" in capability_ids
-            and not await runtime_ingress_issuance_state_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable(
-                "runtime ingress issuance schema facts do not match"
-            )
-        if (
-            "webhook-body-identity/v1" in capability_ids
-            and not await webhook_body_identity_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable("webhook body identity schema facts do not match")
-        if (
-            "runtime-ingress-issuance-state/v2" in capability_ids
-            and not await runtime_ingress_issuance_v2_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable(
-                "runtime ingress issuance v2 schema facts do not match"
-            )
-        if (
-            "runtime-shadow-reconciliation-state/v2" in capability_ids
-            and not await shadow_reconciliation_v2_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable(
-                "shadow reconciliation v2 schema facts do not match"
-            )
-        if (
-            "runtime-shadow-reconciliation-state/v2" in capability_ids
-            and not await shadow_reconciliation_v2_runtime_principal_is_restricted(connection)
-        ):
-            raise DatabaseCapabilityUnavailable(
-                "shadow reconciliation v2 principal is not restricted"
-            )
-        if (
-            "production-generation-cutover/v1" in capability_ids
-            and not await production_cutover_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable("production cutover schema facts do not match")
-        if (
-            "runtime-shadow-reconciliation-state/v1" in capability_ids
-            and not await shadow_reconciliation_state_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable(
-                "shadow reconciliation state schema facts do not match"
-            )
-        if (
-            "runtime-shadow-reconciliation-state/v1" in capability_ids
-            and not await shadow_reconciliation_runtime_principal_is_restricted(connection)
-        ):
-            raise DatabaseCapabilityUnavailable(
-                "shadow reconciliation runtime principal is not capability-restricted"
-            )
-        if (
-            "proposal-review-registration/v1" in capability_ids
-            and not await proposal_review_registration_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable(
-                "proposal review registration schema facts do not match"
-            )
-        if (
-            "proposal-review-registration/v2" in capability_ids
-            and not await proposal_review_renewal_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable("proposal review renewal schema facts do not match")
-        if bool(
-            {"proposal-review-registration/v1", "proposal-review-registration/v2"} & capability_ids
-        ) and not await repository_attestation_schema_matches_contract(connection):
-            raise DatabaseCapabilityUnavailable(
-                "repository attestation transaction schema facts do not match"
-            )
-        if (
-            "governance-baseline-state/v1" in capability_ids
-            and not await governance_baseline_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable("governance baseline schema facts do not match")
-        if (
-            "ci-economics-evidence/v1" in capability_ids
-            and not await ci_economics_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable("CI economics schema facts do not match")
-        if "ci-economics-evidence/v2" in capability_ids and not (
-            await ci_economics_schema_matches_contract(connection, contract=V2_CATALOG)
-        ):
-            raise DatabaseCapabilityUnavailable("CI economics schema facts do not match (v2)")
-        if "ci-economics-evidence/v3" in capability_ids and not (
-            await ci_economics_schema_matches_contract(connection, contract=V3_CATALOG)
-        ):
-            raise DatabaseCapabilityUnavailable("CI economics schema facts do not match (v3)")
-        if "ci-economics-evidence/v4" in capability_ids and not (
-            await ci_economics_schema_matches_contract(connection, contract=V4_CATALOG)
-        ):
-            raise DatabaseCapabilityUnavailable("CI economics schema facts do not match (v4)")
-        if "ci-repository-observation/v1" in capability_ids and not (
-            await ci_economics_schema_matches_contract(connection, contract=OBSERVATION_CATALOG)
-        ):
-            raise DatabaseCapabilityUnavailable(
-                "CI repository observation schema facts do not match"
-            )
-        if "ci-actions-history-archive/v1" in capability_ids and not (
-            await ci_history_schema_matches_contract(connection)
-        ):
-            raise DatabaseCapabilityUnavailable("CI actions history schema or default is invalid")
+        await attest_required_capabilities(connection, capability_ids - {_IDENTITY_STATE})
         if not await public_access_is_restricted(connection):
             raise DatabaseCapabilityUnavailable("PUBLIC has application-schema privileges")
         if not await application_routines_are_security_invoker(connection):
             raise DatabaseCapabilityUnavailable(
                 "application-schema SECURITY DEFINER routine is forbidden"
+            )
+        if not await application_enforcement_is_active(connection):
+            raise DatabaseCapabilityUnavailable(
+                "application-schema ownership, triggers, or rewrite rules are altered"
             )
         if not await application_schema_is_empty_of_public_default_privileges(connection):
             raise DatabaseCapabilityUnavailable("PUBLIC has application-schema default privileges")
@@ -251,8 +129,137 @@ async def admit_schema_dependent_operation(
             "could not collect database capability attestation facts"
         ) from error
     # Preserve identity callers' existing SQLAlchemy error and cancellation handling.
-    if "control-plane-identity-state/v1" in capability_ids and not (
+    if _IDENTITY_STATE in capability_ids and not (
         await control_plane_identity_schema_matches_contract(connection)
     ):
         raise DatabaseCapabilityUnavailable("control-plane identity schema facts do not match")
     return current
+
+
+async def attest_required_capabilities(
+    connection: AsyncConnection, capability_ids: Set[str]
+) -> None:
+    """Attest every given capability and reject one that has no attestation here."""
+    attested: set[str] = set()
+
+    def requires(*identifiers: str) -> bool:
+        attested.update(identifiers)
+        return not capability_ids.isdisjoint(identifiers)
+
+    if requires("ci-analytics-purpose-settings/v1") and not (
+        await connection.run_sync(analytics_purpose_schema_matches)
+    ):
+        raise DatabaseCapabilityUnavailable("analytics purpose schema facts do not match")
+    if requires("administrator-activity/v1") and not (
+        await activity_schema_matches_contract(connection)
+    ):
+        raise DatabaseCapabilityUnavailable("administrator activity schema facts do not match")
+    if requires("audit-ledger/v1") and not await schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("audit ledger schema facts do not match")
+    if requires("audit-ledger/v1") and not await audit_ledger_bridge_constraints_are_validated(
+        connection
+    ):
+        raise DatabaseCapabilityUnavailable(
+            "audit ledger data-domain bridge constraints are not validated"
+        )
+    if requires("audit-ledger/v1") and not await audit_ledger_seed_is_valid(connection):
+        raise DatabaseCapabilityUnavailable("audit ledger seed facts do not match")
+    if requires(
+        "database-compatibility-protocol/v1"
+    ) and not await compatibility_protocol_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("database compatibility schema facts do not match")
+    if requires(
+        "config-epoch-lifecycle/v1", "config-epoch-lifecycle/v2"
+    ) and not await config_epoch_lifecycle_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("config epoch lifecycle schema facts do not match")
+    if requires(
+        "config-epoch-registration-operations/v1"
+    ) and not await config_epoch_registration_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("config epoch registration schema facts do not match")
+    if requires(
+        "runtime-ingress-issuance-state/v1"
+    ) and not await runtime_ingress_issuance_state_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("runtime ingress issuance schema facts do not match")
+    if requires(
+        "webhook-body-identity/v1"
+    ) and not await webhook_body_identity_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("webhook body identity schema facts do not match")
+    if requires(
+        "runtime-ingress-issuance-state/v2"
+    ) and not await runtime_ingress_issuance_v2_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("runtime ingress issuance v2 schema facts do not match")
+    if requires(
+        "runtime-shadow-reconciliation-state/v2"
+    ) and not await shadow_reconciliation_v2_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("shadow reconciliation v2 schema facts do not match")
+    if requires(
+        "runtime-shadow-reconciliation-state/v2"
+    ) and not await shadow_reconciliation_v2_runtime_principal_is_restricted(connection):
+        raise DatabaseCapabilityUnavailable("shadow reconciliation v2 principal is not restricted")
+    if requires(
+        "production-generation-cutover/v1"
+    ) and not await production_cutover_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("production cutover schema facts do not match")
+    if requires(
+        "runtime-shadow-reconciliation-state/v1"
+    ) and not await shadow_reconciliation_state_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("shadow reconciliation state schema facts do not match")
+    if requires(
+        "runtime-shadow-reconciliation-state/v1"
+    ) and not await shadow_reconciliation_runtime_principal_is_restricted(connection):
+        raise DatabaseCapabilityUnavailable(
+            "shadow reconciliation runtime principal is not capability-restricted"
+        )
+    if requires(
+        "proposal-review-registration/v1"
+    ) and not await proposal_review_registration_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable(
+            "proposal review registration schema facts do not match"
+        )
+    if requires(
+        "proposal-review-registration/v2"
+    ) and not await proposal_review_renewal_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("proposal review renewal schema facts do not match")
+    if requires(
+        "proposal-review-registration/v1", "proposal-review-registration/v2"
+    ) and not await repository_attestation_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable(
+            "repository attestation transaction schema facts do not match"
+        )
+    if requires(
+        "governance-baseline-state/v1"
+    ) and not await governance_baseline_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("governance baseline schema facts do not match")
+    if requires("ci-economics-evidence/v1") and not await ci_economics_schema_matches_contract(
+        connection
+    ):
+        raise DatabaseCapabilityUnavailable("CI economics schema facts do not match")
+    if requires("ci-economics-evidence/v2") and not (
+        await ci_economics_schema_matches_contract(connection, contract=V2_CATALOG)
+    ):
+        raise DatabaseCapabilityUnavailable("CI economics schema facts do not match (v2)")
+    if requires("ci-economics-evidence/v3") and not (
+        await ci_economics_schema_matches_contract(connection, contract=V3_CATALOG)
+    ):
+        raise DatabaseCapabilityUnavailable("CI economics schema facts do not match (v3)")
+    if requires("ci-economics-evidence/v4") and not (
+        await ci_economics_schema_matches_contract(connection, contract=V4_CATALOG)
+    ):
+        raise DatabaseCapabilityUnavailable("CI economics schema facts do not match (v4)")
+    if requires("ci-repository-observation/v1") and not (
+        await ci_economics_schema_matches_contract(connection, contract=OBSERVATION_CATALOG)
+    ):
+        raise DatabaseCapabilityUnavailable("CI repository observation schema facts do not match")
+    if requires("ci-actions-history-archive/v1") and not (
+        await ci_history_schema_matches_contract(connection)
+    ):
+        raise DatabaseCapabilityUnavailable("CI actions history schema or default is invalid")
+    if requires("operator-override-state/v1"):
+        if not await operator_override_state_schema_matches_contract(connection):
+            raise DatabaseCapabilityUnavailable("operator override schema facts do not match")
+        if not await operator_override_runtime_principal_is_restricted(connection):
+            raise DatabaseCapabilityUnavailable(
+                "operator override runtime principal is not capability-restricted"
+            )
+    if not capability_ids <= attested:
+        raise DatabaseCapabilityUnavailable("required database capability has no attestation")

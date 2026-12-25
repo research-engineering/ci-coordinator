@@ -269,6 +269,7 @@ class ForecastResult(AnalyticsModel):
     status: Literal["available", "unavailable"]
     reason: Literal[
         "incomplete_daily_coverage",
+        "insufficient_daily_samples",
         "insufficient_backtest",
         "poor_calibration",
         "incompatible_cohort",
@@ -281,8 +282,8 @@ class ForecastResult(AnalyticsModel):
     upper_runner_ms: Count | None = None
     backtest_mae_ms: Count | None = None
     empirical_coverage_bps: int | None = Field(default=None, ge=0, le=10000)
-    usable_days: Count = 0
-    duration_samples: Count = 0
+    usable_days: Count
+    duration_samples: Count
     folds: JsonTuple[ForecastFold] = Field(default=(), max_length=MAX_ANALYTICS_DAYS)
     monetary_estimate: None = None
     monetary_unavailable_reason: Literal["no_explicit_versioned_tariff"] = (
@@ -361,7 +362,7 @@ class DegradationResult(AnalyticsModel):
 
 
 class AnalyticsReport(AnalyticsSnapshot):
-    schema_version: Literal["ci-history-analytics/v1"] = "ci-history-analytics/v1"
+    schema_version: Literal["ci-history-analytics/v2"] = "ci-history-analytics/v2"
     provider_coverage: Literal["unknown"] = "unknown"
     unit: Literal["milliseconds"] = "milliseconds"
     mapping_digest: str | None
@@ -376,8 +377,12 @@ class AnalyticsReport(AnalyticsSnapshot):
             self.forecast.horizon_days != self.query.horizon_days
         ):
             raise ValueError("forecast does not bind the requested cutoff and horizon")
-        if self.forecast.status == "available" and (
-            self.forecast.usable_days != len(self.buckets)
+        if (
+            self.forecast.usable_days > len(self.buckets)
+            or (
+                self.forecast.status == "available"
+                and self.forecast.usable_days != len(self.buckets)
+            )
             or self.forecast.duration_samples
             != sum(b.selected.duration_samples for b in self.buckets)
         ):

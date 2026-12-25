@@ -690,6 +690,12 @@ def ci_history_requirements(profile: CompatibilityProfile) -> tuple[CapabilityDe
     )
 
 
+def ci_history_delivery_source_requirements(
+    profile: CompatibilityProfile,
+) -> tuple[CapabilityDeclaration, ...]:
+    return required_capabilities(profile, (CI_ECONOMICS_EVIDENCE_V4.declaration(),))
+
+
 def webhook_ingestion_requirements(
     profile: CompatibilityProfile,
 ) -> tuple[CapabilityDeclaration, ...]:
@@ -737,6 +743,31 @@ def production_cutover_requirements(
             OPERATOR_OVERRIDE_STATE.declaration(),
         ),
     )
+
+
+def connected_runtime_requirements(
+    profile: CompatibilityProfile, *, control_plane_identity: bool
+) -> tuple[CapabilityDeclaration, ...]:
+    """Union of the capabilities behind every operation that connected composition wires."""
+    required = {
+        *audit_ledger_requirements(profile),
+        *config_epoch_registration_requirements(profile),
+        *control_plane_identity_state_requirements(profile),
+        ADMINISTRATOR_ACTIVITY.declaration(),
+        *runtime_ingress_issuance_state_requirements(profile),
+        *webhook_ingestion_requirements(profile),
+        *shadow_reconciliation_state_requirements(profile),
+        *production_cutover_requirements(profile),
+        *ci_observation_requirements(profile),
+        *ci_history_requirements(profile),
+        *ci_history_delivery_source_requirements(profile),
+        ANALYTICS_PURPOSE_SETTINGS.declaration(),
+        *workbench_read_requirements(profile),
+    }
+    if control_plane_identity:
+        required.update(proposal_review_registration_requirements(profile))
+        required.update(governance_baseline_state_requirements(profile))
+    return required_capabilities(profile, tuple(required))
 
 
 def definitions_for(

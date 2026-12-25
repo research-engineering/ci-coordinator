@@ -213,7 +213,7 @@
     },
     {
       "responsibilityId": "capacity-qualification",
-      "description": "Pure admission of externally signed capacity and audit-storage evidence",
+      "description": "Pure admission of externally signed capacity and audit-storage evidence, and its offline command",
       "pathPatterns": ["backend/src/ci_coordinator/capacity_qualification/*.py"]
     },
     {

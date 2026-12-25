@@ -9,7 +9,7 @@ from typing import cast
 
 import pytest
 
-from ci_coordinator.ci_economics import ProviderAttemptSnapshot
+from ci_coordinator.ci_economics import ProviderAttemptDeferred, ProviderAttemptSnapshot
 from ci_coordinator.ci_economics.model import AttemptIdentity
 from ci_coordinator.ci_economics.sources import ProviderRunCollectionSource
 from ci_coordinator.config_control import RepositoryScope
@@ -40,7 +40,8 @@ from ci_coordinator.reconciliation import (
 REPOSITORY_ID = 202
 WORKFLOW_RUN_ID = 303
 RUN_ATTEMPT = 2
-JOBS_PATH = "/repos/acme/service/actions/runs/303/attempts/2/jobs"
+ATTEMPT_PATH = "/repos/acme/service/actions/runs/303/attempts/2"
+JOBS_PATH = f"{ATTEMPT_PATH}/jobs"
 SUBJECT = ReconciliationSubject.create(
     installation_id=101,
     repository_id=REPOSITORY_ID,
@@ -61,6 +62,17 @@ OTHER_SIGNAL = ProviderSignal.derive(
 )
 SIGNALS = (SIGNAL,)
 TWO_SIGNALS = tuple(sorted((SIGNAL, OTHER_SIGNAL), key=lambda item: item.signal_id))
+SOURCE = ProviderRunCollectionSource(
+    AttemptIdentity(
+        RepositoryScope(SUBJECT.installation_id, SUBJECT.repository_id),
+        SUBJECT.workflow_run_id,
+        SUBJECT.run_attempt,
+        SUBJECT.head_sha,
+    ),
+    datetime(2026, 9, 4, 12, tzinfo=UTC),
+    GITHUB_API_VERSION,
+    "e" * 64,
+)
 
 
 @dataclass
@@ -580,20 +592,11 @@ def test_hosted_runner_wire_evidence_reaches_stable_economics_snapshot() -> None
     }
     transport = _Transport(_complete_handler([job]))
     factory = _Factory(transport)
-    attempt = AttemptIdentity(
-        RepositoryScope(SUBJECT.installation_id, SUBJECT.repository_id),
-        SUBJECT.workflow_run_id,
-        SUBJECT.run_attempt,
-        SUBJECT.head_sha,
-    )
-    source = ProviderRunCollectionSource(
-        attempt, datetime(2026, 9, 4, 12, tzinfo=UTC), GITHUB_API_VERSION, "e" * 64
-    )
 
-    outcome = asyncio.run(GitHubCiEconomicsProvider(_observer(factory)).load_stable(source))
+    outcome = asyncio.run(GitHubCiEconomicsProvider(_observer(factory)).load_stable(SOURCE))
 
     assert isinstance(outcome, ProviderAttemptSnapshot)
-    assert outcome.subject_id == source.source_id and outcome.attempt == attempt
+    assert outcome.subject_id == SOURCE.source_id and outcome.attempt == SOURCE.attempt
     assert len(outcome.jobs) == 1
     fact = outcome.jobs[0]
     assert fact.provider_job_id == 1 and fact.conclusion == "success"
@@ -608,10 +611,68 @@ def test_hosted_runner_wire_evidence_reaches_stable_economics_snapshot() -> None
     assert factory.installations == [SUBJECT.installation_id, SUBJECT.installation_id]
     assert [request.path for request in transport.requests] == [
         "/repositories/202",
+        ATTEMPT_PATH,
         JOBS_PATH,
         "/repositories/202",
         JOBS_PATH,
     ]
+
+
+@pytest.mark.parametrize("status", ["in_progress", "queued", "waiting", "a_future_status"])
+def test_finished_jobs_of_an_open_attempt_are_not_a_complete_snapshot(status: str) -> None:
+    """The provider creates a dependent job only after the jobs it needs have finished."""
+    transport = _Transport(
+        _complete_handler([_job(1, "build", "completed", "success")], attempt={"status": status})
+    )
+
+    outcome = asyncio.run(
+        GitHubCiEconomicsProvider(_observer(_Factory(transport))).load_stable(SOURCE)
+    )
+
+    assert outcome == ProviderAttemptDeferred("provider_not_terminal")
+    assert [request.path for request in transport.requests] == ["/repositories/202", ATTEMPT_PATH]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"repository": {"id": REPOSITORY_ID + 1}},
+        {"repository": None},
+        {"id": WORKFLOW_RUN_ID + 1},
+        {"run_attempt": RUN_ATTEMPT - 1},
+        {"head_sha": "c" * 40},
+        {"status": None},
+        {"padding": "x" * 1_048_576},
+    ],
+    ids=["repository", "no-repository", "run", "attempt", "commit", "no-status", "oversize"],
+)
+def test_attempt_completion_is_bound_to_the_exact_attempt(change: dict[str, object]) -> None:
+    transport = _Transport(
+        _complete_handler([_job(1, "build", "completed", "success")], attempt=change)
+    )
+
+    outcome = asyncio.run(
+        GitHubCiEconomicsProvider(_observer(_Factory(transport))).load_stable(SOURCE)
+    )
+
+    assert outcome == ProviderAttemptDeferred("provider_malformed")
+    assert len(transport.requests) == 2
+
+
+def test_unreadable_attempt_stops_before_its_jobs_are_read() -> None:
+    def handler(request: GitHubRequest) -> GitHubTransportResult:
+        if request.operation == "repositories.get_by_id":
+            return _response(_repository_body())
+        return GitHubTransportFailure("unavailable", "offline")
+
+    transport = _Transport(handler)
+
+    outcome = asyncio.run(
+        GitHubCiEconomicsProvider(_observer(_Factory(transport))).load_stable(SOURCE)
+    )
+
+    assert outcome == ProviderAttemptDeferred("provider_unavailable")
+    assert [request.path for request in transport.requests] == ["/repositories/202", ATTEMPT_PATH]
 
 
 def _observer(
@@ -632,8 +693,28 @@ def _poll_error(factory: _Factory) -> GitHubReconciliationObservationError:
 
 def _complete_handler(
     jobs: list[dict[str, object]],
+    *,
+    attempt: dict[str, object] | None = None,
 ) -> Callable[[GitHubRequest], GitHubTransportResult]:
-    return _complete_handler_body(_jobs_body(jobs))
+    jobs_handler = _complete_handler_body(_jobs_body(jobs))
+
+    def handler(request: GitHubRequest) -> GitHubTransportResult:
+        if request.operation == "actions.get_workflow_run_attempt":
+            return _response(_json_bytes({**_attempt(), **(attempt or {})}))
+        return jobs_handler(request)
+
+    return handler
+
+
+def _attempt() -> dict[str, object]:
+    return {
+        "id": WORKFLOW_RUN_ID,
+        "run_attempt": RUN_ATTEMPT,
+        "head_sha": SUBJECT.head_sha,
+        "repository": {"id": REPOSITORY_ID},
+        "status": "completed",
+        "conclusion": "success",
+    }
 
 
 def _complete_handler_body(body: bytes) -> Callable[[GitHubRequest], GitHubTransportResult]:

@@ -35,7 +35,11 @@ from ci_coordinator.ci_economics.catalog import (
     require_catalog_page,
 )
 from ci_coordinator.ci_economics.measurement import derive_attempt_measurements
-from ci_coordinator.ci_economics.model import PlannedRoute, WorkflowConclusion
+from ci_coordinator.ci_economics.model import (
+    MAX_JOB_CANONICAL_BYTES,
+    PlannedRoute,
+    WorkflowConclusion,
+)
 from ci_coordinator.ci_economics.read_models import (
     IndependentAttemptSnapshot,
     RecordedAttemptEconomics,
@@ -67,8 +71,6 @@ from ci_coordinator.persistence.workflow_observation_lock import (
     try_lock_workflow_observations,
 )
 from ci_coordinator.reconciliation import ReconciliationContract
-
-_MAX_JOB_CANONICAL_BYTES = 8_192
 
 
 class _PostgresCiEconomicsRepository:
@@ -558,7 +560,7 @@ def _snapshot_job_row(subject_id: str, job: WorkflowJobFact) -> dict[str, object
         "semantic_hash": job.semantic_hash,
         "job_canonical_json": encode_canonical_object(
             mapping,
-            maximum_bytes=_MAX_JOB_CANONICAL_BYTES,
+            maximum_bytes=MAX_JOB_CANONICAL_BYTES,
             context="CI snapshot job",
         ),
     }
@@ -570,7 +572,7 @@ def _decode_snapshot_job(
 ) -> WorkflowJobFact:
     mapping = decode_canonical_object(
         row.get("job_canonical_json"),
-        maximum_bytes=_MAX_JOB_CANONICAL_BYTES,
+        maximum_bytes=MAX_JOB_CANONICAL_BYTES,
         context="CI snapshot job",
     )
     attempt = _attempt_from_header(header)

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -28,6 +30,11 @@ from ._support import (
     make_capacity_measurements,
     make_capacity_receipt,
     sign_capacity_receipt,
+)
+
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
+_PERCENTILE_METRICS = tuple(
+    metric_id for metric_id in CAPACITY_QUALIFICATION_PROFILE.metric_ids if "-p999-" in metric_id
 )
 
 
@@ -237,6 +244,48 @@ def test_capacity_receipt_derives_budget_failure_instead_of_trusting_a_status() 
     )
 
     assert result == CapacityNotQualified("capacity_budget_exceeded")
+
+
+@pytest.mark.parametrize("metric_id", _PERCENTILE_METRICS)
+def test_capacity_percentile_requires_its_minimum_sample_count(metric_id: str) -> None:
+    def admit(samples: int) -> CapacityQualified | CapacityNotQualified:
+        receipt = make_capacity_receipt(
+            measurements=make_capacity_measurements(overrides={metric_id: (1_000, 100, samples)})
+        )
+        return admit_capacity_receipt(
+            sign_capacity_receipt(receipt),
+            public_key_pem=CAPACITY_PUBLIC_KEY_PEM,
+            expected_key_id=CAPACITY_KEY_ID,
+            expectation=capacity_expectation(receipt),
+            clock=FixedClock(NOW),
+        )
+
+    for samples in (1, 2_994):
+        assert admit(samples) == CapacityNotQualified("capacity_samples_insufficient")
+    for samples in (2_995, 4_000):
+        qualified = admit(samples)
+        assert isinstance(qualified, CapacityQualified)
+        assert dict(qualified.sample_counts)[metric_id] == samples
+
+
+def test_capacity_profile_owns_the_smallest_sufficient_percentile_sample() -> None:
+    minimums = {
+        metric.metric_id: metric.minimum_sample_count
+        for metric in CAPACITY_QUALIFICATION_PROFILE.metrics
+    }
+    assert len(_PERCENTILE_METRICS) == 9
+    for metric_id, minimum in minimums.items():
+        if metric_id in _PERCENTILE_METRICS:
+            assert 1 - 0.999**minimum >= 0.95 > 1 - 0.999 ** (minimum - 1)
+        else:
+            assert minimum == 1
+
+
+def test_capacity_guide_lists_exactly_the_packaged_metrics() -> None:
+    guide = (_REPOSITORY_ROOT / "docs/how-to/qualify-production-capacity.md").read_text("utf-8")
+    table = [line.split("|") for line in guide.splitlines() if line.startswith("| ")]
+    documented = [name for row in table for name in re.findall(r"`([a-z0-9-]+)`", row[2])]
+    assert sorted(documented) == list(CAPACITY_QUALIFICATION_PROFILE.metric_ids)
 
 
 def test_capacity_signer_cannot_weaken_profile_owned_zero_violation_budget() -> None:

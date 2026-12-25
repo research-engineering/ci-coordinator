@@ -119,6 +119,10 @@ and the existing workflow-list client, validating request/response API, path,
 query, pagination and unique safe IDs. Display metadata has finite text bounds
 (name256, path1024, state64 characters), remains inert, and need not be a local
 `.github/workflows` path. Provider-built-in workflows remain selectable by ID.
+The provider also lists workflows with a blank path. Such a row stays in the page
+with its ID and name and is shown as `No path`; a blank name or state, a missing
+path or text above its bound still rejects the page, so no workflow disappears
+silently.
 The result distinguishes next page, exhausted traversal and truncated remainder;
 no outcome proves an atomic inventory or deletion. An unavailable page is not
 an empty catalog. Explicit page navigation is cheaper and easier to bound than
@@ -229,14 +233,18 @@ eligible interval. Scan attempts and unique source registrations are separate
 counters, so re-reading a page does not inflate unique evidence counts.
 
 Cycle preparation is a separate fenced transition, not holder completion. A
-still-valid cursor retains its interval, page and cycle start. An aged unfinished
-cursor is replaced only without a live lease, atomically recording the lost
-interval under the new recovery cycle before acquiring its claim. A recovery
-gap describes an unobserved interval, not a count of known missing runs. Its
-ninety-day expiry starts at that immutable recovery cycle, so an old outage
-does not erase the newly observed warning immediately. Whole-second query
-clipping may overfetch the current age boundary by less than one second; source
-registration still applies its exact database-time eligibility predicate.
+still-valid cursor retains its interval, page and cycle start. A cursor is aged
+only when its whole active window precedes the current age boundary: a rescan
+starts at that moving boundary, so its first window is always partly aged by the
+next page. An aged unfinished cursor is replaced only without a live lease,
+atomically recording the lost interval under the new recovery cycle before
+acquiring its claim. A recovery gap describes an unobserved interval, not a count
+of known missing runs. Its ninety-day expiry starts at that immutable recovery
+cycle, so an old outage does not erase the newly observed warning immediately. A
+resumed window may overfetch before the current age boundary for as long as its
+pages take to read, but by at most its own six-hour span. Source registration
+still applies its exact database-time eligibility predicate and records one
+`outside_source_window` gap for a page window that contained aged-out runs.
 Retain the last completed endpoint separately from an active cursor. A completed
 backfill, including initially zero backfill, uses the normal six-hour rescan
 schedule. Clock regression never moves a stored cursor or a completed endpoint

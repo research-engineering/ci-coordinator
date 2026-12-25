@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from time import monotonic
 from types import TracebackType
 
@@ -24,6 +25,12 @@ from ci_coordinator.persistence import (
     DatabaseReadinessProbe,
     PostgresUnitOfWork,
     check_database_readiness,
+)
+from ci_coordinator.persistence.compatibility_admission import admit_schema_dependent_operation
+from ci_coordinator.persistence.compatibility_contracts import CapabilityDeclaration
+from ci_coordinator.persistence.compatibility_profile import (
+    CompatibilityProfile,
+    load_bundled_profile,
 )
 from ci_coordinator.persistence.connection import create_postgres_engine
 
@@ -287,7 +294,7 @@ def test_readiness_rejects_parser_recursion_without_escaping(
         await runtime_engine.dispose()
         await migration_engine.dispose()
         assert not readiness.ready
-        assert readiness.reason == "store_unavailable_or_invalid"
+        assert readiness.reason == "audit_chain_invalid"
 
     asyncio.run(scenario())
 
@@ -442,6 +449,7 @@ def test_readiness_replay_progresses_in_bounded_batches(
                     records.append(result.record)
                     await unit_of_work.commit()
             monkeypatch.setattr(readiness_module, "load_audit_records_after", recording_loader)
+            monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 0.0)
             for _ in range(2):
                 assert await check_database_readiness(
                     runtime_engine, ALEMBIC_CONFIG_PATH
@@ -469,6 +477,8 @@ def test_readiness_replay_progresses_in_bounded_batches(
     asyncio.run(scenario())
 
 
+# With two events in a page the corrupted last event is not the first one after the verified prefix.
+@pytest.mark.parametrize("audit_batch_size", [1, 2])
 @pytest.mark.parametrize(
     "corruption",
     [
@@ -488,14 +498,19 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
     runtime_postgres_database_url: str,
     monkeypatch: pytest.MonkeyPatch,
     corruption: str,
+    audit_batch_size: int,
 ) -> None:
+    monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 0.0)
+
     async def scenario() -> None:
         engine = create_postgres_engine(runtime_postgres_database_url)
         migration = create_postgres_engine(postgres_database_url)
-        probe = DatabaseReadinessProbe(engine, ALEMBIC_CONFIG_PATH, audit_batch_size=1)
+        probe = DatabaseReadinessProbe(
+            engine, ALEMBIC_CONFIG_PATH, audit_batch_size=audit_batch_size
+        )
         records: list[AuditEventRecord] = []
         try:
-            for index in range(3):
+            for index in range(audit_batch_size + 2):
                 async with PostgresUnitOfWork(engine) as unit:
                     appended = await unit.audit_events.append(
                         prepare_audit_event(_event_input(f"prefix-{index}"))
@@ -505,29 +520,32 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
                     await unit.commit()
             first = await probe.check()
             assert first.reason == "audit_verification_in_progress"
-            assert first.verified_revision == 1
-            assert probe._last_record == records[0]
+            assert first.verified_revision == audit_batch_size
+            assert probe._last_record == records[audit_batch_size - 1]
             statements = {
                 "canonical": (
                     "UPDATE ci_coordinator.audit_events SET payload_canonical_json = :bad_json "
-                    "WHERE sequence = 2"
+                    "WHERE sequence = :next"
                 ),
-                "gap": "UPDATE ci_coordinator.audit_events SET sequence = 4 WHERE sequence = 2",
+                "gap": (
+                    "UPDATE ci_coordinator.audit_events SET sequence = :last + 1 "
+                    "WHERE sequence = :next"
+                ),
                 "predecessor": (
                     "UPDATE ci_coordinator.audit_events SET previous_event_hash = :first_hash "
-                    "WHERE sequence = 3"
+                    "WHERE sequence = :last"
                 ),
                 "payload_hash": (
                     "UPDATE ci_coordinator.audit_events SET payload_hash = :bad_hash "
-                    "WHERE sequence = 2"
+                    "WHERE sequence = :next"
                 ),
                 "input_hash": (
                     "UPDATE ci_coordinator.audit_events SET input_hash = :bad_hash "
-                    "WHERE sequence = 2"
+                    "WHERE sequence = :next"
                 ),
                 "event_hash": (
                     "WITH changed AS (UPDATE ci_coordinator.audit_events SET event_hash = "
-                    ":bad_hash WHERE sequence = 3 RETURNING event_hash) "
+                    ":bad_hash WHERE sequence = :last RETURNING event_hash) "
                     "UPDATE ci_coordinator.audit_ledger_head "
                     "SET last_event_hash = (SELECT event_hash FROM changed)"
                 ),
@@ -539,8 +557,8 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
                     "UPDATE ci_coordinator.audit_ledger_head SET last_event_hash = :first_hash"
                 ),
                 "maximum": (
-                    "UPDATE ci_coordinator.audit_ledger_head SET revision = 2, "
-                    "last_sequence = 2, last_event_hash = :second_hash"
+                    "UPDATE ci_coordinator.audit_ledger_head SET revision = :next, "
+                    "last_sequence = :next, last_event_hash = :next_hash"
                 ),
             }
             async with migration.begin() as connection:
@@ -550,24 +568,21 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
                         "bad_json": b'{ "value":1}',
                         "bad_hash": bytes(32),
                         "first_hash": bytes.fromhex(records[0].event_hash),
-                        "second_hash": bytes.fromhex(records[1].event_hash),
+                        "next_hash": bytes.fromhex(records[-2].event_hash),
+                        "next": records[-2].sequence,
+                        "last": records[-1].sequence,
                     },
                 )
-            if corruption in {"predecessor", "event_hash", "head_hash"}:
+            if audit_batch_size == 1 and corruption in {"predecessor", "event_hash", "head_hash"}:
                 continuation = await probe.check()
                 assert continuation == DatabaseReadiness(False, "audit_verification_in_progress", 2)
                 assert probe._last_record == records[1]
             result = await probe.check()
             assert not result.ready and result.verified_revision is None
-            assert result.reason in {
-                "audit_chain_invalid",
-                "audit_head_invalid",
-                "store_unavailable_or_invalid",
-            }
-            if result.reason == "store_unavailable_or_invalid":
-                assert probe._last_record == records[0]
-            else:
-                assert probe._last_record is None and not probe._verified
+            assert result.reason in {"audit_chain_invalid", "audit_head_invalid"}
+            # A row that cannot be decoded is damage at its position, like any other broken event.
+            assert corruption != "canonical" or result.reason == "audit_chain_invalid"
+            assert probe._last_record is None and not probe._verified
             await probe.drain()
         finally:
             try:
@@ -577,6 +592,155 @@ def test_incremental_prefix_rejects_independent_ledger_corruption(
                     await engine.dispose()
                 finally:
                     await migration.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("repair", ["row", "shorter_ledger"])
+def test_integrity_failure_stays_reported_until_a_complete_pass_succeeds(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    repair: str,
+) -> None:
+    monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 0.0)
+
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        migration = create_postgres_engine(postgres_database_url)
+        probe = DatabaseReadinessProbe(engine, ALEMBIC_CONFIG_PATH, audit_batch_size=1)
+        records: list[AuditEventRecord] = []
+
+        async def append(key: str) -> None:
+            async with PostgresUnitOfWork(engine) as unit:
+                appended = await unit.audit_events.append(prepare_audit_event(_event_input(key)))
+                assert isinstance(appended, AuditAppendAppended)
+                records.append(appended.record)
+                await unit.commit()
+
+        async def set_payload_hash(value: bytes) -> None:
+            async with migration.begin() as connection:
+                await connection.execute(
+                    text(
+                        "UPDATE ci_coordinator.audit_events SET payload_hash = :value "
+                        "WHERE sequence = 3"
+                    ),
+                    {"value": value},
+                )
+
+        try:
+            for index in range(4):
+                await append(f"retained-failure-{index}")
+            await set_payload_hash(bytes(32))
+            assert [(await probe.check()).verified_revision for _ in range(2)] == [1, 2]
+            failure = DatabaseReadiness(False, "audit_chain_invalid")
+            assert [await probe.check() for _ in range(8)] == [failure] * 8
+            if repair == "row":
+                await set_payload_hash(bytes.fromhex(records[2].payload_hash))
+            else:
+                async with migration.begin() as connection:
+                    await connection.execute(
+                        text(
+                            "UPDATE ci_coordinator.audit_ledger_head SET revision = 2, "
+                            "last_sequence = 2, last_event_hash = :event_hash"
+                        ),
+                        {"event_hash": bytes.fromhex(records[1].event_hash)},
+                    )
+                    await connection.execute(
+                        text("DELETE FROM ci_coordinator.audit_events WHERE sequence > 2")
+                    )
+            observed = [await probe.check()]
+            while not observed[-1].ready and len(observed) < 8:
+                observed.append(await probe.check())
+            revision = 4 if repair == "row" else 2
+            assert observed == [
+                *[failure] * (len(observed) - 1),
+                DatabaseReadiness(True, "ready", revision),
+            ]
+            for index in range(2):
+                await append(f"after-repair-{index}")
+            assert await probe.check() == DatabaseReadiness(
+                False, "audit_verification_in_progress", revision + 1
+            )
+            assert await probe.check() == DatabaseReadiness(True, "ready", revision + 2)
+        finally:
+            await probe.drain()
+            await engine.dispose()
+            await migration.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("interruption", ["connection_loss", "fence_wait"])
+def test_interrupted_compatibility_admission_retains_the_verified_prefix(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    interruption: str,
+) -> None:
+    profile = load_bundled_profile()
+    timeouts = replace(profile.participant_timeouts, lock_timeout_ms=200)
+    monkeypatch.setattr(
+        readiness_module,
+        "load_bundled_profile",
+        lambda: replace(profile, participant_timeouts=timeouts),
+    )
+    monkeypatch.setattr(readiness_module, "READINESS_CATCH_UP_SECONDS", 0.0)
+
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        migration = create_postgres_engine(postgres_database_url)
+        probe = DatabaseReadinessProbe(engine, ALEMBIC_CONFIG_PATH, audit_batch_size=1)
+        records: list[AuditEventRecord] = []
+
+        async def lose_connection(
+            connection: AsyncConnection,
+            admitted_profile: CompatibilityProfile,
+            requirements: tuple[CapabilityDeclaration, ...],
+        ) -> object:
+            process_id = await connection.scalar(text("SELECT pg_backend_pid()"))
+            async with migration.connect() as administrator:
+                assert await administrator.scalar(
+                    text("SELECT pg_terminate_backend(:process_id, 5000)"),
+                    {"process_id": process_id},
+                )
+            return await admit_schema_dependent_operation(
+                connection, admitted_profile, requirements
+            )
+
+        try:
+            async with PostgresUnitOfWork(engine) as unit:
+                for index in range(3):
+                    appended = await unit.audit_events.append(
+                        prepare_audit_event(_event_input(f"interrupted-{index}"))
+                    )
+                    assert isinstance(appended, AuditAppendAppended)
+                    records.append(appended.record)
+                await unit.commit()
+            assert [(await probe.check()).verified_revision for _ in range(2)] == [1, 2]
+            if interruption == "connection_loss":
+                with monkeypatch.context() as interrupted:
+                    interrupted.setattr(
+                        readiness_module, "admit_schema_dependent_operation", lose_connection
+                    )
+                    result = await probe.check()
+            else:
+                async with migration.begin() as blocker:
+                    await blocker.execute(
+                        text("SELECT pg_advisory_xact_lock(:class_id, :object_id)"),
+                        {
+                            "class_id": profile.fence_class_id,
+                            "object_id": profile.fence_object_id,
+                        },
+                    )
+                    result = await probe.check()
+            assert result == DatabaseReadiness(False, "database_compatibility_invalid")
+            assert probe._verified and probe._last_record == records[1]
+            assert await probe.check() == DatabaseReadiness(True, "ready", 3)
+        finally:
+            await probe.drain()
+            await engine.dispose()
+            await migration.dispose()
 
     asyncio.run(scenario())
 

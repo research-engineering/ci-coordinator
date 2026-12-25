@@ -86,7 +86,7 @@ For every mutating or ordinary schema-dependent operation:
 configure READ COMMITTED before transaction begin
 begin transaction
 verify transaction_isolation in the first statement
-set transaction-local lock and statement timeouts
+set transaction-local session settings and timeouts
 acquire shared compatibility fence
 in a separate next statement, read exactly one Alembic head
 load and validate its immutable declaration
@@ -130,13 +130,27 @@ coherence rule. See the [snapshot decision](../../features/database-observation-
 
 The profile owns positive participant and migration timeout values satisfying
 `0 < lock_timeout < statement_timeout < transaction_timeout`. PostgreSQL value
-`0` disables these guards and is rejected before lock acquisition.
+`0` disables these guards and is rejected before lock acquisition. A default
+`transaction_timeout` starts its timer when the transaction begins, and a later
+value does not restart it. One statement therefore clears the default before the
+next one sets the profile limit.
+
+The same statement fixes the settings that change the meaning of coordinator
+SQL: `TimeZone` is `UTC`, `DateStyle` is `ISO, MDY`, `IntervalStyle` is
+`postgres`, `quote_all_identifiers` is `off`, and `standard_conforming_strings`
+is `on`. Retention constraints add calendar days while Python adds exact hours,
+so a time zone with daylight saving would reject correct rows; catalog
+attestation compares definition text that the other settings can change. The
+values are transaction-local. Server, database, role, and connection-string
+defaults stay untouched and cannot reach a coordinator transaction.
 
 Every online forward migration runs through `backend/alembic/env.py`:
 
 ```text
+configure READ COMMITTED before transaction begin
 begin outer migration transaction
-set transaction-local lock and statement timeouts
+verify transaction_isolation in the first statement
+set transaction-local session settings and timeouts
 acquire exclusive compatibility fence
 validate the current head and declaration
 apply one admitted bootstrap, expand, or contract transition
@@ -145,6 +159,11 @@ if revision is new, append exactly one successor declaration
 if revision is known, byte-exactly validate it and append nothing
 atomically commit DDL, declaration, and Alembic head
 ```
+
+Migration and runtime-access provisioning wait for the fence like a participant,
+so both set `READ COMMITTED` themselves. A server, database, role, or connection
+default of `REPEATABLE READ` would otherwise hide every row that a participant
+committed during the wait.
 
 The exclusive fence is acquired at the online environment boundary before
 head inspection, `context.run_migrations()`, revision DDL, or declaration
@@ -211,6 +230,10 @@ bridge makes rollout and rollback obligations explicit. If no such bridge is
 realizable, the transition is not relabeled as expand/contract: it requires an
 independently admitted maintenance or destructive-data protocol.
 
+The successor relation compares only neighbours, so a first application also
+compares every proposed capability with all retained declarations. A retired
+identifier may return only with the descriptor hash it had before.
+
 Declarations are retained across ordinary downgrades. Re-upgrading an already
 declared revision is idempotent only when the proposed declaration is exactly
 equivalent. A conflicting replay is corruption, not an update.
@@ -271,6 +294,30 @@ default privileges
 absence of PUBLIC privileges on schemas, relations, sequences, routines,
 types, and domains
 ```
+
+PostgreSQL prints `varchar_column IN (...)` in one form after the original DDL
+and in another after a logical restore parses the dumped text: the cast to
+`text` moves from the array to each element. Both forms have the same value.
+`catalog_definitions.py` maps the restored form to the original one before any
+comparison, so a restored database keeps its capabilities, while a changed
+value, order, column, or operator still fails.
+
+Admission runs one attestation for every required capability and fails when a
+capability has none, so a new identifier cannot become admissible by its
+declaration alone.
+
+A capability attestation compares the whole trigger: events, timing, column
+list, arguments, and the schema of its function. A trigger that keeps its name
+but fires for one column, or calls a function of another schema, is rejected.
+
+Capability attestations cover only their own relations, so one more query
+covers the enforcement that all of them assume. Admission and migration-result
+attestation reject the application schema when a table or routine is not owned
+by the schema owner, when any trigger is disabled or has a `WHEN` condition,
+when a table has a rewrite rule, or when `session_replication_role` is not
+`origin`. PostgreSQL enforces foreign keys with internal triggers, so an
+interrupted `pg_restore --disable-triggers` or a bulk load that left the
+`replica` role in place is rejected instead of running without them.
 
 These facts belong to two non-interchangeable proof planes. Let
 `A_static(C, r)` mean that revision `r` proves capability `C` against schema,
@@ -414,6 +461,7 @@ Caller task cancellation remains observable and is not rewritten as a timeout.
 | readiness cannot become stale authority          | migration commits after readiness and old transaction executes without revalidation               |
 | migration and participant operations are ordered | both hold conflicting fence modes concurrently                                                    |
 | post-fence admission observes current state      | a snapshot established before waiting on the fence is reused                                      |
+| identifier meaning is permanent                  | a retired identifier returns with another descriptor hash                                         |
 | expand preserves rollback-capable code           | previous capability disappears in an expand declaration                                           |
 | retained capability still means the same thing   | retained schema, seeded row domain, codec, backfill, routine, or privilege attestation is skipped |
 | contract is review-atomic                        | one transition both adds and removes capabilities                                                 |
