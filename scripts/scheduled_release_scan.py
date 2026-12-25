@@ -26,6 +26,7 @@ from scripts.scheduled_advisories import (
     write_receipt,
 )
 from scripts.scheduled_release_subject import (
+    SBOM_PREDICATE,
     WORKFLOW_PATH,
     admit_attestation,
     admit_build_identity,
@@ -36,6 +37,12 @@ from scripts.scheduled_release_subject import (
 )
 
 POLICY_PATH = "docs/specs/ci-coordinator-release/vulnerability-gate-policy.v1.json"
+# The SBOM document itself is large and is not needed to bind its attestation.
+ATTESTATION_BINDING = (
+    "[.[].verificationResult | {verificationResult: {"
+    "signature: {certificate: .signature.certificate}, "
+    "statement: (.statement | {predicateType, subject})}}]"
+)
 
 
 def admit_scan_receipt(root: Path, receipt: dict[str, object], directory: Path) -> None:
@@ -165,7 +172,7 @@ def scan_release(root: Path, receipt: dict[str, object], output_directory: Path)
         "gh",
         "api",
         f"repos/{REPOSITORY}/actions/workflows/release-artifact.yml/runs"
-        "?branch=master&event=workflow_dispatch&status=success&per_page=100",
+        "?branch=master&event=workflow_dispatch&per_page=100",
     )
     run = latest_release(strict_json(page), observed_at=now())
     discovery = checked(
@@ -211,7 +218,17 @@ def scan_release(root: Path, receipt: dict[str, object], output_directory: Path)
             "json",
         )
         admit_attestation(strict_json(verified), run, subject)
-        checked(*common, *transport, "--predicate-type", "https://spdx.dev/Document/v2.3")
+        sbom = checked(
+            *common,
+            *transport,
+            "--predicate-type",
+            SBOM_PREDICATE,
+            "--format",
+            "json",
+            "--jq",
+            ATTESTATION_BINDING,
+        )
+        admit_attestation(strict_json(sbom), run, subject, predicate_type=SBOM_PREDICATE)
         repair_result = checked(
             *common, *transport, "--predicate-type", REPAIR_PREDICATE, "--format", "json"
         )

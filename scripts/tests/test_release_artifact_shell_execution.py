@@ -34,16 +34,22 @@ GATE_WORKFLOW_ID = "2001"
 WORKFLOW_REF = (
     "research-engineering/ci-coordinator/.github/workflows/release-artifact.yml@refs/heads/master"
 )
+ATTEMPT_BINDING = "Refuse a release identity from another run attempt"
+MASTER_TIP = "Require the source to be the current master tip"
 EXECUTED_SHELL_STEPS = {
+    ("attest", ATTEMPT_BINDING),
     ("attest", "Pull by registry digest and inspect without execution"),
     ("attest", "Verify exact signer, source, provenance, and SBOM"),
+    ("build", ATTEMPT_BINDING),
     ("build", "Provision the independent locked predicate validator"),
+    ("build", "Require a current runtime repair policy before publication"),
     ("build", "Validate registry predicates without signing authority"),
     ("build", "Download and verify pinned Grype release"),
     ("build", "Admit final-image vulnerability evidence"),
     ("build", "Collect exact runtime repair evidence"),
     ("preflight", "Admit the immutable repository and event context"),
     ("preflight", "Load source-owned publisher identity"),
+    ("preflight", MASTER_TIP),
     ("preflight", "Resolve the exact successful Full Check"),
 }
 
@@ -298,12 +304,16 @@ def _gate_environment(tmp_path: Path) -> dict[str, str]:
         tmp_path / "bin/gh",
         'test "${FAKE_GH_FAIL:-0}" = "0"\n'
         'printf "%s\\n" "$@" > "${FAKE_GH_ARGUMENTS}"\n'
-        'cat "${FAKE_GATE_RESPONSE}"\n',
+        'case "$*" in\n'
+        '  *"/git/ref/heads/master"*) printf "%s\\n" "${FAKE_MASTER_TIP}" ;;\n'
+        '  *) cat "${FAKE_GATE_RESPONSE}" ;;\n'
+        "esac\n",
     )
     environment.update(
         {
             "FAKE_GATE_RESPONSE": str(response),
             "FAKE_GH_ARGUMENTS": str(tmp_path / "gh-arguments"),
+            "FAKE_MASTER_TIP": SOURCE_COMMIT,
             "GATE_WORKFLOW_ID": GATE_WORKFLOW_ID,
             "RELEASE_RUN_ATTEMPT": "1",
             "RELEASE_RUN_ID": "9001",
@@ -446,7 +456,14 @@ def test_gate_resolution_accepts_the_exact_provider_response(tmp_path: Path) -> 
     ]
     assert {
         line.partition("=")[0] for line in (tmp_path / "github-output").read_text().splitlines()
-    } == {"gate_run_attempt", "gate_run_id", "release_identity", "source_commit"}
+    } == {
+        "gate_run_attempt",
+        "gate_run_id",
+        "release_identity",
+        "release_run_attempt",
+        "source_commit",
+    }
+    assert "release_run_attempt=1" in (tmp_path / "github-output").read_text().splitlines()
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -483,6 +500,76 @@ def test_gate_resolution_rejects_a_wrong_nonselected_candidate(tmp_path: Path) -
 
     assert result.returncode != 0
     assert "release_identity=" not in (tmp_path / "github-output").read_text()
+
+
+def test_master_tip_admits_only_the_source_that_master_names_now(tmp_path: Path) -> None:
+    environment = _gate_environment(tmp_path)
+    command = _shell("preflight", MASTER_TIP)
+
+    current = _execute(command, environment)
+    assert current.returncode == 0, current.stderr
+    assert (tmp_path / "gh-arguments").read_text().splitlines() == [
+        "api",
+        "--method",
+        "GET",
+        "--header",
+        "X-GitHub-Api-Version: 2026-03-10",
+        f"/repos/{REPOSITORY}/git/ref/heads/master",
+        "--jq",
+        ".object.sha",
+    ]
+
+    superseded = _execute(command, {**environment, "FAKE_MASTER_TIP": "d" * 40})
+    assert superseded.returncode != 0
+    assert "dispatch a new release" in superseded.stdout
+    for unusable in ({"FAKE_GH_FAIL": "1"}, {"FAKE_MASTER_TIP": ""}, {"FAKE_MASTER_TIP": "null"}):
+        assert _execute(command, {**environment, **unusable}).returncode != 0
+    # A missing source must not match a missing tip.
+    absent = {**environment, "FAKE_MASTER_TIP": "", "SOURCE_COMMIT": ""}
+    assert _execute(command, absent).returncode != 0
+
+
+@pytest.mark.parametrize("superseded", [False, True])
+def test_preflight_refuses_a_rerun_whose_event_commit_master_has_passed(
+    tmp_path: Path, superseded: bool
+) -> None:
+    context_root, gate_root = tmp_path / "context", tmp_path / "gate"
+    context_root.mkdir()
+    gate_root.mkdir()
+    gate = _gate_environment(gate_root)
+    environment = {
+        **_context_environment(context_root),
+        **gate,
+        "CI_COORDINATOR_RELEASE_REPOSITORY_ID": REPOSITORY_ID,
+        "CI_COORDINATOR_FULL_CHECK_WORKFLOW_ID": GATE_WORKFLOW_ID,
+        "FAKE_MASTER_TIP": "d" * 40 if superseded else SOURCE_COMMIT,
+        "GITHUB_REPOSITORY_ID": REPOSITORY_ID,
+        "PATH": f"{context_root / 'bin'}:{gate['PATH']}",
+    }
+    workflow = YAML(typ="safe").load(WORKFLOW_PATH)
+
+    refused = [
+        step["name"]
+        for step in workflow["jobs"]["preflight"]["steps"]
+        if "run" in step and _execute(step["run"], environment).returncode != 0
+    ]
+
+    assert refused == ([MASTER_TIP] if superseded else [])
+
+
+@pytest.mark.parametrize("job_name", ["build", "attest"])
+@pytest.mark.parametrize(
+    ("identity_attempt", "release_attempt", "status"),
+    [("2", "2", 0), ("1", "2", 1), ("2", "1", 1), ("", "1", 1), ("01", "1", 1), ("", "", 1)],
+)
+def test_partial_rerun_cannot_reuse_a_release_identity(
+    tmp_path: Path, job_name: str, identity_attempt: str, release_attempt: str, status: int
+) -> None:
+    environment = _environment(tmp_path)
+    environment.update(IDENTITY_RUN_ATTEMPT=identity_attempt, RELEASE_RUN_ATTEMPT=release_attempt)
+    result = _execute(_shell(job_name, ATTEMPT_BINDING), environment)
+    assert result.returncode == status, result.stderr
+    assert ("Re-run all jobs." in result.stdout) is bool(status and release_attempt)
 
 
 def test_validator_provisioning_propagates_failure_and_uses_exact_lock(
@@ -806,6 +893,16 @@ def test_repair_collection_shell_binds_subject_source_and_propagates_failure(
         "--output",
         str(tmp_path / "release-runtime-repairs.json"),
     ]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_policy_window_shell_propagates_an_expired_policy(tmp_path: Path, failed: bool) -> None:
+    environment = _environment(tmp_path)
+    executable = _write_executable(tmp_path / "bin/window", "exit 1\n" if failed else "")
+    shell = _shell("build", "Require a current runtime repair policy before publication").replace(
+        "backend/.venv/bin/python", shlex.quote(str(executable))
+    )
+    assert (_execute(shell, environment).returncode != 0) is failed
 
 
 @pytest.mark.skipif(

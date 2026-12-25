@@ -8,14 +8,20 @@ import statistics
 import subprocess
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 from typing import TypedDict
+
+# An emulated amd64 container needs about five times its native time on the ARM runner.
+BASELINE_BUILD_LIMIT_SECONDS = 1500
+SAMPLE_LIMIT_SECONDS = 120
 
 
 class Measurement(TypedDict):
     payloadSha256: str
     importNs: int
     maxRssKiB: int
+    containerElapsedNs: int
     elapsedNs: dict[str, int]
     cpuNs: dict[str, int]
 
@@ -31,7 +37,7 @@ def admitted_commit(value: str) -> str:
     return resolved
 
 
-def build_baseline(commit: str, tag: str) -> None:
+def build_baseline(commit: str, tag: str) -> int:
     # Export only the admitted commit; never mix its Dockerfile with candidate inputs.
     with tempfile.TemporaryDirectory(prefix="runtime-baseline-") as temporary:
         root = Path(temporary)
@@ -45,6 +51,7 @@ def build_baseline(commit: str, tag: str) -> None:
         )
         with tarfile.open(archive) as bundle:
             bundle.extractall(source, filter="data")
+        started = time.perf_counter_ns()
         subprocess.run(
             [
                 "docker",
@@ -61,8 +68,9 @@ def build_baseline(commit: str, tag: str) -> None:
                 str(source),
             ],
             check=True,
-            timeout=900,
+            timeout=BASELINE_BUILD_LIMIT_SECONDS,
         )
+        return time.perf_counter_ns() - started
 
 
 def image_id(tag: str) -> str:
@@ -80,6 +88,7 @@ def compare(candidate: str, baseline: str, script: bytes) -> dict[str, object]:
     try:
         for sample in range(5):
             for role in list(subjects)[:: 1 if sample % 2 == 0 else -1]:
+                started = time.perf_counter_ns()
                 output = subprocess.check_output(
                     [
                         "docker",
@@ -115,9 +124,11 @@ def compare(candidate: str, baseline: str, script: bytes) -> dict[str, object]:
                         "-",
                     ],
                     input=script,
-                    timeout=30,
+                    timeout=SAMPLE_LIMIT_SECONDS,
                 )
-                results[role].append(json.loads(output))
+                measurement: Measurement = json.loads(output)
+                measurement["containerElapsedNs"] = time.perf_counter_ns() - started
+                results[role].append(measurement)
     finally:
         subprocess.run(
             ["docker", "rm", "--force", "runtime-benchmark"],
@@ -166,11 +177,12 @@ def main() -> None:
     else:
         baseline = admitted_commit(baseline)
         tag = "ci-coordinator:runtime-baseline"
-        build_baseline(baseline, tag)
+        build_elapsed = build_baseline(baseline, tag)
         script = Path("docker/runtime/benchmark.py").read_bytes()
         report.update(
             status="measured",
             baselineSource=baseline,
+            baselineBuildElapsedNs=build_elapsed,
             workloadSha256=hashlib.sha256(script).hexdigest(),
             results=compare(os.environ["IMAGE"], tag, script),
         )

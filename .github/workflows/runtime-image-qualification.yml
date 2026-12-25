@@ -22,7 +22,7 @@ jobs:
   qualify:
     name: Qualify exact runtime candidate
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 75
     env:
       IMAGE: ci-coordinator:runtime-candidate
       POSTGRES: postgres:18.6-trixie@sha256:86c951e05bf56c93d95d397747fb8820ac76cc3bedb78f43abd83eedbe3666ae
@@ -44,6 +44,10 @@ jobs:
           cache-binary: false
           driver-opts: image=moby/buildkit:v0.33.0@sha256:6c2fa84a6b61ccd72899dde4239f8d5717f05f9a8ca6f3cad185fb1a95a94de3
           version: v0.37.1
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.18"
       - name: Set up locked Python tooling
         uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
@@ -95,8 +99,6 @@ jobs:
           printf 'built=true\n' >> "${GITHUB_OUTPUT}"
           docker buildx build --platform linux/amd64 --target repair-witnesses \
             --output "type=local,dest=${RUNNER_TEMP}/qualification/repair-witnesses" .
-          chmod 755 "${RUNNER_TEMP}/qualification/repair-witnesses" \
-            "${RUNNER_TEMP}/qualification/repair-witnesses/check_zlib"
           python3 -I -B - <<'PY'
           import json
           import os
@@ -132,29 +134,8 @@ jobs:
           PYTHONPATH=backend/src backend/.venv/bin/python -m scripts.release_repair_evidence \
             --subject "${image_id}" --source-commit "${SOURCE_COMMIT}" \
             --policy docker/runtime/security/repaired-matches.v1.json \
+            --observation-output "${root}/repair-observation.json" \
             --output "${root}/repair-evidence.json"
-          cleanup() {
-            docker rm --force runtime-zlib-witness runtime-python-witness runtime-stdlib-witness > /dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
-          timeout 20 docker run --rm --name runtime-zlib-witness --network none --read-only \
-            --cap-drop ALL --security-opt no-new-privileges \
-            --memory 128m --pids-limit 32 --cpus 1 \
-            --mount "type=bind,source=${root}/repair-witnesses,target=/proof,readonly" \
-            --entrypoint /proof/check_zlib "${image_id}" \
-            /usr/lib/x86_64-linux-gnu/libz.so.1.3.2 > "${root}/zlib-final.json"
-          timeout 20 docker run --rm -i --name runtime-python-witness --network none --read-only \
-            --cap-drop ALL --security-opt no-new-privileges \
-            --memory 128m --pids-limit 32 --cpus 1 \
-            --tmpfs /tmp:rw,noexec,nosuid,size=16m \
-            --entrypoint python "${image_id}" -I -B - \
-            < docker/runtime/security/check_tarfile.py > "${root}/python-final.json"
-          timeout 40 docker run --rm -i --name runtime-stdlib-witness --network none --read-only \
-            --cap-drop ALL --security-opt no-new-privileges \
-            --memory 128m --pids-limit 32 --cpus 1 \
-            --tmpfs /tmp:rw,noexec,nosuid,size=16m \
-            --entrypoint python "${image_id}" -I -B - after \
-            < docker/runtime/security/check_stdlib.py > "${root}/stdlib-final.json"
           docker save "${image_id}" | gzip -n > "${root}/image.tar.gz"
           compressed="$(stat --format=%s "${root}/image.tar.gz")"
           jq --argjson compressed "${compressed}" \
@@ -163,6 +144,7 @@ jobs:
             "${root}/image.json" > "${root}/size.json"
           rm "${root}/image.tar.gz"
       - name: Qualify read-only runtime and PostgreSQL TLS
+        if: ${{ !cancelled() && steps.capture.outputs.built == 'true' }}
         env:
           SHUTDOWN_LOG_QUERY: >-
             any(.[]; type == "object" and .event == "server_log" and
@@ -174,6 +156,15 @@ jobs:
           root="${RUNNER_TEMP}/qualification"
           tls="${root}/tls"
           mkdir -p "${tls}"
+          bounded() {
+            local name="$1" limit="$2" started="${SECONDS}" status=0
+            shift 2
+            timeout "${limit}" "$@" || status=$?
+            printf '{"command":"%s","limitSeconds":%s,"elapsedSeconds":%s,"status":%s}\n' \
+              "${name}" "${limit}" "$((SECONDS - started))" "${status}" \
+              >> "${root}/command-durations.jsonl"
+            return "${status}"
+          }
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
             -subj /CN=database -addext subjectAltName=DNS:database \
             -keyout "${tls}/server.key" -out "${tls}/server.crt" 2>/dev/null
@@ -182,7 +173,8 @@ jobs:
             -v "${tls}:/tls" "${POSTGRES}" \
             -c 'chown postgres:postgres /tls/server.key; chmod 600 /tls/server.key'
           cleanup() {
-            docker rm --force runtime-candidate runtime-database > /dev/null 2>&1 || true
+            docker rm --force runtime-candidate runtime-database runtime-stdlib-witness \
+              > /dev/null 2>&1 || true
             docker network rm runtime-qualification > /dev/null 2>&1 || true
           }
           trap cleanup EXIT
@@ -226,18 +218,18 @@ jobs:
             docker logs runtime-candidate
             exit 1
           fi
-          timeout 60 docker exec -i runtime-candidate python -I -B - \
+          bounded runtime-verify 60 docker exec -i runtime-candidate python -I -B - \
             < docker/runtime/verify.py > "${root}/runtime.json"
-          timeout 120 docker exec \
+          bounded migration-upgrade 120 docker exec \
             -e "CI_COORDINATOR_MIGRATION_DATABASE_DSN=${dsn/postgresql:/postgresql+psycopg:}" \
             runtime-candidate alembic upgrade head
-          timeout 20 docker exec \
+          bounded migration-current 90 docker exec \
             -e "CI_COORDINATOR_MIGRATION_DATABASE_DSN=${dsn/postgresql:/postgresql+psycopg:}" \
             runtime-candidate alembic current > "${root}/migration.txt"
           grep -Fx '20260926_0017 (head)' "${root}/migration.txt"
           container_id="$(docker inspect runtime-candidate --format '{{.Id}}')"
-          timeout 5 docker kill --signal TERM "${container_id}"
-          timeout 15 docker wait "${container_id}"
+          bounded shutdown-signal 5 docker kill --signal TERM "${container_id}"
+          bounded shutdown-wait 15 docker wait "${container_id}"
           docker inspect runtime-candidate --format '{{json .State}}' \
             | jq '{ExitCode,OOMKilled,Error,StartedAt,FinishedAt}' > "${root}/shutdown.json"
           docker logs runtime-candidate > "${root}/shutdown.log" 2>&1
@@ -246,7 +238,14 @@ jobs:
           jq -e -s "${SHUTDOWN_LOG_QUERY}" "${root}/shutdown.log" > /dev/null
           jq -e '(.ExitCode == 0 or .ExitCode == 143) and .OOMKilled == false and .Error == ""' \
             "${root}/shutdown.json" > /dev/null
+          bounded stdlib-witness 40 docker run --rm -i --name runtime-stdlib-witness \
+            --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --memory 128m --pids-limit 32 --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+            --entrypoint python "$(jq -r .Id "${root}/image.json")" -I -B - after \
+            < docker/runtime/security/check_stdlib.py > "${root}/stdlib-final.json"
       - name: Compare bounded runtime workloads with exact baseline source
+        if: ${{ !cancelled() && steps.capture.outputs.built == 'true' }}
         env:
           SOURCE_COMMIT: ${{ github.sha }}
           BASELINE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before || inputs.baseline_commit }}
@@ -283,7 +282,6 @@ jobs:
           scan db update
           scan db status --output json > "${root}/db-before.json"
           image_id="$(jq -r .Id "${root}/image.json")"
-          config_id="$(jq -r .imageId "${root}/repair-evidence.json")"
           set +e
           scan "${image_id}" --from docker --platform linux/amd64 --scope squashed --output json > "${root}/scan.json"
           code=$?
@@ -302,6 +300,19 @@ jobs:
           grep -Fq 'owner-invalid-presenter' "${root}/invalid-presenter.log"
           test "${code}" -eq 0
           test "$(wc -c < "${root}/scan.json")" -le 16777216
+          jq --argjson exitCode "${code}" '{
+            scannerExitCode:$exitCode, imageId:.source.target.imageID,
+            distro:.distro, database:.descriptor.db.status,
+            scanner:.descriptor.name, scannerVersion:.descriptor.version,
+            matches:[.matches[]|{id:.vulnerability.id,severity:.vulnerability.severity,
+                     package:.artifact.name,version:.artifact.version,type:.artifact.type,
+                     artifactId:.artifact.id,purl:.artifact.purl,locations:.artifact.locations,
+                     fix:.vulnerability.fix}],
+            nonClaim:"Candidate filesystem scan; not registry release admission"
+          }' "${root}/scan.json" > "${root}/vulnerabilities.json"
+          scan db status --output json > "${root}/db-after.json"
+          cmp "${root}/db-before.json" "${root}/db-after.json"
+          config_id="$(jq -r .imageId "${root}/repair-evidence.json")"
           jq -c --arg id "${config_id}" --arg input "${image_id}" --slurpfile db "${root}/db-before.json" \
             '{imageBound:(.source.target.imageID == $id),inputBound:(.source.target.userInput == $input),databaseBound:(.descriptor.db.status == $db[0]),
               databaseValid:($db[0].valid == true),matchesArray:(.matches|type=="array"),
@@ -318,18 +329,6 @@ jobs:
              and .descriptor.name == "grype" and .descriptor.version == "0.119.0"
              and .descriptor.configuration["fail-on-severity"] == ""
              and (.ignoredMatches|length==0)' "${root}/scan.json" > /dev/null
-          jq --argjson exitCode "${code}" '{
-            scannerExitCode:$exitCode, imageId:.source.target.imageID,
-            distro:.distro, database:.descriptor.db.status,
-            scanner:.descriptor.name, scannerVersion:.descriptor.version,
-            matches:[.matches[]|{id:.vulnerability.id,severity:.vulnerability.severity,
-                     package:.artifact.name,version:.artifact.version,type:.artifact.type,
-                     artifactId:.artifact.id,purl:.artifact.purl,locations:.artifact.locations,
-                     fix:.vulnerability.fix}],
-            nonClaim:"Candidate filesystem scan; not registry release admission"
-          }' "${root}/scan.json" > "${root}/vulnerabilities.json"
-          scan db status --output json > "${root}/db-after.json"
-          cmp "${root}/db-before.json" "${root}/db-after.json"
           QUALIFICATION_ROOT="${root}" backend/.venv/bin/python -I -B - <<'PY'
           import json
           import os
@@ -357,6 +356,11 @@ jobs:
               ):
                   raise SystemExit(f"unrepaired High or Critical finding: {match['id']}")
           PY
+      - name: Require renewal lead time in the repair policy
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        run: >-
+          backend/.venv/bin/python -B -m scripts.release_repair_admission
+          --policy docker/runtime/security/repaired-matches.v1.json --require-renewal-lead-time
       - name: Preserve bounded qualification results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -364,8 +368,10 @@ jobs:
           name: runtime-image-qualification-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/qualification/image.json
+            ${{ runner.temp }}/qualification/command-durations.jsonl
             ${{ runner.temp }}/qualification/runtime.json
             ${{ runner.temp }}/qualification/repair-evidence.json
+            ${{ runner.temp }}/qualification/repair-observation.json
             ${{ runner.temp }}/qualification/migration.txt
             ${{ runner.temp }}/qualification/shutdown.json
             ${{ runner.temp }}/qualification/vulnerabilities.json
@@ -374,9 +380,7 @@ jobs:
             ${{ runner.temp }}/qualification/build-timing.json
             ${{ runner.temp }}/qualification/layer-reuse.json
             ${{ runner.temp }}/qualification/performance.json
-            ${{ runner.temp }}/qualification/python-final.json
             ${{ runner.temp }}/qualification/stdlib-final.json
-            ${{ runner.temp }}/qualification/zlib-final.json
             ${{ runner.temp }}/qualification/repair-witnesses/*-before.json
             ${{ runner.temp }}/qualification/repair-witnesses/*-after.json
           if-no-files-found: error

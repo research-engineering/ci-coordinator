@@ -12,12 +12,15 @@ from ruamel.yaml import YAML
 from scripts.bounded_process import spawn
 from scripts.release_repair_admission import (
     INSTALLED_PATHS,
+    PYTHON_VERSION,
+    REPAIRED_CVES,
     SOURCE_PATHS,
     _expected_witnesses,
     file_hash,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+REPAIRED_CVE = min(REPAIRED_CVES)
 
 _AMD64_BRIDGE = {
     "image": "tonistiigi/binfmt@sha256:"
@@ -99,6 +102,37 @@ def test_linux_workflow_jobs_use_arm_and_macos_observers_remain_explicit() -> No
     assert macos_jobs == {"python-persistence.yml", "coordinated-checks.yml"}
 
 
+def test_every_locked_python_environment_receives_the_exact_interpreter_first() -> None:
+    # The pinned uv predates this Python patch release and cannot download it itself.
+    version = "3.13.18"
+    checked = 0
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        workflow = YAML(typ="safe").load(path)
+        for job_id, job in workflow["jobs"].items():
+            steps = job.get("steps", [])
+            consumers = [
+                index for index, step in enumerate(steps) if "uv sync" in step.get("run", "")
+            ]
+            if not consumers or path.name == "coordinated-checks.yml":
+                continue
+            providers = [
+                index
+                for index, step in enumerate(steps)
+                if step.get("name") == "Set up Python"
+                or step.get("uses", "").startswith("actions/setup-python@")
+            ]
+            assert providers and providers[0] < consumers[0], (path.name, job_id)
+            provider = steps[providers[0]]
+            if job["runs-on"] == "macos-15":
+                assert "mise-v2026.9.11-macos-arm64" in provider["run"]
+                assert "install --locked python" in provider["run"]
+                assert f'= "Python {version}"' in provider["run"]
+            else:
+                assert provider["with"] == {"python-version": version}, (path.name, job_id)
+            checked += 1
+    assert checked >= 10
+
+
 def _assert_runtime_qualification_events(events: dict[str, Any]) -> None:
     assert set(events) == {"workflow_dispatch", "push", "pull_request"}
     assert events["push"] == {"branches": ["master"]}, "runtime qualification events changed"
@@ -145,6 +179,63 @@ def test_runtime_qualification_rejects_path_filters(event: str, filter_name: str
     events[event][filter_name] = ["backend/alembic/**"]
     with pytest.raises(AssertionError, match=r"^runtime qualification events changed(?:\n|$)"):
         _assert_runtime_qualification_events(events)
+
+
+def _named_step(steps: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    matches = [step for step in steps if step.get("name") == name]
+    assert len(matches) == 1, name
+    return matches[0]
+
+
+def test_functional_image_checks_do_not_depend_on_the_repair_policy_window() -> None:
+    workflow = YAML(typ="safe").load(ROOT / ".github/workflows/runtime-image-qualification.yml")
+    steps = workflow["jobs"]["qualify"]["steps"]
+    for name in (
+        "Qualify read-only runtime and PostgreSQL TLS",
+        "Compare bounded runtime workloads with exact baseline source",
+        "Verify application-only layer reuse",
+        "Measure final filesystem vulnerability evidence",
+    ):
+        assert _named_step(steps, name)["if"] == (
+            "${{ !cancelled() && steps.capture.outputs.built == 'true' }}"
+        )
+    collection = _named_step(steps, "Verify repaired components in the final image")["run"]
+    assert '--observation-output "${root}/repair-observation.json"' in collection
+    scan = _named_step(steps, "Measure final filesystem vulnerability evidence")["run"]
+    assert scan.index('> "${root}/vulnerabilities.json"') < scan.index("repair-evidence.json")
+    retained = _named_step(steps, "Preserve bounded qualification results")["with"]["path"]
+    for name in ("repair-observation.json", "vulnerabilities.json"):
+        assert "${{ runner.temp }}/qualification/" + name in retained.splitlines()
+
+
+@pytest.mark.parametrize(
+    ("filename", "job_id", "condition"),
+    [
+        (
+            "runtime-image-qualification.yml",
+            "qualify",
+            "${{ !cancelled() && github.event_name != 'pull_request' }}",
+        ),
+        ("scheduled-advisories.yml", "released-image", "${{ !cancelled() }}"),
+    ],
+)
+def test_push_and_schedule_report_the_policy_renewal_before_expiry(
+    filename: str, job_id: str, condition: str
+) -> None:
+    workflow = YAML(typ="safe").load(ROOT / ".github/workflows" / filename)
+    step = _named_step(
+        workflow["jobs"][job_id]["steps"], "Require renewal lead time in the repair policy"
+    )
+    assert step["if"] == condition
+    assert step["run"].split() == [
+        "backend/.venv/bin/python",
+        "-B",
+        "-m",
+        "scripts.release_repair_admission",
+        "--policy",
+        "docker/runtime/security/repaired-matches.v1.json",
+        "--require-renewal-lead-time",
+    ]
 
 
 def test_exploratory_base_comparison_has_no_obsolete_branch_trigger() -> None:
@@ -211,12 +302,12 @@ def _qualified_candidate(root: Path) -> Path:
         "installedFiles": dict.fromkeys(INSTALLED_PATHS, "e" * 64),
         "occurrences": [
             {
-                "cve": "CVE-2026-82049",
+                "cve": REPAIRED_CVE,
                 "severity": "High",
                 "package": "python",
-                "version": "3.13.15",
+                "version": PYTHON_VERSION,
                 "packageType": "binary",
-                "purl": "pkg:generic/python@3.13.15",
+                "purl": f"pkg:generic/python@{PYTHON_VERSION}",
                 "locations": [{"path": path, "evidence": kind} for path, kind in locations.items()],
             }
         ],
@@ -242,12 +333,12 @@ def _qualified_candidate(root: Path) -> Path:
         "imageId": digest,
         "matches": [
             {
-                "id": "CVE-2026-82049",
+                "id": REPAIRED_CVE,
                 "severity": "High",
                 "package": "python",
-                "version": "3.13.15",
+                "version": PYTHON_VERSION,
                 "type": "binary",
-                "purl": "pkg:generic/python@3.13.15",
+                "purl": f"pkg:generic/python@{PYTHON_VERSION}",
                 "locations": [
                     {"path": path, "layerID": digest, "annotations": {"evidence": kind}}
                     for path, kind in locations.items()
@@ -308,5 +399,5 @@ def test_image_qualification_rejects_findings_at_every_optimization_level(
         assert result.status == 1
         assert {
             "unrepaired": "CVE-2026-99999",
-            "severity": "CVE-2026-82049",
+            "severity": REPAIRED_CVE,
         }.get(mutation, "repair evidence") in result.stderr

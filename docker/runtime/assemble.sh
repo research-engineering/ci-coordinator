@@ -31,7 +31,6 @@ rm -f /runtime/usr/local/lib/python3.13/turtle.py
 find /runtime/usr/local/lib/python3.13/lib-dynload -maxdepth 1 \
     -name '_tkinter.*.so' -delete
 
-dpkg-deb --extract /repairs/zlib1g.deb /runtime
 scanelf --recursive --nobanner --format '%F' \
     /runtime/usr/local /runtime/app/backend/.venv > /tmp/runtime-elf.txt
 test -s /tmp/runtime-elf.txt
@@ -46,6 +45,8 @@ if grep -v '^/' /tmp/runtime-library-paths.txt; then exit 1; fi
 mkdir -p /runtime/etc /runtime/usr/share /runtime/usr/lib/locale
 cp -a /etc/ssl /runtime/etc/
 cp -a /usr/share/ca-certificates /usr/share/zoneinfo /runtime/usr/share/
+# This root anchors intermediates whose private keys are public (USN-8944-1).
+test ! -e /runtime/usr/share/ca-certificates/mozilla/emSign_ECC_Root_CA_-_G3.crt
 cp -a /usr/lib/locale/C.utf8 /runtime/usr/lib/locale/
 cp /usr/lib/os-release /runtime/etc/os-release
 printf '/usr/local/lib\n/usr/lib/x86_64-linux-gnu\n/lib/x86_64-linux-gnu\n' \
@@ -58,10 +59,11 @@ while IFS= read -r elf; do
         --preload /usr/local/lib/libpython3.13.so.1.0 "${elf#/runtime}" \
         >> /tmp/runtime-loader.txt
 done < /tmp/runtime-elf.txt
-find /repairs/stdlib -name '*.py' | while IFS= read -r repaired; do
-    chroot /runtime /usr/local/bin/python3.13 -I -B -m compileall \
-        --invalidation-mode checked-hash -q "/usr/local/lib/python3.13/${repaired#/repairs/stdlib/}"
-done
+# The upstream image has no standard-library bytecode and a read-only container
+# cannot cache it. Without this step every process compiles its imports again.
+# -f also replaces the timestamp bytecode that earlier build commands left.
+chroot /runtime /usr/local/bin/python3.13 -I -B -m compileall -f \
+    --invalidation-mode checked-hash -q /usr/local/lib/python3.13
 
 mkdir -p /runtime/home/ci-coordinator /runtime/tmp /runtime/usr/share/ci-coordinator
 printf 'root:x:0:0:root:/root:/nonexistent\nci-coordinator:x:10001:10001::/home/ci-coordinator:/nonexistent\n' \

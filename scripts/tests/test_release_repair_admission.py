@@ -4,11 +4,14 @@ import io
 import json
 import tarfile
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from pydantic import ValidationError
+from scripts import release_repair_admission as admission
 from scripts import release_repair_evidence as collector
 from scripts.bounded_process import CommandResult
 from scripts.release_repair_admission import (
@@ -17,6 +20,7 @@ from scripts.release_repair_admission import (
     RepairEvidence,
     RepairPolicy,
     _expected_witnesses,
+    evidence_bytes,
     file_hash,
     occurrence_is_repaired,
     read_policy,
@@ -41,12 +45,12 @@ def policy_value() -> dict[str, object]:
         "installedFiles": dict.fromkeys(INSTALLED_PATHS, "e" * 64),
         "occurrences": [
             {
-                "cve": "CVE-2026-82049",
+                "cve": "CVE-2025-15367",
                 "severity": "High",
                 "package": "python",
-                "version": "3.13.15",
+                "version": "3.13.18",
                 "packageType": "binary",
-                "purl": "pkg:generic/python@3.13.15",
+                "purl": "pkg:generic/python@3.13.18",
                 "locations": [
                     {"path": "/usr/local/bin/python3.13", "evidence": "primary"},
                     {"path": "/usr/local/lib/libpython3.13.so.1.0", "evidence": "supporting"},
@@ -136,7 +140,12 @@ def test_numeric_truth_cannot_replace_a_boolean_witness() -> None:
     policy = RepairPolicy.model_validate(policy_value())
     evidence = evidence_value(policy)
     witnesses = _expected_witnesses()
-    witnesses["python-final"] = {"cve": "CVE-2026-82049", "safeFilters": {"data": 1, "tar": True}}
+    final = deepcopy(cast(dict[str, object], witnesses["stdlib-final"]))
+    final["vendorRepairs"] = {
+        **cast(dict[str, object], final["vendorRepairs"]),
+        "CVE-2026-82049": 1,
+    }
+    witnesses["stdlib-final"] = final
     evidence["witnesses"] = witnesses
     with pytest.raises(ValueError, match="causal-witnesses"):
         admit(policy, evidence)
@@ -149,6 +158,88 @@ def test_expiry_boundary_is_exclusive(expiry: str) -> None:
     policy = RepairPolicy.model_validate(value)
     with pytest.raises(ValueError, match="expired"):
         admit(policy, evidence_value(policy))
+
+
+@pytest.mark.parametrize(
+    ("remaining", "required", "status", "annotation"),
+    [
+        (timedelta(days=10), True, 0, ""),
+        (timedelta(days=4), True, 0, ""),
+        (timedelta(days=4, seconds=-1), True, 1, "::error::"),
+        (timedelta(days=4, seconds=-1), False, 0, "::warning::"),
+        (timedelta(seconds=1), False, 0, "::warning::"),
+        (timedelta(0), False, None, ""),
+        (timedelta(days=14, seconds=1), False, None, ""),
+    ],
+)
+def test_policy_window_check_announces_the_renewal_before_expiry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    remaining: timedelta,
+    required: bool,
+    status: int | None,
+    annotation: str,
+) -> None:
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps(policy_value()))
+    observed = datetime(2026, 10, 5, tzinfo=UTC) - remaining
+    monkeypatch.setattr(admission, "datetime", SimpleNamespace(now=lambda _zone: observed))
+    argv = ["release_repair_admission", "--policy", str(path)]
+    monkeypatch.setattr("sys.argv", argv + ["--require-renewal-lead-time"] * required)
+    if status is None:
+        with pytest.raises(ValueError, match="repair-expired"):
+            admission.main()
+        return
+    assert admission.main() == status
+    output = capsys.readouterr().out
+    assert "valid until 2026-10-05T00:00:00Z" in output
+    assert [line[: line.index("::", 2) + 2] for line in output.splitlines()[1:]] == (
+        [annotation] if annotation else []
+    )
+
+
+@pytest.mark.parametrize("state", ["current", "stale-installed", "expired"])
+def test_rejected_observation_is_retained_but_never_admitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(json.dumps(policy_value()))
+    digest, policy = read_policy(policy_path, ROOT)
+    value = evidence_value(policy) | {"policySha256": digest}
+    if state == "stale-installed":
+        value["installedFiles"] = dict.fromkeys(INSTALLED_PATHS, "1" * 64)
+    evidence = RepairEvidence.model_validate(value)
+    observed = datetime(2026, 10, 5, tzinfo=UTC) if state == "expired" else OBSERVED
+    monkeypatch.setattr(collector, "datetime", SimpleNamespace(now=lambda _zone: observed))
+    monkeypatch.setattr(collector, "collect", lambda **_arguments: evidence)
+    output, observation = tmp_path / "evidence.json", tmp_path / "observation.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "release_repair_evidence",
+            "--subject",
+            SUBJECT,
+            "--source-commit",
+            COMMIT,
+            "--policy",
+            str(policy_path),
+            "--output",
+            str(output),
+            "--observation-output",
+            str(observation),
+        ],
+    )
+    if state == "current":
+        assert collector.main() == 0
+        assert output.read_bytes() == evidence_bytes(evidence)
+    else:
+        with pytest.raises(
+            ValueError, match="installed-files" if state == "stale-installed" else "expired"
+        ):
+            collector.main()
+        assert not output.exists()
+    assert observation.read_bytes() == evidence_bytes(evidence)
 
 
 @pytest.mark.parametrize(
@@ -190,12 +281,12 @@ def test_repair_does_not_admit_a_different_scanner_occurrence(change: str) -> No
     policy = RepairPolicy.model_validate(policy_value())
     evidence = RepairEvidence.model_validate(evidence_value(policy))
     values = {
-        "cve": "CVE-2026-82049",
+        "cve": "CVE-2025-15367",
         "severity": "High",
         "package": "python",
-        "version": "3.13.15",
+        "version": "3.13.18",
         "package_type": "binary",
-        "purl": "pkg:generic/python@3.13.15",
+        "purl": "pkg:generic/python@3.13.18",
     }
     locations = tuple((item.path, item.evidence, LAYER) for item in policy.occurrences[0].locations)
     assert occurrence_is_repaired(policy, evidence, **values, locations=locations)
@@ -309,20 +400,13 @@ def test_collector_binds_image_files_and_cleans_owned_resources(
             ).encode()
         if args[0] == "buildx":
             directory = Path(args[args.index("--output") + 1].removeprefix("type=local,dest="))
-            (directory / "check_zlib").write_bytes(b"native fixture")
             for key, value in expected.items():
                 if key.endswith(("-before", "-after")):
                     (directory / (key + ".json")).write_text(json.dumps(value))
         if args[0] == "run":
             assert "none" in args and "--read-only" in args and "10001:10001" in args
-            component = (
-                "zlib"
-                if "/native/check_zlib" in args
-                else "stdlib"
-                if "/proof/check_stdlib.py" in args
-                else "python"
-            )
-            return json.dumps(expected[component + "-final"]).encode()
+            assert args[-2:] == ("/proof/check_stdlib.py", "after")
+            return json.dumps(expected["stdlib-final"]).encode()
         return b""
 
     def copy(container: str, path: str) -> bytes:

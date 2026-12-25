@@ -22,7 +22,9 @@ preserves the accepted macOS support contract and is not a skipped Linux job.
 ## Protected Observations
 
 - Preserve native test identities, independent oracles, aggregate operands,
-  coverage and mutation floors, time bounds, permissions and secret boundaries.
+  coverage and mutation floors, permissions and secret boundaries. Time bounds
+  of native commands stay; [emulated commands](#emulated-command-bounds) have
+  bounds derived from their emulated duration.
 - Download the already pinned utility versions for ARM and verify their exact
   release checksums. Source/history scanning still consumes all admitted inputs.
 - Admit the observed hosted runner through actionlint's exact additional-label
@@ -75,6 +77,51 @@ shutdown, layer-reuse and release identity checks. Cross-build and execution
 may be slower. A successful ARM-hosted test cannot establish native amd64
 production performance; record the actual environment with every comparison.
 
+## Emulated Command Bounds
+
+An amd64 process under QEMU needs about five times its native time on the ARM
+runner. Bounds chosen for native amd64 therefore expired without a defect in
+the image. A bound must stay at least three times the slowest known emulated
+duration of its command:
+
+| Command | Slowest known | Bound |
+| --- | --- | --- |
+| `runtime-verify` | 18 s | 60 s |
+| `migration-upgrade` | 23 s | 120 s |
+| `migration-current` | 20 s | 90 s |
+| `shutdown-wait` | 3 s | 15 s |
+| `stdlib-witness` | 10 s | 40 s |
+| `benchmark-sample` | 31 s | 120 s |
+
+These first values are not per-command CI records, because earlier runs kept
+only step totals. The `migration-current` value is the former bound that
+expired. The benchmark value is the slowest comparison step divided by its ten
+samples. The `stdlib-witness` value is an upper limit: a step that ran it twice,
+besides other work, took less than 20 s. The others were timed with the same
+pinned emulator on a developer host and scaled to the 98-113 s step total.
+
+The first run that recorded every command, 51691706256 of 25 December 2026, took
+9 s, 11 s, 8 s, 1 s and 1 s for the first five rows, and at most 20 s for a
+benchmark sample. One run does not show the slowest case, so the rows keep their
+higher values.
+
+Each qualification run now records the commands of this table, passed or failed,
+in `command-durations.jsonl`, except the benchmark samples. The durations of the
+samples and of the baseline, warm and layer-reuse builds are kept only when
+their step passes, in `performance.json`, `build-timing.json` and
+`layer-reuse.json`. The image build and the repair evidence collector also run
+the standard-library witness; they keep the margin but record no duration. When a
+run records a longer duration, update its row and then the bound.
+
+Uncached emulated image builds took 487-1192 s. The container smoke and the
+baseline comparison allow 1500 s for one build; the smoke report states the
+elapsed time and the limit. The enclosing `container.smoke` command allows
+1800 s, its job 45 minutes, and the qualification job 75 minutes, because two
+runs were cancelled at the former 30 minutes before their scan finished. The
+smoke ends its work after 1680 s, so that it can still remove its container
+and image; it also removes them when it receives SIGINT or SIGTERM, and when
+Docker created the container but could not start it.
+
 ## Acceptance And Revision Conditions
 
 Scanner execution and severity admission are separate predicates. The pinned
@@ -92,7 +139,8 @@ and do not qualify a new version 3 execution.
 2. Independently compare native inventories: every prior node remains present,
    and additions require real assertions. Existing gate failures remain failures.
 3. Qualify all Linux jobs on ARM, the retained macOS job, and exact amd64 image
-   execution in GitHub within existing budgets. Local checks remain static.
+   execution in GitHub within native budgets and the emulated bounds above.
+   Local checks remain static.
 4. Review changes using the current repository reviewer policy; repair material
    counterexamples and rerun evidence invalidated by a source change.
 5. Publish the exact chosen source only after its required source/image checks;

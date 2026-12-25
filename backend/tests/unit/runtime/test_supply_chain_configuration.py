@@ -1,13 +1,25 @@
 from __future__ import annotations
 
+import ast
+import importlib.util
 import json
+import py_compile
 import re
+import sys
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import CodeType, SimpleNamespace
 from typing import cast
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from ruamel.yaml import YAML
 from scripts.bounded_git import run_git
+from scripts.bounded_process import spawn
 from scripts.ci_utility_inventory import is_dockerfile
 from scripts.dev_environment.toolchain import _instructions
 from scripts.workflow_lint import commands as workflow_lint_commands
@@ -21,6 +33,24 @@ _ACTIONLINT_IMAGE = (
 )
 _DATED_ARCHIVE = re.compile(r"https?://snapshot\.debian\.org/archive/[a-z-]+/[0-9]{8}T[0-9]{6}Z")
 _APT_INSTALL = re.compile(r"(?:^|\s)(?:/\S*/)?apt(?:-get)?\s(?:.*?\s)??install\s(.*)")
+# Public root removed from the Ubuntu trust store on 2026-10-20 (USN-8944-1).
+_DISTRUSTED_ROOT = b"""\
+-----BEGIN CERTIFICATE-----
+MIICTjCCAdOgAwIBAgIKPPYHqWhwDtqLhDAKBggqhkjOPQQDAzBrMQswCQYDVQQG
+EwJJTjETMBEGA1UECxMKZW1TaWduIFBLSTElMCMGA1UEChMcZU11ZGhyYSBUZWNo
+bm9sb2dpZXMgTGltaXRlZDEgMB4GA1UEAxMXZW1TaWduIEVDQyBSb290IENBIC0g
+RzMwHhcNMTgwMjE4MTgzMDAwWhcNNDMwMjE4MTgzMDAwWjBrMQswCQYDVQQGEwJJ
+TjETMBEGA1UECxMKZW1TaWduIFBLSTElMCMGA1UEChMcZU11ZGhyYSBUZWNobm9s
+b2dpZXMgTGltaXRlZDEgMB4GA1UEAxMXZW1TaWduIEVDQyBSb290IENBIC0gRzMw
+djAQBgcqhkjOPQIBBgUrgQQAIgNiAAQjpQy4LRL1KPOxst3iAhKAnjlfSU2fySU0
+WXTsuwYc58Byr+iuL+FBVIcUqEqy6HyC5ltqtdyzdc6LBtCGI79G1Y4PPwT01xyS
+fvalY8L1X44uT6EYGQIrMgqCZH0Wk9GjQjBAMB0GA1UdDgQWBBR8XQKEE9TMipuB
+zhccLikenEhjQjAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0TAQH/BAUwAwEB/zAKBggq
+hkjOPQQDAwNpADBmAjEAvvNhzwIQHWSVB7gYboiFBS+DCBeQyh+KTOgNG3qxrdWB
+CUfvO6wIBHxcmbHtRwfSAjEAnbpV/KlK6O3t5nYBQnvI+GDZjVGLVTv7jHvrZQnD
++JbNR6iC8hZVdyR+EhCVBCyj
+-----END CERTIFICATE-----
+"""
 _EXPECTED_UPDATE_ROOTS = {
     ("docker", "/"),
     ("github-actions", "/"),
@@ -191,7 +221,7 @@ def test_ui_build_copies_dependency_patches_before_frozen_install(
 def test_operator_ui_build_can_use_only_provider_supplied_node_proxy_settings() -> None:
     dockerfile = _repo_path("Dockerfile").read_text(encoding="utf-8")
     operator_stage, runtime_stages = dockerfile.split(
-        "FROM python:3.13.15-slim-trixie@",
+        "FROM python:3.13.18-slim-trixie@",
         maxsplit=1,
     )
 
@@ -199,6 +229,19 @@ def test_operator_ui_build_can_use_only_provider_supplied_node_proxy_settings() 
     assert "NODE_USE_ENV_PROXY" not in runtime_stages
     assert "HTTP_PROXY" not in dockerfile
     assert "HTTPS_PROXY" not in dockerfile
+
+
+def test_image_keeps_the_license_texts_of_the_bundled_ui_next_to_the_notice() -> None:
+    build = _repo_path("frontend/dev/production.vite.config.ts").read_text(encoding="utf-8")
+    dockerfile = _repo_path("Dockerfile").read_text(encoding="utf-8").replace(" \\\n   ", "")
+    destination = "/application-layer/usr/share/licenses/ci-coordinator/"
+
+    assert 'license: { fileName: "assets/third-party-licenses.json" }' in build
+    assert f"COPY LICENSE NOTICE frontend/src/assets/fonts/OFL.txt {destination}\n" in dockerfile
+    assert (
+        "COPY --from=operator-ui /workspace/frontend/dist/assets/third-party-licenses.json "
+        f"{destination}\n"
+    ) in dockerfile
 
 
 def test_image_build_executes_the_build_identity_renderer_once() -> None:
@@ -233,6 +276,231 @@ def test_node_recipes_require_bundled_carrier_and_fresh_corepack_home(path: str)
     assert 'rm -rf "$COREPACK_HOME"' not in source
     assert 'mkdir -p "$COREPACK_HOME"' not in source
     assert not any("target=/opt/corepack" in line for line in source.splitlines())
+
+
+def _image_verifier(*names: str) -> dict[str, object]:
+    """Load the named functions and constants without running the image checks."""
+    source = ast.parse(_repo_path("docker/runtime/verify.py").read_text(encoding="utf-8"))
+    selected: list[ast.stmt] = [
+        node
+        for node in source.body
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        or (isinstance(node, ast.FunctionDef) and node.name in names)
+        or (isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) in names)
+    ]
+    namespace: dict[str, object] = {}
+    exec(compile(ast.Module(selected, []), "verify.py", "exec"), namespace)  # noqa: S102 - owned image witness
+    return namespace
+
+
+def _image_check(marker: str) -> CodeType:
+    """Compile the only top-level statement of the image checks that contains the marker."""
+    source = ast.parse(_repo_path("docker/runtime/verify.py").read_text(encoding="utf-8"))
+    selected: list[ast.stmt] = [
+        node
+        for node in source.body
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and marker in ast.unparse(node)
+    ]
+    assert len(selected) == 1, marker
+    return compile(ast.Module(selected, []), "verify.py", "exec")
+
+
+def test_image_build_compiles_the_interpreter_library_and_the_application() -> None:
+    dockerfile = _repo_path("Dockerfile").read_text(encoding="utf-8")
+    assembly = _repo_path("docker/runtime/assemble.sh").read_text(encoding="utf-8")
+    application = (
+        "RUN .venv/bin/python -I -B -m compileall -f --invalidation-mode checked-hash -q \\\n"
+        "    /app/backend/src/ci_coordinator\n"
+    )
+    library = (
+        "chroot /runtime /usr/local/bin/python3.13 -I -B -m compileall -f \\\n"
+        "    --invalidation-mode checked-hash -q /usr/local/lib/python3.13\n"
+    )
+
+    # Both run after the last change of the sources that they compile.
+    assert (
+        dockerfile.index("runtime_settings/resources/build-identity.v1.json")
+        < dockerfile.index(application)
+        < dockerfile.index("RUN .venv/bin/python -I -B /tmp/application_layer.py")
+    )
+    assert assembly.index("cp -a /repairs/stdlib/.") < assembly.index(library)
+
+
+@pytest.mark.parametrize("path", ["Dockerfile", "docker/runtime/assemble.sh"])
+def test_image_build_replaces_timestamp_bytecode_with_checked_hash_bytecode(
+    tmp_path: Path, path: str
+) -> None:
+    recipe = _repo_path(path).read_text(encoding="utf-8").replace("\\\n", "")
+    compile_command = re.search(r"-m compileall (.+) /\S+$", recipe, re.MULTILINE)
+    assert compile_command is not None
+    source = tmp_path / "probe.py"
+    source.write_text("VALUE = 1\n", encoding="utf-8")
+    bytecode = Path(importlib.util.cache_from_source(str(source)))
+    py_compile.compile(
+        str(source), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP
+    )
+    assert bytecode.read_bytes()[4:8] == (0).to_bytes(4, "little")
+
+    result = spawn(
+        sys.executable,
+        ("-I", "-B", "-m", "compileall", *compile_command[1].split(), str(tmp_path)),
+        cwd=tmp_path,
+        timeout_seconds=30,
+        max_buffer=4096,
+    )
+
+    assert (result.status, result.stdout) == (0, ""), result
+    assert bytecode.read_bytes()[4:8] == (3).to_bytes(4, "little")
+
+
+def test_image_verifier_names_owned_modules_without_bytecode(tmp_path: Path) -> None:
+    verifier = _image_verifier("uncompiled_modules")
+    find = cast(Callable[[list[object]], list[str]], verifier["uncompiled_modules"])
+    source = tmp_path / "probe.py"
+    source.write_text("VALUE = 1\n", encoding="utf-8")
+    modules: list[object] = [None, sys]
+    for name in ("ci_coordinator.probe", "json.probe", "foreign.probe"):
+        spec = importlib.util.spec_from_file_location(name, source)
+        assert spec is not None
+        modules.append(importlib.util.module_from_spec(spec))
+
+    assert find(modules) == ["ci_coordinator.probe", "json.probe"]
+    py_compile.compile(str(source), doraise=True)
+    assert find(modules) == []
+
+
+def test_image_check_rejects_an_imported_module_without_bytecode() -> None:
+    check = _image_check("uncompiled_modules(")
+    observed: list[object] = []
+
+    def complete(modules: tuple[object, ...]) -> list[str]:
+        observed.extend(modules)
+        return []
+
+    exec(check, {"sys": sys, "uncompiled_modules": complete})  # noqa: S102 - owned image witness
+    assert sys in observed
+    with pytest.raises(AssertionError):
+        exec(check, {"sys": sys, "uncompiled_modules": lambda _: ["json"]})  # noqa: S102 - owned image witness
+
+
+def _distrusted_roots() -> Callable[[bytes], list[str]]:
+    verifier = _image_verifier("DISTRUSTED_ROOT_KEYS", "distrusted_roots")
+    return cast(Callable[[bytes], list[str]], verifier["distrusted_roots"])
+
+
+def test_image_verifier_finds_every_named_zlib_copy_once(tmp_path: Path) -> None:
+    verifier = _image_verifier("ZLIB_ROOTS", "zlib_libraries")
+    find = cast(Callable[[list[Path]], list[Path]], verifier["zlib_libraries"])
+    root = tmp_path.resolve()
+    libraries = root / "usr/lib"
+    libraries64 = root / "usr/lib64"
+    for name in ("libz.so.1.3.1", "nested/libz.so", "nested/libz-0a1b2c3d.so.1.3", "libzstd.so.1"):
+        (libraries / name).parent.mkdir(parents=True, exist_ok=True)
+        (libraries / name).write_bytes(b"")
+    (libraries / "libz.so.1").symlink_to("libz.so.1.3.1")
+    (root / "lib").symlink_to("usr/lib")
+    libraries64.mkdir()
+    (libraries64 / "libz.so").write_bytes(b"")
+
+    assert find([root / "lib", libraries, libraries64]) == [
+        libraries / "libz.so.1.3.1",
+        libraries / "nested/libz-0a1b2c3d.so.1.3",
+        libraries / "nested/libz.so",
+        libraries64 / "libz.so",
+    ]
+    assert {"/usr/lib", "/usr/lib64", "/usr/local"} <= set(
+        cast(tuple[str, ...], verifier["ZLIB_ROOTS"])
+    )
+
+
+def _unrelated_root() -> bytes:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "unrelated root")])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    return certificate.public_bytes(serialization.Encoding.PEM)
+
+
+def test_runtime_image_rejects_a_trust_store_with_a_distrusted_root() -> None:
+    distrusted_roots = _distrusted_roots()
+    unrelated = _unrelated_root()
+
+    assert distrusted_roots(unrelated) == []
+    assert distrusted_roots(unrelated + _DISTRUSTED_ROOT) == distrusted_roots(_DISTRUSTED_ROOT)
+    assert len(distrusted_roots(_DISTRUSTED_ROOT)) == 1
+
+
+def test_image_verifier_pins_the_key_of_every_distrusted_root() -> None:
+    names = ("DISTRUSTED_ROOT_KEYS",)
+
+    assert _image_verifier(*names)[names[0]] == {
+        # emSign Root CS CA - G3, emSign ECC Root CA - G3, AAA Certificate Services
+        # and emSign Root TLS CA - G3.
+        "0a6c2b2ca5b364207954171987ac9d2178561569d8205457e77ca90c32ede282",
+        "8d417db2dd8bf5e3084d1e3f196d583849d81bdd4c00c70b9d39369e96b8c782",
+        "bd153ed7b0434f6886b17bce8bbe84ed340c7132d702a8f4fa318f756ecbd6f3",
+        "c619e4780ed8e0abeda24ad732567de4383a7ea941338f6d1a7d1b49ac792fe9",
+    }
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        None,
+        "etc/ssl/certs/ca-certificates.crt",
+        "etc/ssl/certs/root.pem",
+        "usr/share/ca-certificates/mozilla/root.crt",
+    ],
+)
+def test_image_check_rejects_a_distrusted_root_in_every_trust_location(
+    tmp_path: Path, location: str | None
+) -> None:
+    check = _image_check("distrusted_roots(")
+    unrelated = _unrelated_root()
+    for store in (
+        "etc/ssl/certs/ca-certificates.crt",
+        "etc/ssl/certs/root.pem",
+        "usr/share/ca-certificates/mozilla/root.crt",
+    ):
+        path = tmp_path / store
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(unrelated + (_DISTRUSTED_ROOT if store == location else b""))
+    namespace = _image_verifier("DISTRUSTED_ROOT_KEYS", "distrusted_roots") | {
+        "Path": lambda name: tmp_path / name.removeprefix("/"),
+        "os": SimpleNamespace(environ={"SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt"}),
+    }
+
+    if location is None:
+        exec(check, namespace)  # noqa: S102 - owned image witness
+    else:
+        with pytest.raises(AssertionError) as rejection:
+            exec(check, namespace)  # noqa: S102 - owned image witness
+        assert rejection.value.args == (tmp_path / location,)
+
+
+def test_runtime_packages_come_from_a_snapshot_without_the_distrusted_root() -> None:
+    configuration = _repo_path("docker/runtime/ubuntu-snapshot.conf").read_text(encoding="utf-8")
+    snapshot = re.search(r'^APT::Snapshot "(\d{8}T\d{6}Z)";$', configuration, re.MULTILINE)
+    install = _repo_path("docker/runtime/install.sh").read_text(encoding="utf-8")
+
+    assert snapshot is not None
+    # This snapshot already contains ca-certificates 20261130ubuntu0.26.04.1.
+    assert snapshot.group(1) >= "20261201T000000Z"
+    assert (
+        install.index("apt-get update\n")
+        < install.index("apt-get dist-upgrade --yes")
+        < install.index("apt-get install --yes")
+    )
 
 
 def test_exact_distribution_packages_resolve_from_a_dated_archive() -> None:
