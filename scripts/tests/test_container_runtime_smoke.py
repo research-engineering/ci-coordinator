@@ -6,8 +6,10 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -44,9 +46,11 @@ EXPECTED_SUCCESS_STDOUT = (
     '    "20260926_0017_explicit_review_renewal.py"\n'
     "  ],\n"
     '  "operatorUiBundle": "admitted",\n'
-    '  "pythonVersion": "Python 3.13.15",\n'
+    '  "pythonVersion": "Python 3.13.18",\n'
     '  "runtimeUserId": "10001",\n'
     '  "runtimeBuildTools": "absent",\n'
+    '  "imageBuildElapsedMs": 0,\n'
+    '  "imageBuildLimitMs": 1500000,\n'
     '  "nonClaims": [\n'
     '    "This smoke proves one local disabled-mode Python image build, startup, '
     "liveness response, admitted operator UI bundle, and self-contained "
@@ -69,6 +73,10 @@ EXPECTED_STDERR = {
     ),
     "build_failure": "Python runtime container image build failed: build failed on stdout\n",
     "startup_failure": "Python runtime container startup failed: startup failed\n",
+    "startup_cleanup_failure": (
+        "Python runtime container startup failed: startup failed; "
+        "container cleanup failed: container cleanup exploded\n"
+    ),
     "unhealthy_cleanup_failure": (
         "container log stdout\n"
         "container log stderr\n"
@@ -193,6 +201,12 @@ def _run_smoke(
     )
 
 
+def _without_measured_time(report: str) -> str:
+    normalized, count = re.subn(r'("imageBuildElapsedMs": )\d+', r"\g<1>0", report)
+    assert count == 1
+    return normalized
+
+
 def _normalize(invocations: tuple[Invocation, ...]) -> tuple[Invocation, ...]:
     return tuple(
         Invocation(
@@ -210,6 +224,7 @@ def _normalize(invocations: tuple[Invocation, ...]) -> tuple[Invocation, ...]:
         "runtime_build_tool_present",
         "build_failure",
         "startup_failure",
+        "startup_cleanup_failure",
         "unhealthy_cleanup_failure",
         "wrong_version",
         "health_failure",
@@ -232,7 +247,7 @@ def test_python_entrypoint_preserves_admitted_outcomes(tmp_path: Path, scenario:
 
     assert run.process.stderr == EXPECTED_STDERR[scenario]
     if scenario == "success":
-        assert run.process.stdout == EXPECTED_SUCCESS_STDOUT
+        assert _without_measured_time(run.process.stdout) == EXPECTED_SUCCESS_STDOUT
         assert run.process.returncode == 0
     else:
         assert run.process.stdout == ""
@@ -346,9 +361,69 @@ def test_python_entrypoint_preserves_docker_and_http_argv(tmp_path: Path) -> Non
 
     assert tuple(call.args for call in calls) == expected_args
     assert all(call.cwd == str(REPO_ROOT) for call in calls)
-    assert result.process.stdout == EXPECTED_SUCCESS_STDOUT
+    assert _without_measured_time(result.process.stdout) == EXPECTED_SUCCESS_STDOUT
     assert result.process.stderr == ""
     assert result.process.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("scenario", "cleanup"),
+    [
+        ("build_failure", []),
+        (
+            "startup_failure",
+            [
+                ("rm", "--force", "ci-coordinator-python-runtime-smoke-<suffix>"),
+                ("image", "rm", "--force", "ci-coordinator:python-runtime-smoke-<suffix>"),
+            ],
+        ),
+    ],
+)
+def test_failed_start_removes_the_container_that_docker_may_have_created(
+    tmp_path: Path, scenario: str, cleanup: list[tuple[str, ...]]
+) -> None:
+    run = _run_smoke(
+        [sys.executable, *PYTHON_ENTRYPOINT], scenario=scenario, state_dir=tmp_path / "python"
+    )
+
+    calls = [call.args for call in _normalize(run.invocations)]
+    assert [args for args in calls if args[0] not in {"build", "run"}] == cleanup
+
+
+@pytest.mark.parametrize("interrupted", ["build", "run", "inspect", "rm"])
+def test_termination_signal_removes_the_container_and_the_image(
+    tmp_path: Path, interrupted: str
+) -> None:
+    environment = {
+        **os.environ,
+        "CI_COORDINATOR_DOCKER_BIN": str(
+            _configured_fake_docker(tmp_path, f"interrupted_{interrupted}")
+        ),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    record = tmp_path / "calls.jsonl"
+    with subprocess.Popen(
+        [sys.executable, *PYTHON_ENTRYPOINT],
+        cwd=REPO_ROOT,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        deadline = time.monotonic() + 15
+        while not (record.exists() and f'["{interrupted}"' in record.read_text(encoding="utf-8")):
+            assert time.monotonic() < deadline and process.poll() is None
+            time.sleep(0.02)
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=15)
+
+    assert (process.returncode, stdout) == (1, "")
+    assert stderr == "Python runtime container was cancelled\n"
+    calls = [call.args for call in _normalize(_read_invocations(record))]
+    assert calls[-2:] == [
+        ("rm", "--force", "ci-coordinator-python-runtime-smoke-<suffix>"),
+        ("image", "rm", "--force", "ci-coordinator:python-runtime-smoke-<suffix>"),
+    ]
 
 
 def test_old_smoke_keeps_its_own_profile_without_qualification(

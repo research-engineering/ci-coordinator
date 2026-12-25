@@ -94,7 +94,7 @@
     },
     {
       "callerId": null,
-      "currentTarget": "sha256:f8d292f8a6a9893c3f046be109b0f2c302819b94d300fe901c985580f70d2692",
+      "currentTarget": "sha256:a592a8d321a4efd8e3b4e2983105920ebbc7fc1515714ea36d207cf77ce148ec",
       "disposition": "non_runtime",
       "kind": "generated_entrypoint",
       "memberIds": [
@@ -108,17 +108,6 @@
       ],
       "path": ".ci-coordinator",
       "sourceId": "generated.documents"
-    },
-    {
-      "callerId": null,
-      "currentTarget": "ci-coordinator-capacity-qualification = ci_coordinator.capacity_qualification.cli:main",
-      "disposition": "non_runtime",
-      "kind": "python_console_script",
-      "memberIds": [
-        "ci-coordinator-capacity-qualification"
-      ],
-      "path": "backend/pyproject.toml",
-      "sourceId": "python.capacity-qualification.console"
     },
     {
       "callerId": null,
@@ -188,7 +177,7 @@
     },
     {
       "callerId": null,
-      "currentTarget": "sha256:e44aa512c2705acc88196803f4792df0aea43af48e7521a199fb691aa03af612",
+      "currentTarget": "sha256:6718b8e663087de045bbfac847c51d9437b4ff22e5423deac3a74b6e009fd57d",
       "disposition": "non_runtime",
       "kind": "workflow",
       "memberIds": [

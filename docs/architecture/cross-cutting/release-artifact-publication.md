@@ -95,6 +95,7 @@ ReleaseSourceAdmitted(R,S,O,G,W) iff
   and W.workflowRef = F
   and W.workflowSha = S
   and CheckoutHead = S
+  and MasterTip(W.attempt) = S
   and 1 <= |O| <= 10
   and PositiveInteger(response.totalCount)
   and response.totalCount >= |O|
@@ -108,6 +109,16 @@ cross-repository source. Removing the ref or checkout equality permits a
 different commit. Removing the event and gate fields permits a wrong-event,
 neutral, stale, or unrelated same-SHA run. Validating every observed candidate
 prevents a valid selected record from masking foreign or malformed evidence.
+
+`MasterTip(W.attempt)` is the commit that `refs/heads/master` names when the
+last step of `preflight` reads it from the
+[references API](https://docs.github.com/en/rest/git/refs#get-a-reference) in
+this attempt. The other terms compare values of one event. GitHub allows reruns
+for 30 days and keeps the commit and ref of that event, so those terms still
+hold after `master` has moved. A failed or malformed read rejects the release.
+A merge after this read does not cancel the release that is already running;
+the merged commit needs its own release.
+
 The maximum run ID is only a deterministic selection key within `O`: it is not
 a claim about creation time, the globally newest success, complete history, or
 provider state after the read. Distinct valid executions do not create
@@ -156,6 +167,21 @@ hash except with SHA-256 collision probability.
 `I` is an immutable release-attempt identity, not a content digest. The image
 manifest digest `D` remains the content authority because `I` must be embedded
 before `D` exists.
+
+`preflight` publishes the `releaseRunAttempt` that it hashed into `I`. GitHub's
+[partial rerun](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+increments `github.run_attempt` but keeps the outputs of jobs that passed. The
+first step of `build` and of `attest` therefore requires both attempts to be
+equal, before any registry access or signing. Otherwise two different images
+could carry the same `I`. After a failed release use **Re-run all jobs** while
+`master` still names `S`; otherwise qualify the new commit and dispatch a new
+release.
+
+Never rerun a successful release. A rerun replaces the conclusion of the run. If
+the rerun is refused or fails, the
+[periodic advisory check](../../how-to/periodic-advisory-checks.md) can no longer
+tell whether that run published the latest image, and it fails until a new
+release succeeds.
 
 ## 5. Authority Separation
 
@@ -265,6 +291,8 @@ and a `run-*` tag are not substitutes for the complete publication evidence.
 Every ambiguity fails the workflow:
 
 - wrong repository, ref, event, or checkout SHA;
+- a source commit that `master` no longer names, for example in a rerun;
+- a release identity from another run attempt after a partial rerun;
 - no observed exact successful Full Check run, an invalid observed candidate,
   duplicate run IDs, an inconsistent count, or an over-budget snapshot;
 - malformed, duplicate-key, unstable, empty, or oversized provider JSON;
@@ -282,6 +310,8 @@ repair admission, predicate validation, attestation, or final verification
 fails. Such a digest remains an incomplete publication attempt; registry upload
 and its packaged identity do not make it admissible. Qualification requires the
 complete exact-subject publication evidence, not merely a later signature.
+An expired runtime repair policy is known in advance, so the workflow rejects it
+before the build; a window that ends during the run still fails later.
 This workflow does not quarantine or delete failed uploads. Registry visibility
 and retention are separate policies, not evidence that deployment was admitted.
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import cast
 
+import pytest
 from ruamel.yaml import YAML
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +19,7 @@ BUILD_PUSH = "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc"
 ATTEST = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 UPLOAD_ARTIFACT = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
 DOWNLOAD_ARTIFACT = "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"
+ATTEMPT_BINDING = "Refuse a release identity from another run attempt"
 
 
 def _workflow() -> dict[str, object]:
@@ -86,6 +88,7 @@ def test_preflight_binds_exact_repository_source_event_and_full_check() -> None:
         "gate_run_attempt": "${{ steps.identity.outputs.gate_run_attempt }}",
         "gate_run_id": "${{ steps.identity.outputs.gate_run_id }}",
         "release_identity": "${{ steps.identity.outputs.release_identity }}",
+        "release_run_attempt": "${{ steps.identity.outputs.release_run_attempt }}",
         "source_commit": "${{ steps.identity.outputs.source_commit }}",
     }
     assert steps[3]["env"] == {
@@ -134,11 +137,20 @@ def test_preflight_binds_exact_repository_source_event_and_full_check() -> None:
         "REPOSITORY_ID": "${{ steps.publisher.outputs.repository_id }}",
         "SOURCE_COMMIT": "${{ github.sha }}",
     }
+    assert len(steps) == 6
+    assert steps[5]["name"] == "Require the source to be the current master tip"
+    assert "if" not in steps[5]
+    assert "continue-on-error" not in steps[5]
+    assert steps[5]["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "REPOSITORY": "${{ steps.publisher.outputs.repository }}",
+        "SOURCE_COMMIT": "${{ github.sha }}",
+    }
 
 
 def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> None:
     build = _job(_workflow(), "build")
-    steps = _steps(build)
+    steps = _steps(build)[1:]
 
     assert build["permissions"] == {"contents": "read", "packages": "write"}
     assert build["needs"] == "preflight"
@@ -149,11 +161,12 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
         CHECKOUT,
         SETUP_PYTHON,
         SETUP_UV,
+        None,
+        None,
         SETUP_QEMU,
         SETUP_BUILDX,
         LOGIN,
         BUILD_PUSH,
-        None,
         None,
         None,
         None,
@@ -166,16 +179,23 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
         "persist-credentials": False,
         "ref": "${{ needs.preflight.outputs.source_commit }}",
     }
-    assert steps[1]["with"] == {"python-version": "3.13.15"}
+    assert steps[1]["with"] == {"python-version": "3.13.18"}
     assert steps[2]["with"] == {"enable-cache": False, "version": "0.12.17"}
-    assert steps[3]["with"] == {
+    assert steps[3]["name"] == "Provision the independent locked predicate validator"
+    assert steps[4]["name"] == "Require a current runtime repair policy before publication"
+    assert cast(str, steps[4]["run"]) == (
+        "set -euo pipefail\n"
+        "backend/.venv/bin/python -B -m scripts.release_repair_admission \\\n"
+        "  --policy docker/runtime/security/repaired-matches.v1.json\n"
+    )
+    assert steps[5]["with"] == {
         "image": "tonistiigi/binfmt@sha256:"
         "400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0",
         "platforms": "amd64",
         "cache-image": False,
     }
-    assert cast(dict[str, object], steps[4]["with"])["cache-binary"] is False
-    build_inputs = cast(dict[str, object], steps[6]["with"])
+    assert cast(dict[str, object], steps[6]["with"])["cache-binary"] is False
+    build_inputs = cast(dict[str, object], steps[8]["with"])
     assert build_inputs["platforms"] == "linux/amd64"
     assert build_inputs["provenance"] == "mode=max,version=v1"
     assert build_inputs["pull"] is True
@@ -197,13 +217,13 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
         ),
         "repair_evidence_sha256": "${{ steps.vulnerability.outputs.repair_evidence_sha256 }}",
     }
-    grype_download = cast(str, steps[7]["run"])
+    grype_download = cast(str, steps[9]["run"])
     for required in (
         "GRYPE_RELEASE_SHA256",
         "sha256sum --check --strict",
     ):
         assert required in grype_download
-    assert steps[7]["env"] == {
+    assert steps[9]["env"] == {
         "GRYPE_VERSION": "0.119.0",
         "GRYPE_RELEASE_URL": (
             "https://github.com/anchore/grype/releases/download/v0.119.0/"
@@ -214,11 +234,10 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
         ),
     }
 
-    assert steps[8]["name"] == "Provision the independent locked predicate validator"
-    assert steps[9]["name"] == "Collect exact runtime repair evidence"
-    assert "scripts.release_repair_evidence" in cast(str, steps[9]["run"])
-    assert steps[10]["name"] == "Admit final-image vulnerability evidence"
-    vulnerability = cast(str, steps[10]["run"])
+    assert steps[10]["name"] == "Collect exact runtime repair evidence"
+    assert "scripts.release_repair_evidence" in cast(str, steps[10]["run"])
+    assert steps[11]["name"] == "Admit final-image vulnerability evidence"
+    vulnerability = cast(str, steps[11]["run"])
     for required in (
         "--manifest-inspection",
         "--from registry",
@@ -252,7 +271,7 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
     ):
         assert forbidden not in vulnerability
 
-    upload = steps[11]
+    upload = steps[12]
     assert upload["uses"] == UPLOAD_ARTIFACT
     upload_with = cast(dict[str, object], upload["with"])
     assert upload_with["retention-days"] == 7
@@ -260,18 +279,18 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
     assert upload_with["if-no-files-found"] == "error"
     assert upload_with["path"] == "${{ runner.temp }}/release-vulnerability-evidence.json"
 
-    provisioning = cast(str, steps[8]["run"])
+    provisioning = cast(str, steps[3]["run"])
     assert "uv sync" in provisioning
     assert "--frozen" in provisioning
     assert "--no-dev" in provisioning
     assert "--no-install-project" in provisioning
 
-    assert steps[12]["uses"] == UPLOAD_ARTIFACT
+    assert steps[13]["uses"] == UPLOAD_ARTIFACT
     assert (
-        cast(dict[str, object], steps[12]["with"])["path"]
+        cast(dict[str, object], steps[13]["with"])["path"]
         == "${{ runner.temp }}/release-runtime-repairs.json"
     )
-    predicate_validation = cast(str, steps[13]["run"])
+    predicate_validation = cast(str, steps[14]["run"])
     for required in (
         "{{json .Provenance.SLSA}}",
         "{{json .SBOM.SPDX}}",
@@ -280,6 +299,17 @@ def test_build_uses_exact_source_and_registry_digest_is_the_only_authority() -> 
         '>> "${GITHUB_OUTPUT}"',
     ):
         assert required in predicate_validation
+
+
+@pytest.mark.parametrize("job_name", ["build", "attest"])
+def test_consuming_jobs_bind_the_identity_attempt_before_any_other_step(job_name: str) -> None:
+    binding = _steps(_job(_workflow(), job_name))[0]
+    assert binding["name"] == ATTEMPT_BINDING
+    assert set(binding) == {"name", "env", "run"}
+    assert binding["env"] == {
+        "IDENTITY_RUN_ATTEMPT": "${{ needs.preflight.outputs.release_run_attempt }}",
+        "RELEASE_RUN_ATTEMPT": "${{ github.run_attempt }}",
+    }
 
 
 def test_attestation_requires_successful_build_qualification_without_failure_masking() -> None:
@@ -307,7 +337,7 @@ def test_attestation_requires_successful_build_qualification_without_failure_mas
 
 def test_attestation_job_has_no_checkout_and_never_executes_the_image() -> None:
     attest = _job(_workflow(), "attest")
-    steps = _steps(attest)
+    steps = _steps(attest)[1:]
     uses = [step.get("uses") for step in steps]
 
     assert attest["permissions"] == {

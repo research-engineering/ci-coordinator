@@ -189,8 +189,10 @@ changing the numeric default. Do not repeat an exploratory grid or infer
 capacity from the lifetime repair. Resource/provider cancellation, recovery,
 proof-tooling and test economy, operator residuals and final cross-input
 reconciliation remain within their existing CI-054 and product owners.
-The runtime-image repair policy was requalified with fresh evidence through
-2026-10-11 at 17:27:26 UTC. Renew its evidence before expiry, not just its date.
+The runtime-image repair policy is valid for at most 14 days from its
+`validFrom`; the release and qualification workflows report the remaining window.
+CPython 3.13.18 and the December Ubuntu snapshot replaced seven of its eight
+repairs. Renew its evidence before expiry, not just its date.
 Workflow CPU isolation and measured capacity remain open.
 Current scanner inputs and disputed simplifications stay in the same CI-054
 register; metric counts neither establish defects nor waive semantic review.

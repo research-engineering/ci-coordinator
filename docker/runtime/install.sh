@@ -7,10 +7,13 @@ case "${1-}" in
             libgdbm6t64 libgdbm-compat4t64 liblzma5 libncursesw6 libreadline8t64 \
             libsqlite3-0 libssl3t64 libuuid1 zlib1g libgcc-s1
         ;;
-    security) set -- build-essential patch curl ;;
+    security) set -- patch ;;
     assembly) set -- pax-utils ;;
     *) exit 2 ;;
 esac
+export DEBIAN_FRONTEND=noninteractive
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends "$@"
+# The base image is older than the snapshot, so its own libraries need the same update.
+apt-get dist-upgrade --yes --no-install-recommends
+apt-get install --yes --no-install-recommends "$@"
 rm -rf /var/lib/apt/lists/*

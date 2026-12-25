@@ -59,7 +59,7 @@ degrading it to partial success.
 
 For a candidate head, the repository owner must prove:
 
-- clean exact dependency locks for the admitted CPython 3.13.15 runtime plus
+- clean exact dependency locks for the admitted CPython 3.13.18 runtime plus
   the frontend;
 - admitted requirements, Proofkit graph, generated artifacts, JSON, and text;
 - Ruff, strict mypy, import-boundary, TypeScript, Biome, unit, integration,

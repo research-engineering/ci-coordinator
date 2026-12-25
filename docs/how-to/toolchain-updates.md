@@ -183,8 +183,12 @@ Security entry merely because automated PRs are disabled. Container/runtime
 vulnerability coverage is also not proved by enabling dependency alerts.
 Keep the existing dependency-review and other security gates.
 
-The September 2026 supported runtime selection is **Python 3.13.15** and
+The December 2026 supported runtime selection is **Python 3.13.18** and
 **Node 24.21.0 LTS**, coordinated across mise, manifests, images and locks.
+The pinned uv does not know this patch release, so every workflow must provide
+the interpreter before `uv sync`. Check that GitHub's setup action has builds
+for the runner images in use; it has none for macOS since the 3.13 line became
+security-only.
 Docker `python` ignores versions `>=3.14`; Docker `node` and npm `@types/node`
 ignore versions `>=25` if version PRs are later re-enabled. Other dependencies
 use the latest compatible stable release, with compatibility exceptions owned
@@ -210,7 +214,7 @@ controls, and Docker context exclusions with required-resource positives.
 Run `python3 -m scripts.build_input_witness` independently of
 `python3 -m scripts.container_runtime_smoke` in the same owned container job.
 Qualification reserves cleanup/termination inside its 570s internal total and
-has its own 600s catalog timeout; it cannot borrow the old smoke's 600s budget.
+has its own 600s catalog timeout; it cannot borrow the smoke's own 1800s budget.
 The old smoke retains its image build and finite forbidden-tool checks.
 See [build input admission](../features/build-input-admission.md).
 No signed same-version tamper, arbitrary hostile-cache or byte-identical image
@@ -220,8 +224,9 @@ project-build positive without adding redundant constraints or a new custom
 backend-index/tampering suite.
 
 The procedure above owns manual coordinated updates; disabling proposals does
-not make dependency freshness automatic. Review new advisories promptly and
-check toolchain release/support status at least weekly. The retained schedules
+not make dependency freshness automatic. Review new advisories promptly, within
+the [response limits](periodic-advisory-checks.md#respond-to-a-failed-or-missing-observation),
+and check toolchain release/support status at least weekly. The retained schedules
 and groups are dormant re-enablement configuration, not a delivery-time promise.
 See [GitHub version-update controls](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-version-updates)
 and [security-update controls](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-security-updates).

@@ -5,10 +5,10 @@
     {
       "decisionId": "RD-001",
       "kind": "owner-choice",
-      "rejectedArgument": "Supporting only CPython 3.13.15 is a defect merely because a newer Python minor exists.",
+      "rejectedArgument": "Supporting only CPython 3.13.18 is a defect merely because a newer Python minor exists.",
       "scope": "The current company-aligned runtime support projection, not dependency security or runtime correctness.",
       "ownerReferences": [
-        {"path": "docs/specs/ci-coordinator-runtime/python-runtime-profile.v1.json", "sha256": "b4925b478fb154dc1f952af968e7f4e48868a80f708a79c29f8fc834212a64d4"}
+        {"path": "docs/specs/ci-coordinator-runtime/python-runtime-profile.v1.json", "sha256": "e2254aad6d52f072c5cd4ab3b4c891e17ae44882a3c447c51990ca9d406b44d6"}
       ],
       "assumptions": ["The owner still selects the singleton company runtime.", "Required dependencies remain compatible with this runtime; security qualification is checked separately."],
       "protectedObservations": ["One exact runtime identity agrees across package, container, development and CI projections."],

@@ -75,6 +75,7 @@ _STEPS_WITHOUT_COMMAND_ADMISSION = frozenset(
         "Prepare exact module dependencies",
         "Prepare isolated SSH transport witness",
         "Record the actual Compose client",
+        "Set up Python",
     }
 )
 

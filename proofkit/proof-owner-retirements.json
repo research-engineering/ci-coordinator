@@ -484,6 +484,36 @@
         ],
         "rationale": "The v2 capacity profile requires enough samples for each percentile budget and changes the profile digest that every receipt binds, so a v1 receipt cannot be admitted. The package loads only one profile; the successor path keeps the complete requirement binding and its admission, codec and command witnesses."
       }
+    },
+    {
+      "transitionId": "ci-coordinator.vendor-contained-runtime-repair-retirement",
+      "baselineVariants": [
+        {
+          "bindingState": "bound",
+          "bindingSetSha256": "481a60de43dca198fe5f88acefa0b7c239d73a63f1b38819b82bd8152dca88f8",
+          "affectedRequirementIds": [
+            "REQ-CI-RELEASE-001"
+          ]
+        }
+      ],
+      "paths": [
+        "docker/runtime/security/check_tarfile.py",
+        "docker/runtime/security/check_zlib.c",
+        "docker/runtime/security/python-stringprep.patch",
+        "docker/runtime/security/python-tarfile.patch",
+        "docker/runtime/security/python-urllib-request.patch",
+        "docker/runtime/security/python-zipfile-__init__.patch",
+        "docker/runtime/security/zlib-control",
+        "docker/runtime/security/zlib.patch"
+      ],
+      "disposition": {
+        "kind": "obsolete",
+        "authorityRefs": [
+          "REQ-CI-PROOFKIT-007",
+          "REQ-CI-RELEASE-001"
+        ],
+        "rationale": "CPython 3.13.18 contains the former tarfile, stringprep, urllib.request and zipfile repairs, and Ubuntu zlib1g 1:1.3.dfsg+really1.3.1-1ubuntu3.2 contains the zlib repair. The remaining stdlib witness still runs every former Python check against the vendor interpreter before, after and in the final image."
+      }
     }
   ]
 }

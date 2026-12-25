@@ -14,8 +14,11 @@ from scripts.ci_utility_checks import UtilityCommand
 from scripts.dependency_audit import audit_inventory
 from scripts.dependency_audit import commands as dependency_commands
 from scripts.release_repair_admission import REPAIR_PREDICATE, SOURCE_PATHS
+from scripts.release_vulnerability_admission import VulnerabilityAdmissionError
 from scripts.scheduled_release_subject import (
+    SBOM_PREDICATE,
     WORKFLOW_PATH,
+    ReleaseDiscoveryError,
     admit_attestation,
     admit_build_identity,
     admit_repair_attestation,
@@ -24,9 +27,15 @@ from scripts.scheduled_release_subject import (
     strict_json,
 )
 from scripts.tests.test_dependency_audit import uv_report
+from scripts.tests.test_release_vulnerability_admission import (
+    POLICY_RELATIVE_PATH,
+    REPAIR_POLICY_RELATIVE_PATH,
+    _repair_evidence,
+    _scan,
+    write_high_repair_fixture,
+)
 from scripts.tests.test_release_vulnerability_admission import SUBJECT as OWNER_SUBJECT
 from scripts.tests.test_release_vulnerability_admission import _admit as admit_image_fixture
-from scripts.tests.test_release_vulnerability_admission import _repair_evidence, _scan
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SHA = "a" * 40
@@ -128,6 +137,82 @@ def test_signed_repair_proof_requires_exact_payload_and_certificate(mutation: st
             admit_repair_attestation(payload, run, SUBJECT)
 
 
+def _sbom_binding(payload: list[dict[str, object]]) -> list[dict[str, object]]:
+    selected: list[dict[str, object]] = []
+    for item in deepcopy(payload):
+        result = cast(dict[str, object], item["verificationResult"])
+        statement = cast(dict[str, object], result["statement"])
+        statement["predicateType"] = SBOM_PREDICATE
+        selected.append({"verificationResult": result})
+    return selected
+
+
+@pytest.mark.parametrize("transport", ["github", "oci"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("runInvocationURI", f"https://github.com/{audit.REPOSITORY}/actions/runs/41/attempts/1"),
+        ("runInvocationURI", f"https://github.com/{audit.REPOSITORY}/actions/runs/42/attempts/1"),
+        ("sourceRepositoryIdentifier", "999"),
+        ("predicateType", "https://slsa.dev/provenance/v1"),
+        (None, None),
+    ],
+)
+def test_scan_binds_the_sbom_attestation_to_the_selected_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    transport: str,
+    field: str | None,
+    value: str | None,
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def execute(argv: tuple[str, ...], *args: object, **kwargs: object) -> CommandResult:
+        calls.append(argv)
+        if argv == ("gh", "--version"):
+            return CommandResult(0, "gh version 2.101.0 (2026-09-15)", "")
+        if argv[:2] == ("gh", "api"):
+            return CommandResult(0, json.dumps(release_page()), "")
+        if argv[:2] == ("docker", "buildx") and argv[4] == f"{IMAGE}:run-42-2":
+            index = {
+                "mediaType": "application/vnd.oci.image.index.v1+json",
+                "digest": "sha256:" + "b" * 64,
+            }
+            return CommandResult(0, json.dumps(index), "")
+        if argv[:3] != ("gh", "attestation", "verify"):
+            return CommandResult(1, "", "stop after the attestations")
+        payload = attestation()
+        result = cast(dict[str, object], payload[0]["verificationResult"])
+        statement = cast(dict[str, object], result["statement"])
+        if REPAIR_PREDICATE in argv:
+            proof = _repair_evidence()
+            proof.update(subject=SUBJECT, sourceCommit=SHA, repoDigests=[SUBJECT])
+            statement.update(predicateType=REPAIR_PREDICATE, predicate=proof)
+        elif SBOM_PREDICATE in argv:
+            assert argv[-4:] == ("--format", "json", "--jq", image_scan.ATTESTATION_BINDING)
+            payload = _sbom_binding(payload)
+            result = cast(dict[str, object], payload[0]["verificationResult"])
+            if field is not None and transport == (
+                "oci" if "--bundle-from-oci" in argv else "github"
+            ):
+                target = (
+                    cast(dict[str, object], result["statement"])
+                    if field == "predicateType"
+                    else cast(dict[str, dict[str, object]], result["signature"])["certificate"]
+                )
+                target[field] = value
+        return CommandResult(0, json.dumps(payload), "")
+
+    monkeypatch.setattr(image_scan, "execute", execute)
+    monkeypatch.setattr(image_scan, "now", lambda: OBSERVED)
+    expected = "native-command-failed" if field is None else "release-attestation-"
+    with pytest.raises(ValueError, match=expected):
+        image_scan.scan_release(REPO_ROOT, {}, tmp_path)
+    if field is None:
+        # Both stores were accepted, so the scan went on to inspect the exact image.
+        assert calls[-1][:2] == ("docker", "buildx") and SUBJECT in calls[-1]
+
+
 def test_disagreeing_attestation_stores_reject_before_image_inspection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -157,6 +242,8 @@ def test_disagreeing_attestation_stores_reject_before_image_inspection(
                 cast(dict[str, object], result["statement"]).update(
                     predicateType=REPAIR_PREDICATE, predicate=proof
                 )
+            elif SBOM_PREDICATE in argv:
+                payload = _sbom_binding(payload)
             content = json.dumps(payload)
         else:
             pytest.fail("unverified repair evidence reached image inspection")
@@ -196,7 +283,7 @@ def receipt(scope: str = "python") -> dict[str, object]:
     [
         "Dockerfile",
         "docker/runtime/security/repaired-matches.v1.json",
-        "docker/runtime/security/zlib.patch",
+        "docker/runtime/security/python-poplib.patch",
     ],
 )
 def test_scheduled_image_receipt_binds_every_repair_input(
@@ -374,6 +461,84 @@ def test_release_discovery_rejects_missing_partial_and_ambiguous_pages() -> None
         latest_release(page, observed_at=OBSERVED)
 
 
+def _release_runs(*runs: dict[str, object]) -> dict[str, object]:
+    """Build one page: every run is a day older than the one before it."""
+    page = release_page()
+    template = cast(list[dict[str, object]], page["workflow_runs"])[0]
+    page["workflow_runs"] = [
+        {
+            **deepcopy(template),
+            "id": 42 - position,
+            "run_attempt": 1,
+            "created_at": f"2026-09-{19 - position}T12:00:00Z",
+            **run,
+        }
+        for position, run in enumerate(runs)
+    ]
+    page["total_count"] = len(runs)
+    return page
+
+
+def test_release_discovery_selects_the_newest_run_of_a_newest_first_page() -> None:
+    page = _release_runs({}, {"head_sha": "e" * 40})
+    run = latest_release(page, observed_at=OBSERVED)
+    assert (run.id, run.head_sha) == (42, SHA)
+    cast(list[object], page["workflow_runs"]).reverse()
+    with pytest.raises(ValueError, match=r"^release-discovery-not-newest-first$"):
+        latest_release(page, observed_at=OBSERVED)
+
+
+@pytest.mark.parametrize(
+    "newest",
+    [
+        {"conclusion": "failure"},
+        {"conclusion": "cancelled"},
+        {"status": "in_progress", "conclusion": None},
+    ],
+)
+def test_first_attempt_that_never_published_keeps_the_previous_release(
+    newest: dict[str, object],
+) -> None:
+    assert latest_release(_release_runs(newest, {}), observed_at=OBSERVED).id == 41
+    with pytest.raises(ValueError, match=r"^release-discovery-no-successful-run$"):
+        latest_release(_release_runs(newest), observed_at=OBSERVED)
+
+
+@pytest.mark.parametrize(
+    "newest",
+    [{"conclusion": "failure"}, {"status": "queued", "conclusion": None}],
+)
+def test_unsuccessful_rerun_cannot_move_the_check_to_an_older_release(
+    newest: dict[str, object],
+) -> None:
+    rerun = {**newest, "run_attempt": 2}
+    with pytest.raises(ValueError, match=r"^release-discovery-newer-rerun-unsuccessful$"):
+        latest_release(_release_runs(rerun, {}), observed_at=OBSERVED)
+    assert latest_release(_release_runs({}, rerun), observed_at=OBSERVED).id == 42
+    assert latest_release(_release_runs({"run_attempt": 2}, {}), observed_at=OBSERVED).id == 42
+
+
+def test_scan_discovers_releases_without_hiding_unsuccessful_reruns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def execute(argv: tuple[str, ...], *args: object, **kwargs: object) -> CommandResult:
+        calls.append(argv)
+        if argv == ("gh", "--version"):
+            return CommandResult(0, "gh version 2.101.0 (2026-09-15)", "")
+        page = _release_runs({"run_attempt": 2, "conclusion": "failure"}, {})
+        return CommandResult(0, json.dumps(page), "")
+
+    monkeypatch.setattr(image_scan, "execute", execute)
+    monkeypatch.setattr(image_scan, "now", lambda: OBSERVED)
+    with pytest.raises(ValueError, match="newer-rerun-unsuccessful"):
+        image_scan.scan_release(REPO_ROOT, {}, tmp_path)
+    assert len(calls) == 2
+    query = calls[1][2].partition("?")[2]
+    assert query == "branch=master&event=workflow_dispatch&per_page=100"
+
+
 def test_receipt_acceptance_binds_age_source_and_all_native_results() -> None:
     audit.admit_fresh_receipt(
         receipt(), root=REPO_ROOT, scope="python", source_commit=SHA, observed_at=OBSERVED
@@ -543,23 +708,40 @@ def _scan_command(directory: Path, exit_code: int) -> dict[str, object]:
     ],
 )
 def test_repaired_scan_and_scheduled_summary_compose_without_a_status_waiver(
-    tmp_path: Path, mutation: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
 ) -> None:
-    from scripts.release_vulnerability_admission import VulnerabilityAdmissionError
     from scripts.tests.test_release_vulnerability_admission import OBSERVED_AT
 
-    proof = _repair_evidence()
+    # A synthetic source root binds the scheduled receipt to the High fixture policy.
+    root = tmp_path / "repository"
+    repair_policy, gate = write_high_repair_fixture(root)
+    for name in SOURCE_PATHS:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes((REPO_ROOT / name).read_bytes())
+    paths = SOURCE_PATHS | {POLICY_RELATIVE_PATH, REPAIR_POLICY_RELATIVE_PATH}
+    monkeypatch.setattr(audit, "repository_paths", lambda _root: tuple(sorted(paths)))
+    proof = _repair_evidence(repair_policy)
+
+    def admit_fixture() -> None:
+        admit_image_fixture(
+            tmp_path,
+            scan=_scan([finding]),
+            repair_evidence=proof,
+            policy=gate,
+            repair_policy=repair_policy,
+        )
+
     finding = {
         "vulnerability": {
-            "id": "CVE-2026-82049",
+            "id": "CVE-2025-15367",
             "severity": "High",
             "fix": {"state": "not-fixed", "versions": []},
         },
         "artifact": {
             "name": "python",
-            "version": "3.13.15",
+            "version": "3.13.18",
             "type": "binary",
-            "purl": "pkg:generic/python@3.13.15",
+            "purl": "pkg:generic/python@3.13.18",
             "locations": [
                 {"path": path, "layerID": proof["runtimeLayer"], "annotations": {"evidence": kind}}
                 for path, kind in [
@@ -579,9 +761,9 @@ def test_repaired_scan_and_scheduled_summary_compose_without_a_status_waiver(
         ].pop("layerID")
     if mutation in {"unknown", "unproved", "layer"}:
         with pytest.raises(VulnerabilityAdmissionError):
-            admit_image_fixture(tmp_path, scan=_scan([finding]))
+            admit_fixture()
     else:
-        admit_image_fixture(tmp_path, scan=_scan([finding]))
+        admit_fixture()
     evidence = tmp_path / "released-image-vulnerabilities.json"
     evidence.write_bytes((tmp_path / "evidence.json").read_bytes())
     commands = [
@@ -608,7 +790,7 @@ def test_repaired_scan_and_scheduled_summary_compose_without_a_status_waiver(
     observed = receipt()
     observed.update(
         scope="released-image",
-        inputs=audit.input_digests(REPO_ROOT, "released-image"),
+        inputs=audit.input_digests(root, "released-image"),
         startedAt=OBSERVED_AT,
         observedAt=OBSERVED_AT,
         commands=commands,
@@ -641,7 +823,7 @@ def test_repaired_scan_and_scheduled_summary_compose_without_a_status_waiver(
     def admit() -> None:
         audit.admit_fresh_receipt(
             observed,
-            root=REPO_ROOT,
+            root=root,
             scope="released-image",
             source_commit=SHA,
             observed_at=OBSERVED_AT,
@@ -867,6 +1049,34 @@ def test_advisory_summary_admits_the_newest_attempt_of_each_scope(
     arguments = ["summarize", "--source-commit", SHA, "--output", str(tmp_path / "summary.json")]
     assert audit.main([*arguments, "--receipts", str(receipts), "--run-id", RUN_ID]) == 0
     assert admitted == expected
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (VulnerabilityAdmissionError("repair-expired"), "repair-expired"),
+        (
+            ReleaseDiscoveryError("release-discovery-newer-rerun-unsuccessful"),
+            "release-discovery-newer-rerun-unsuccessful",
+        ),
+        (ValueError("provider text"), "native-or-subject-admission-failed"),
+    ],
+)
+def test_failed_image_scan_names_only_fixed_admission_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: ValueError, reason: str
+) -> None:
+    initial = receipt()
+    initial.update({"scope": "released-image", "state": "failed", "inputs": {}, "commands": []})
+    monkeypatch.setattr(audit, "new_receipt", lambda _root, _scope, _sha: initial)
+
+    def fail(*args: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(image_scan, "scan_release", fail)
+    output = tmp_path / "released-image.json"
+    assert audit.main(["released-image", "--source-commit", SHA, "--output", str(output)]) == 1
+    retained = json.loads(output.read_bytes())
+    assert (retained["state"], retained["reason"]) == ("failed", reason)
 
 
 @pytest.mark.parametrize("timestamp", ["2026-09-18T23:59:59Z", "2026-09-20T12:00:01Z"])
