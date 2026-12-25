@@ -14,12 +14,14 @@ from production_cutover_support import (
 
 from ci_coordinator.app.production_request_evidence import ProductionRequestAuthorityService
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.production_admission import ProductionAdmissionRejection
 from ci_coordinator.production_admission.cutover_state import ProductionScopeState
 from ci_coordinator.production_admission.evidence_lookup import ProductionEvidenceLookup
 from ci_coordinator.production_admission.ports import (
     CurrentProductionSources,
     RetainedProductionAuthority,
 )
+from ci_coordinator.production_admission.request_authority import PreparedProductionAuthority
 
 
 @dataclass
@@ -83,7 +85,7 @@ def test_active_durable_receipt_is_revalidated_and_hot_successor_needs_no_restar
             sources=sources,
         )
         initial = await service.prepare(fixture.candidate)
-        assert initial is not None and initial.current is not None
+        assert type(initial) is PreparedProductionAuthority and initial.current is not None
         assert initial.grant.authority_id == fixture.signed.grant.authority_id
         assert initial.current.scope_revision == 3
         assert initial.current.database_started_at == CUTOVER_NOW
@@ -92,7 +94,7 @@ def test_active_durable_receipt_is_revalidated_and_hot_successor_needs_no_restar
         authorities.value = successor.retained(_active(successor, revision=6))
         sources.value = successor.sources
         current = await service.prepare(successor.candidate)
-        assert current is not None and current.current is not None
+        assert type(current) is PreparedProductionAuthority and current.current is not None
         assert current.grant.authority_id == successor.signed.grant.authority_id
         assert current.grant.authority_id != initial.grant.authority_id
         assert current.current.scope_revision == 6
@@ -104,12 +106,21 @@ def test_active_durable_receipt_is_revalidated_and_hot_successor_needs_no_restar
 
 
 @pytest.mark.parametrize(
-    "operand",
-    ["absent", "expired", "wrong_key", "revoked", "foreign_receipt", "provider", "source_sha"],
+    ("operand", "rejection"),
+    [
+        ("absent", None),
+        ("expired", ProductionAdmissionRejection("production_admission_expired")),
+        ("wrong_key", ProductionAdmissionRejection("production_admission_signature_invalid")),
+        ("revoked", None),
+        ("foreign_receipt", None),
+        ("provider", None),
+        ("source_sha", None),
+    ],
 )
 def test_missing_permission_operand_cannot_yield_prepared_production_authority(
     fixture: ProductionCutoverFixture,
     operand: str,
+    rejection: ProductionAdmissionRejection | None,
 ) -> None:
     async def scenario() -> None:
         state = _active(fixture)
@@ -135,7 +146,7 @@ def test_missing_permission_operand_cannot_yield_prepared_production_authority(
         service = ProductionRequestAuthorityService(
             authorities=authorities, verifier=verifier, sources=sources
         )
-        assert await service.prepare(candidate) is None
+        assert await service.prepare(candidate) == rejection
         if operand in {"absent", "expired", "wrong_key", "foreign_receipt", "source_sha"}:
             assert sources.calls == []
 

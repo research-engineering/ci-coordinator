@@ -2,7 +2,11 @@
 
 import asyncio
 
-from ci_coordinator.production_admission import ProductionAdmissionGrant, ProductionCandidateSubject
+from ci_coordinator.production_admission import (
+    ProductionAdmissionGrant,
+    ProductionAdmissionRejection,
+    ProductionCandidateSubject,
+)
 from ci_coordinator.production_admission.current_evidence import (
     CURRENT_PRODUCTION_OBSERVATION_SECONDS,
     CurrentActivationEvidence,
@@ -32,12 +36,14 @@ class ProductionRequestAuthorityService:
 
     async def prepare(
         self, candidate: ProductionCandidateSubject
-    ) -> PreparedProductionAuthority | None:
+    ) -> PreparedProductionAuthority | ProductionAdmissionRejection | None:
         async with asyncio.timeout(CURRENT_PRODUCTION_OBSERVATION_SECONDS):
             retained = await self._authorities.load_authority(candidate.scope, purpose="active")
             if retained is None:
                 return None
             grant = self._verifier(retained.envelope_canonical_json)
+            if type(grant) is ProductionAdmissionRejection:
+                return grant
             if (
                 type(grant) is not ProductionAdmissionGrant
                 or grant.authority_id != retained.state.active_authority_id

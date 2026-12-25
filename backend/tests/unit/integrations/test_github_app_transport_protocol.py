@@ -1125,6 +1125,14 @@ _VISIBLE_PAGE = (GitHubQueryParameter("visible_to_repository", "ci"), *_PAGE)
             11,
         ),
         (
+            "actions.list_workflow_runs",
+            "/repos/example/ci/actions/workflows/ci.yml/runs",
+            (GitHubQueryParameter("head_sha", "a" * 40), *_PAGE),
+            11,
+            "actions",
+            11,
+        ),
+        (
             "checks.list_check_runs",
             "/repos/example/ci/commits/main/check-runs",
             _PAGE,
@@ -1350,3 +1358,28 @@ def test_factory_rejects_noncanonical_repository_identity(repository_id: int) ->
             factory.for_installation(77, repository_id=repository_id)
     finally:
         asyncio.run(factory.aclose())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        (GitHubQueryParameter("head_sha", "a" * 40),),
+        (GitHubQueryParameter("head_sha", "main"), *_PAGE),
+        (GitHubQueryParameter("head_sha", "A" * 40), *_PAGE),
+        (*_PAGE, GitHubQueryParameter("head_sha", "a" * 40)),
+        (GitHubQueryParameter("branch", "main"), *_PAGE),
+    ],
+    ids=["without-page", "mutable-ref", "uppercase", "trailing", "other-filter"],
+)
+def test_workflow_run_listing_rejects_unowned_query_shapes(
+    query: tuple[GitHubQueryParameter, ...],
+) -> None:
+    assert not installation_request_is_admitted(
+        GitHubRequest(
+            "actions.list_workflow_runs",
+            "GET",
+            "/repos/example/ci/actions/workflows/ci.yml/runs",
+            GITHUB_API_VERSION,
+            query=query,
+        )
+    )

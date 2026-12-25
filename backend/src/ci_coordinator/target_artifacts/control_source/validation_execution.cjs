@@ -6,6 +6,7 @@ const {
   MAX_PARALLEL,
   MAX_PROFILES,
   MAX_SERVICE_PROFILE_IDS,
+  MAX_SHARD_DOCUMENT_BYTES,
   MAX_SHARDS,
   MAX_TESTS,
   MAX_TESTS_PER_SHARD,
@@ -691,17 +692,21 @@ function shardOutputs(execution, registry) {
         return { reason: "execution_test_count_exceeded" };
       }
       shard.witnessIds.forEach((witnessId) => coveredWitnessIds.add(witnessId));
+      const shardJson = JSON.stringify({
+        schemaVersion: "dynamic-ci-shard/v1",
+        shardId: shard.shardId,
+        manifestId: shard.manifestId,
+        executionProfileId: shard.executionProfileId,
+        witnessIds: shard.witnessIds,
+        testIds: shard.testIds,
+        providerSignal: expectedSignal,
+      });
+      if (Buffer.byteLength(shardJson, "utf8") > MAX_SHARD_DOCUMENT_BYTES) {
+        return { reason: "execution_shard_size_exceeded" };
+      }
       include.push({
         provider_job_name: expectedSignal.jobName,
-        shard_json: JSON.stringify({
-          schemaVersion: "dynamic-ci-shard/v1",
-          shardId: shard.shardId,
-          manifestId: shard.manifestId,
-          executionProfileId: shard.executionProfileId,
-          witnessIds: shard.witnessIds,
-          testIds: shard.testIds,
-          providerSignal: expectedSignal,
-        }),
+        shard_json: shardJson,
       });
     }
     matricesByJob.set(binding.jobId, { include });

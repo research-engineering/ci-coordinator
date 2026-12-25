@@ -304,14 +304,19 @@ TransportableSelectedExecution(E) :=
   BoundedDownload(E)
   and BoundedStableRead(E)
   and Utf16Bytes(AllPlanJobOutputs(E)) <= SAFE_JOB_OUTPUT_BUDGET
+  and forall shard in E: Utf8Bytes(ShardDocument(shard)) <= SAFE_PROCESS_VALUE_BUDGET
 
 SelectedAdmitted(E) => TransportableSelectedExecution(E)
 not TransportableSelectedExecution(E) => FullCI
 ```
 
 The safe budget is strictly below GitHub's documented per-job output limit and
-is measured using the provider's UTF-16 approximation. The validator applies
-the bound before writing to `GITHUB_OUTPUT`. The coordinator should avoid
+is measured using the provider's UTF-16 approximation. A shard document also
+reaches the witness process as one environment variable, and Linux does not
+start a process when `NAME=value` with its final NUL exceeds 131,072 bytes. The
+process value budget is 131,000 bytes, which leaves 70 bytes for the variable
+name. The validator applies both bounds before writing to `GITHUB_OUTPUT`; it
+does not shorten or divide an excessive plan. The coordinator should avoid
 issuing an oversized selected execution, but the target validator remains the
 final independent fail-closed guard.
 
@@ -344,7 +349,8 @@ algorithm succeeds:
 5. admit no more than 32 workflow files and 33 total adapter files, use no more
    than 39 cold Git reads, and perform no more than four blob reads
    concurrently;
-6. admit bounded UTF-8 YAML 1.2 without aliases, custom tags, duplicate or
+6. admit bounded UTF-8 YAML 1.2, with the core-schema scalar types of
+   `kernel.yaml_core_profile`, without aliases, custom tags, duplicate or
    non-string mapping keys, excessive depth, node count, scalar size, or file
    size;
 7. require the exact acyclic same-commit local reusable-workflow closure for

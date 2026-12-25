@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final, Literal
 
 from ci_coordinator.config_control.contracts import RepositoryScope
@@ -11,18 +11,17 @@ from ci_coordinator.kernel.hashing import sha256_hex
 from ci_coordinator.kernel.ordering import utf16_sort_key
 from ci_coordinator.target_authority_relation import (
     AuthorityFieldEntry,
-    CandidateProjection,
     ProjectionLedger,
     RawCandidate,
     RawCandidateDomain,
     TargetAuthorityInventory,
     TargetAuthorityKey,
-    TargetAuthorityRow,
     TargetAuthorityRowFamily,
     TargetAuthoritySubject,
     row_field_names,
 )
 from ci_coordinator.target_authority_relation.limits import (
+    MAX_OWNER_ID_BYTES,
     MAX_RAW_CANDIDATES,
     MAX_SOURCE_LOCATOR_BYTES,
 )
@@ -30,7 +29,7 @@ from ci_coordinator.target_authority_relation.limits import (
 type ObservedCandidateKind = TargetAuthorityRowFamily | Literal["workflow_blob"]
 type AuthorityDisposition = Literal["authority", "owner_approved_non_authority"]
 
-OBSERVATION_CANDIDATE_SET_SCHEMA: Final = "ci-coordinator.observation-candidate-set/v1"
+OBSERVATION_CANDIDATE_SET_SCHEMA: Final = "ci-coordinator.observation-candidate-set/v2"
 OBSERVATION_AUTHORITY_DOMAIN_SCHEMA: Final = "ci-coordinator.observation-authority-domain/v1"
 OWNER_PROJECTION_POLICY_SCHEMA: Final = "ci-coordinator.owner-projection-policy/v1"
 REGISTRATION_CANDIDATE_SET_SCHEMA: Final = "ci-coordinator.registration-candidate-set/v1"
@@ -54,6 +53,7 @@ class ObservedCandidate:
     kind: ObservedCandidateKind
     source_locator: str
     fields: tuple[AuthorityFieldEntry, ...]
+    evidence_digest: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         _require_text(self.candidate_id, "candidate id", maximum_bytes=2_048)
@@ -63,27 +63,22 @@ class ObservedCandidate:
             maximum_bytes=MAX_SOURCE_LOCATOR_BYTES,
         )
         if type(self.fields) is not tuple or any(
-            type(field) is not AuthorityFieldEntry for field in self.fields
+            type(entry) is not AuthorityFieldEntry for entry in self.fields
         ):
             raise TypeError("observed candidate fields must be an exact tuple")
-        names = tuple(field.name for field in self.fields)
+        names = tuple(entry.name for entry in self.fields)
         if names != row_field_names(self.projected_family):
             raise ValueError("observed candidate fields do not match its row family")
-        _ = self.evidence_digest
+        evidence = bounded_canonical_json(
+            self.to_evidence_mapping(),
+            max_bytes=8_388_608,
+            resource_limits=_CANDIDATE_JSON_LIMITS,
+        )
+        object.__setattr__(self, "evidence_digest", sha256_hex(evidence))
 
     @property
     def projected_family(self) -> TargetAuthorityRowFamily:
         return "workflow" if self.kind == "workflow_blob" else self.kind
-
-    @property
-    def evidence_digest(self) -> str:
-        return sha256_hex(
-            bounded_canonical_json(
-                self.to_evidence_mapping(),
-                max_bytes=8_388_608,
-                resource_limits=_CANDIDATE_JSON_LIMITS,
-            )
-        )
 
     @property
     def raw_candidate(self) -> RawCandidate:
@@ -100,7 +95,7 @@ class ObservedCandidate:
             "candidateId": self.candidate_id,
             "kind": self.kind,
             "sourceLocator": self.source_locator,
-            "fields": [field.to_mapping() for field in self.fields],
+            "fields": [entry.to_mapping() for entry in self.fields],
         }
 
 
@@ -117,6 +112,7 @@ class ObservationCandidateSet:
     validation_catalog_digest: str
     target_registry_digest: str
     candidates: tuple[ObservedCandidate, ...]
+    candidate_set_digest: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.scope) is not RepositoryScope:
@@ -147,20 +143,17 @@ class ObservationCandidateSet:
         ids = tuple(candidate.candidate_id for candidate in self.candidates)
         if ids != tuple(sorted(set(ids), key=utf16_sort_key)):
             raise ValueError("observation candidate ids must be canonical and unique")
-        _ = self.candidate_set_digest
-
-    @property
-    def candidate_set_digest(self) -> str:
-        return sha256_hex(
-            OBSERVATION_CANDIDATE_SET_SCHEMA.encode("ascii") + b"\0" + self.canonical_bytes
+        object.__setattr__(
+            self,
+            "candidate_set_digest",
+            document_digest(OBSERVATION_CANDIDATE_SET_SCHEMA, self.canonical_bytes),
         )
 
     @property
     def authority_domain_digest(self) -> str:
-        return sha256_hex(
-            OBSERVATION_AUTHORITY_DOMAIN_SCHEMA.encode("ascii")
-            + b"\0"
-            + bounded_canonical_json(
+        return document_digest(
+            OBSERVATION_AUTHORITY_DOMAIN_SCHEMA,
+            bounded_canonical_json(
                 {
                     "schemaVersion": OBSERVATION_AUTHORITY_DOMAIN_SCHEMA,
                     "scope": {
@@ -179,7 +172,7 @@ class ObservationCandidateSet:
                 },
                 max_bytes=_MAX_CANDIDATE_DOCUMENT_BYTES,
                 resource_limits=_CANDIDATE_JSON_LIMITS,
-            )
+            ),
         )
 
     @property
@@ -218,6 +211,7 @@ class RegistrationCandidateSet:
     validation_catalog_digest: str
     target_registry_digest: str
     candidates: tuple[ObservedCandidate, ...]
+    candidate_set_digest: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.scope) is not RepositoryScope:
@@ -238,12 +232,10 @@ class RegistrationCandidateSet:
         ids = tuple(candidate.candidate_id for candidate in self.candidates)
         if ids != tuple(sorted(set(ids), key=utf16_sort_key)):
             raise ValueError("registration candidate ids must be canonical and unique")
-        _ = self.candidate_set_digest
-
-    @property
-    def candidate_set_digest(self) -> str:
-        return sha256_hex(
-            REGISTRATION_CANDIDATE_SET_SCHEMA.encode("ascii") + b"\0" + self.canonical_bytes
+        object.__setattr__(
+            self,
+            "candidate_set_digest",
+            document_digest(REGISTRATION_CANDIDATE_SET_SCHEMA, self.canonical_bytes),
         )
 
     @property
@@ -285,7 +277,11 @@ class ProjectionRule:
             raise TypeError("projection rule requires an exact target-authority key")
         if self.disposition not in {"authority", "owner_approved_non_authority"}:
             raise ValueError("projection rule disposition is not admitted")
-        _require_text(self.semantic_owner, "projection semantic owner", maximum_bytes=512)
+        _require_text(
+            self.semantic_owner,
+            "projection semantic owner",
+            maximum_bytes=MAX_OWNER_ID_BYTES,
+        )
         _require_text(
             self.source_locator,
             "projection source locator",
@@ -315,6 +311,7 @@ class OwnerProjectionPolicy:
     observation_authority_domain_digest: str
     registration_declaration_domain_digest: str
     rules: tuple[ProjectionRule, ...]
+    policy_digest: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.subject) is not TargetAuthoritySubject:
@@ -338,12 +335,10 @@ class OwnerProjectionPolicy:
         keys = tuple(rule.sort_key for rule in self.rules)
         if keys != tuple(sorted(set(keys))):
             raise ValueError("owner projection rules must classify candidates canonically once")
-        _ = self.policy_digest
-
-    @property
-    def policy_digest(self) -> str:
-        return sha256_hex(
-            OWNER_PROJECTION_POLICY_SCHEMA.encode("ascii") + b"\0" + self.canonical_bytes
+        object.__setattr__(
+            self,
+            "policy_digest",
+            document_digest(OWNER_PROJECTION_POLICY_SCHEMA, self.canonical_bytes),
         )
 
     @property
@@ -401,18 +396,8 @@ class RegistrationProduction:
             raise ValueError("registration declaration count must be positive")
 
 
-@dataclass(frozen=True, slots=True)
-class _ProjectedRow:
-    candidate: ObservedCandidate
-    row: TargetAuthorityRow
-
-    @property
-    def projection(self) -> CandidateProjection:
-        return CandidateProjection(
-            self.candidate.candidate_id,
-            self.row.key,
-            self.row.row_digest,
-        )
+def document_digest(schema: str, canonical: bytes) -> str:
+    return sha256_hex(schema.encode("ascii") + b"\0" + canonical)
 
 
 def _require_digest(value: object, label: str) -> str:

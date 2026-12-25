@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Final
+from typing import Final, Literal
 
 from ci_coordinator.kernel import hash_object
 
@@ -27,62 +27,6 @@ _DYNAMIC_PLAN_EVENTS: Final[tuple[str, ...]] = (
 )
 
 PLAN_TRANSPORT_CHUNK_COUNT: Final = 7
-PLAN_CONSUME_ENVIRONMENT_KEYS: Final = tuple(
-    sorted(
-        {
-            "CI_COORDINATOR_PLAN_REASON",
-            "PLAN_PATH",
-            *(f"CI_COORDINATOR_PLAN_CHUNK_{index}" for index in range(PLAN_TRANSPORT_CHUNK_COUNT)),
-        }
-    )
-)
-PLAN_VALIDATE_ENVIRONMENT_KEYS: Final = tuple(
-    sorted(
-        {
-            "CI_BASE_SHA",
-            "CI_COORDINATOR_PLAN_OIDC_AUDIENCE",
-            "CI_COORDINATOR_PLAN_TRUST_ROOT_PATH",
-            "CI_EVENT",
-            "CI_EXECUTION_SHA",
-            "CI_HEAD_SHA",
-            "CI_INSTALLATION_ID",
-            "CI_MERGE_GROUP_HEAD_REF",
-            "CI_OWNER",
-            "CI_PULL_REQUEST_NUMBER",
-            "CI_REF",
-            "CI_REPOSITORY_ID",
-            "CI_REPO",
-            "CI_RUN_ATTEMPT",
-            "CI_RUN_ID",
-            "CI_STATIC_JOB_IDS_JSON",
-            "CI_TARGET_REGISTRY_PATH",
-            "CI_WORKFLOW_PATH",
-            "CI_WORKFLOW_REF",
-            "CI_WORKFLOW_SHA",
-            "PLAN_PATH",
-        }
-    )
-)
-GATE_ENVIRONMENT_KEYS: Final = tuple(
-    sorted(
-        {
-            "CI_FALLBACK",
-            "CI_OWNER",
-            "CI_PLAN_RESULT",
-            "CI_PLAN_VALID",
-            "CI_REPO",
-            "CI_SELECTED_JOBS_JSON",
-            "CI_STATIC_JOB_RESULTS_JSON",
-            "CI_TARGET_REGISTRY_PATH",
-            "CI_WORKFLOW_PATH",
-            "CI_WORKFLOW_REF",
-        }
-    )
-)
-GATE_ENVIRONMENT_KEY_SETS: Final = (
-    GATE_ENVIRONMENT_KEYS,
-    tuple(sorted({*GATE_ENVIRONMENT_KEYS, "CI_FULL_CI_RESULT"})),
-)
 
 
 def control_job_projection_hash(
@@ -94,7 +38,7 @@ def control_job_projection_hash(
 
     try:
         projection: dict[str, object] = {
-            "job": _normalize_mapping(job, omitted_keys=_OMITTED_JOB_KEYS, step=False)
+            "job": _normalize_mapping(job, omitted_keys=_OMITTED_JOB_KEYS, level="job")
         }
         for source_key, projection_key in (
             ("defaults", "workflowDefaults"),
@@ -266,6 +210,7 @@ def _plan_job(
         "fallback": "${{ steps.validate.outputs.fallback }}",
         "plan_valid": "${{ steps.validate.outputs.plan_valid }}",
         "reason": "${{ steps.validate.outputs.reason }}",
+        "run_attempt": "${{ github.run_attempt }}",
         "selected_jobs": "${{ steps.validate.outputs.selected_jobs }}",
     }
     if execution_kind == "witness-shards":
@@ -291,7 +236,7 @@ def _plan_job(
             },
             {
                 "uses": _SETUP_NODE_ACTION,
-                "with": {"node-version": "24.21.0"},
+                "with": {"node-version": "24.21.0", "package-manager-cache": False},
             },
             {
                 "env": _plan_consume_environment(plan_request_job_id),
@@ -318,8 +263,10 @@ def _gate_job(
         "CI_FALLBACK": _needs_output(plan_job_id, "fallback"),
         "CI_OWNER": "${{ github.repository_owner }}",
         "CI_PLAN_RESULT": f"${{{{ {_needs_job(plan_job_id)}.result }}}}",
+        "CI_PLAN_RUN_ATTEMPT": _needs_output(plan_job_id, "run_attempt"),
         "CI_PLAN_VALID": _needs_output(plan_job_id, "plan_valid"),
         "CI_REPO": "${{ github.event.repository.name }}",
+        "CI_RUN_ATTEMPT": "${{ github.run_attempt }}",
         "CI_SELECTED_JOBS_JSON": _needs_output(plan_job_id, "selected_jobs"),
         "CI_STATIC_JOB_RESULTS_JSON": _static_job_results(execution_job_ids),
         "CI_TARGET_REGISTRY_PATH": ".ci-coordinator/execution-registry.v1.json",
@@ -346,7 +293,7 @@ def _gate_job(
             },
             {
                 "uses": _SETUP_NODE_ACTION,
-                "with": {"node-version": "24.21.0"},
+                "with": {"node-version": "24.21.0", "package-manager-cache": False},
             },
             {"env": environment, "run": GATE_VALIDATE_COMMAND},
         ],
@@ -438,7 +385,7 @@ def _normalize(value: object) -> object:
     if type(value) is list:
         return [_normalize(item) for item in value]
     if type(value) is dict:
-        return _normalize_mapping(value, omitted_keys=frozenset(), step=False)
+        return _normalize_mapping(value, omitted_keys=frozenset(), level="nested")
     raise TypeError("workflow control projection contains an unsupported value")
 
 
@@ -446,7 +393,7 @@ def _normalize_mapping(
     value: object,
     *,
     omitted_keys: frozenset[str],
-    step: bool,
+    level: Literal["job", "step", "nested"],
 ) -> dict[str, object]:
     if type(value) is not dict or any(type(key) is not str for key in value):
         raise TypeError("workflow control projection requires string-keyed mappings")
@@ -454,19 +401,19 @@ def _normalize_mapping(
     for key, item in value.items():
         if key in omitted_keys:
             continue
-        if key == "steps":
+        if level == "job" and key == "steps":
             if type(item) is not list:
                 raise TypeError("workflow control steps must be a sequence")
             normalized[key] = [
                 _normalize_mapping(
                     child,
                     omitted_keys=_OMITTED_STEP_KEYS,
-                    step=True,
+                    level="step",
                 )
                 for child in item
             ]
             continue
-        if step and key == "uses" and type(item) is str:
+        if level == "step" and key == "uses" and type(item) is str:
             match = _GIT_OBJECT_ACTION.fullmatch(item)
             normalized[key] = (
                 f"{match.group('action')}@<immutable-git-object>" if match is not None else item

@@ -10,6 +10,7 @@ from typing import Literal
 
 from ci_coordinator.runtime_settings._rejection import SettingsRejected
 from ci_coordinator.runtime_settings.contracts import (
+    MAX_ENFORCEMENT_SCOPE_COUNT,
     MAX_PLAN_TTL_SECONDS,
     DisabledRuntimeSettings,
     EnforcingRuntimeSettings,
@@ -520,7 +521,11 @@ def _admit_production_inputs(
         ) from None
     scopes_text = _required(mapping, _ENFORCEMENT_SCOPES)
     scopes = _control_plane_scopes(scopes_text)
-    if scopes is None or not scopes or (not scopes.issubset(authority.scopes)):
+    if (
+        scopes is None
+        or not 1 <= len(scopes) <= MAX_ENFORCEMENT_SCOPE_COUNT
+        or not scopes.issubset(authority.scopes)
+    ):
         raise SettingsRejected(
             RuntimeSettingsRejection("invalid_setting_value", _ENFORCEMENT_SCOPES)
         ) from None

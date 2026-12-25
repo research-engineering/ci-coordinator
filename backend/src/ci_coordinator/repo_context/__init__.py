@@ -8,6 +8,7 @@ from ci_coordinator.repo_context.dependency_graph import (
     build_dependency_graph,
 )
 from ci_coordinator.repo_context.dependency_graph_codec import (
+    DEPENDENCY_GRAPH_PATH,
     DEPENDENCY_GRAPH_SCHEMA_VERSION,
     MAX_DEPENDENCY_GRAPH_BYTES,
     MAX_DEPENDENCY_GRAPH_NODES,
@@ -50,6 +51,7 @@ from ci_coordinator.repo_context.workflow_syntax import (
 )
 
 __all__ = [
+    "DEPENDENCY_GRAPH_PATH",
     "DEPENDENCY_GRAPH_SCHEMA_VERSION",
     "MAX_DEPENDENCY_GRAPH_BYTES",
     "MAX_DEPENDENCY_GRAPH_NODES",

@@ -110,10 +110,6 @@ def safe_repo_path(value: object) -> str:
     return path
 
 
-def unique_sorted(values: list[str] | tuple[str, ...]) -> list[str]:
-    return sorted(set(values))
-
-
 def object_rows(value: object, label: str) -> list[dict[str, object]]:
     return [as_object(row, label) for row in as_array(value, label)]
 

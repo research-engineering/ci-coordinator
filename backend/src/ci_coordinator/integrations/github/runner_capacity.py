@@ -173,6 +173,7 @@ class GitHubRunnerSnapshotProvider:
             max_items=self._limits.max_unique_runners,
             budget=budget,
             count_runner_occurrences=True,
+            repository_id=request.repository_id,
         )
         if repository_runners is None:
             return None
@@ -269,6 +270,7 @@ async def _load_pages[T](
     max_items: int,
     budget: _ReadBudget,
     count_runner_occurrences: bool,
+    repository_id: int | None = None,
 ) -> tuple[T, ...] | None:
     page_number = 1
     expected_total: int | None = None
@@ -328,6 +330,7 @@ async def _load_pages[T](
             current_page=page_number,
             page_size=RUNNER_CAPACITY_PAGE_SIZE,
             required_query=required_query,
+            repository_id=repository_id,
         )
         if next_page is None:
             return None

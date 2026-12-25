@@ -10,7 +10,10 @@ from ci_coordinator.shadow_mode.comparator import (
     ShadowComparisonClassification,
     compare_full_ci,
 )
-from ci_coordinator.shadow_mode.rollout_evidence import ShadowEvidenceRecord
+from ci_coordinator.shadow_mode.rollout_evidence import (
+    RepositoryShadowEvidence,
+    ShadowEvidenceRecord,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +43,9 @@ class ShadowOutcomeRecorder(Protocol):
 
 
 class ShadowEvidencePersistence(ShadowOutcomeRecorder, Protocol):
-    async def list_records(self, profile_id: str) -> tuple[ShadowEvidenceRecord, ...]: ...
+    async def list_records(
+        self, profile_id: str, repository_id: int
+    ) -> RepositoryShadowEvidence: ...
 
 
 async def record_and_compare(

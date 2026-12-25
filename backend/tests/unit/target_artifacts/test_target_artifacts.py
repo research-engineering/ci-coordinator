@@ -15,6 +15,7 @@ from ci_coordinator.execution_orchestration import (
     digest_adapter_file,
     parse_target_execution_registry,
 )
+from ci_coordinator.kernel import canonical_json
 from ci_coordinator.repo_context import parse_dependency_graph_artifact
 from ci_coordinator.runner_capacity import parse_test_manifest
 from ci_coordinator.target_artifacts import (
@@ -111,11 +112,11 @@ def test_service_profile_bound_matches_source_and_registry_admission(
             )
             is not None
         )
-        assert parse_target_execution_registry(json.dumps(registry).encode()) is not None
+        assert parse_target_execution_registry(canonical_json(registry) + b"\n") is not None
     else:
         with pytest.raises(TargetArtifactsAdmissionError):
             parse_target_artifacts_source(json.dumps(source).encode())
-        assert parse_target_execution_registry(json.dumps(registry).encode()) is None
+        assert parse_target_execution_registry(canonical_json(registry) + b"\n") is None
 
 
 def test_packaged_control_bundle_is_a_byte_exact_target_mirror() -> None:
@@ -433,6 +434,17 @@ def test_plan_trust_root_rejects_non_ed25519_and_symlinked_artifacts(tmp_path: P
         render_plan_trust_root(
             key_id="rsa-key",
             public_key_pem=rsa_key.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo),
+        )
+    ed25519_key = (
+        ed25519.Ed25519PrivateKey.generate()
+        .public_key()
+        .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
+    with pytest.raises(ValueError, match="Ed25519"):
+        render_plan_trust_root(
+            key_id="unknown-algorithm",
+            # The algorithm identifier 1.2.3.4 names no key algorithm.
+            public_key_pem=ed25519_key.replace(b"K2Vw", b"KgME", 1),
         )
 
     target = tmp_path / "target.json"

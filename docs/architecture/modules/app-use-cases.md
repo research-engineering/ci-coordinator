@@ -75,6 +75,11 @@ PartialEffectRisk => rollback unit of work
 Use cases cannot change selected validation coverage except by invoking the
 owning domain API.
 
+When the receipt verifier rejects the retained production receipt at request
+time, the signed FullCI fallback and its metric name that rejection, for example
+`production_admission_expired`. `dynamic_enforcement_disabled` stays the reason
+when no receipt was rejected and no authority was prepared.
+
 ## 6. Audit And Replay Facts
 
 Every durable use case must append an audit event in the same unit of work as

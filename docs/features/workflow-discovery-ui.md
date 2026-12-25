@@ -121,6 +121,9 @@ For each workflow and job, retain:
 Secret values and tokens are never fetched or stored. A secret name is metadata
 with restricted visibility, not evidence that the secret exists or is safe.
 
+A declared workflow, job or step key that no fact above represents is listed by name
+in one safety unknown per workflow or job, so a closed ledger never hides it.
+
 Expressions are retained as syntax and resolved only when every input belongs to
 a finite admitted context. Dynamic action behavior, scripts, custom actions,
 runtime API calls, generated matrices, and environment protection remain
@@ -142,7 +145,13 @@ criticality in {safety, informational}
 - `unknown`: dynamic, inaccessible, truncated, effective, or unsupported.
 
 The UI presents exact completeness and graph state, a safety-unknown count, and
-paged assertion and unknown ledgers with category and provenance.
+paged assertion and unknown ledgers with category and provenance. Each ledger row
+names its workflow file, line and column, and its job unless the record belongs
+to the workflow itself, so equal predicates in several files stay distinct.
+The workflow and job tables use three different absences: `Unknown` for a value
+in the unknown ledger, `None` or `Not declared` for a value that the source
+provably omits. They never show an unknown environment, service, dependency or
+timeout as absent.
 Safety-critical unknowns keep dynamic planning disabled. An unknown that affects
 provider signal identity also blocks policy bytes.
 
@@ -174,8 +183,10 @@ StableSignal(workflow, job) :=
   )
 
 GlobalProviderSignalCollisionFree(workflow, job) :=
-  every job in every workflow has a proven display name
-  and no such job shares the selected signal's conservative ASCII collision key
+  every job in every workflow has a proven display name that is not blank
+  and no such job shares the selected signal's conservative collision key
+    after outer Unicode whitespace trimming and ASCII case folding
+  and no matrix or called job can expand to it as `name (values)` or `caller / job`
 ```
 
 `workflow_dispatch` is required because the target-repository contract retains

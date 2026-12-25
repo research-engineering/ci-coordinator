@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from ruamel.yaml import YAML
+from workflow_condition_support import evaluate_job_conditions
 
 from ci_coordinator.execution_orchestration import CONTROL_INVOCATION_JOB_ID
 from ci_coordinator.repo_context import (
@@ -110,6 +111,12 @@ def test_native_workflow_preserves_static_jobs_and_has_one_fail_closed_gate() ->
         "push",
         "workflow_dispatch",
     }
+    assert _mapping(_mapping(workflow["on"])["pull_request"])["types"] == [
+        "opened",
+        "reopened",
+        "synchronize",
+        "edited",
+    ]
     assert set(jobs) == {
         CONTROL_INVOCATION_JOB_ID,
         "full-check-gate",
@@ -151,6 +158,10 @@ def test_native_workflow_preserves_static_jobs_and_has_one_fail_closed_gate() ->
     assert plan["needs"] == "plan-request"
     plan_steps = _sequence(plan["steps"])
     assert _mapping(plan_steps[0]["with"])["ref"] == "${{ job.workflow_sha }}"
+    assert _mapping(plan_steps[1]["with"]) == {
+        "node-version": "24.21.0",
+        "package-manager-cache": False,
+    }
     plan_environment = _mapping(plan_steps[3]["env"])
     assert plan_environment["CI_WORKFLOW_REF"] == "${{ job.workflow_ref }}"
     assert plan_environment["CI_WORKFLOW_SHA"] == "${{ job.workflow_sha }}"
@@ -180,13 +191,43 @@ def test_native_workflow_preserves_static_jobs_and_has_one_fail_closed_gate() ->
         "ref": "${{ job.workflow_sha }}",
     }
     assert gate_steps[2]["uses"] == ("actions/setup-node@820762786026740c76f36085b0efc47a31fe5020")
-    assert _mapping(gate_steps[2]["with"]) == {"node-version": "24.21.0"}
+    assert _mapping(gate_steps[2]["with"]) == {
+        "node-version": "24.21.0",
+        "package-manager-cache": False,
+    }
     gate_environment = _mapping(gate_steps[3]["env"])
     assert "CI_FULL_CI_RESULT" not in gate_environment
     assert gate_environment["CI_WORKFLOW_REF"] == "${{ job.workflow_ref }}"
+    assert _mapping(plan["outputs"])["run_attempt"] == "${{ github.run_attempt }}"
+    assert gate_environment["CI_PLAN_RUN_ATTEMPT"] == "${{ needs.plan.outputs.run_attempt }}"
+    assert gate_environment["CI_RUN_ATTEMPT"] == "${{ github.run_attempt }}"
     assert gate_steps[3]["run"] == "node .ci-coordinator/ci-coordinator.cjs validate-gate"
     assert ".ci-coordinator/run" not in source
     assert "CI_COORDINATOR_SELECTED_CHECK_COMMAND" not in source
+
+
+@pytest.mark.parametrize("plan_result", ["success", "failure", "skipped", "cancelled"])
+def test_native_execution_follows_the_plan_and_stops_with_the_cancelled_run(
+    plan_result: str,
+) -> None:
+    jobs = _mapping(_read_workflow()["jobs"])
+    execution = ("lint", "test")
+
+    # An unusable plan, including one stopped by its own timeout, still reaches FullCI.
+    assert evaluate_job_conditions(
+        jobs, execution, cancelled=False, plan_result=plan_result
+    ) == dict.fromkeys(execution, True)
+    selected = {"plan_valid": "true", "fallback": "false", "selected_jobs": '["lint"]'}
+    assert evaluate_job_conditions(
+        jobs, execution, cancelled=False, plan_result="success", plan_outputs=selected
+    ) == {"lint": True, "test": False}
+    for outputs in ({}, {"fallback": "true"}, selected):
+        assert evaluate_job_conditions(
+            jobs, execution, cancelled=True, plan_result=plan_result, plan_outputs=outputs
+        ) == dict.fromkeys(execution, False)
+    assert evaluate_job_conditions(
+        jobs, ("full-check-gate",), cancelled=True, plan_result=plan_result
+    ) == {"full-check-gate": True}
 
 
 @pytest.mark.parametrize(
@@ -321,6 +362,37 @@ def test_native_workflow_matches_exact_revision_provider_inventory() -> None:
         ({"CI_FULL_CI_RESULT": "skipped"}, False),
         (
             {
+                "CI_SELECTED_JOBS_JSON": "[]",
+                "CI_STATIC_JOB_RESULTS_JSON": '{"lint":"skipped","test":"skipped"}',
+            },
+            False,
+        ),
+        (
+            {
+                "CI_SELECTED_JOBS_JSON": "[]",
+                "CI_STATIC_JOB_RESULTS_JSON": '{"lint":"success","test":"success"}',
+            },
+            False,
+        ),
+        ({"CI_RUN_ATTEMPT": "2"}, False),
+        ({"CI_PLAN_RUN_ATTEMPT": "2"}, False),
+        ({"CI_PLAN_RUN_ATTEMPT": ""}, False),
+        ({"CI_PLAN_RUN_ATTEMPT": "", "CI_RUN_ATTEMPT": ""}, False),
+        ({"CI_PLAN_RUN_ATTEMPT": "2", "CI_RUN_ATTEMPT": "2"}, True),
+        (
+            {
+                "CI_FALLBACK": "true",
+                "CI_RUN_ATTEMPT": "2",
+                "CI_SELECTED_JOBS_JSON": "[]",
+                "CI_STATIC_JOB_RESULTS_JSON": '{"lint":"success","test":"success"}',
+            },
+            True,
+        ),
+        ({"CI_PLAN_RESULT": "failure"}, False),
+        ({"CI_PLAN_VALID": "false"}, False),
+        ({"CI_FALLBACK": "true"}, False),
+        (
+            {
                 "CI_SELECTED_JOBS_JSON": '["foreign"]',
                 "CI_STATIC_JOB_RESULTS_JSON": '{"lint":"skipped","test":"skipped"}',
             },
@@ -385,8 +457,10 @@ def _read_workflow_path(path: Path) -> dict[str, Any]:
 def _gate_environment() -> dict[str, str]:
     return {
         "CI_PLAN_RESULT": "success",
+        "CI_PLAN_RUN_ATTEMPT": "1",
         "CI_PLAN_VALID": "true",
         "CI_FALLBACK": "false",
+        "CI_RUN_ATTEMPT": "1",
         "CI_SELECTED_JOBS_JSON": '["lint"]',
         "CI_STATIC_JOB_RESULTS_JSON": '{"lint":"success","test":"skipped"}',
         "CI_TARGET_REGISTRY_PATH": str(_REGISTRY_PATH),

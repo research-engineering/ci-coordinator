@@ -59,7 +59,7 @@ class SelectedWitness:
 @dataclass(frozen=True, slots=True)
 class OmissionPredicates:
     known_diff: Literal[True] = True
-    graph_fresh: Literal[True] = True
+    graph_check_required: Literal[True] = True
     surface_known: Literal[True] = True
     no_impact_intersection: Literal[True] = True
     no_global_risk_file: Literal[True] = True
@@ -68,7 +68,7 @@ class OmissionPredicates:
     def to_identity_mapping(self) -> dict[str, bool]:
         return {
             "knownDiff": self.known_diff,
-            "graphFresh": self.graph_fresh,
+            "graphCheckRequired": self.graph_check_required,
             "surfaceKnown": self.surface_known,
             "noImpactIntersection": self.no_impact_intersection,
             "noGlobalRiskFile": self.no_global_risk_file,
@@ -209,7 +209,7 @@ class PlanningRejected:
 class DeterministicPlan:
     plan_id: str
     schema_version: Literal["deterministic-plan/v1"]
-    planner_version: Literal["planning-core/v1"]
+    planner_version: Literal["planning-core/v2"]
     config_epoch_id: str
     repo_epoch_hash: str
     input_hash: str
@@ -228,7 +228,7 @@ class DeterministicPlan:
         _require_non_empty_string(self.plan_id, field_name="plan_id")
         if self.schema_version != "deterministic-plan/v1":
             raise ValueError("unsupported deterministic plan schema version")
-        if self.planner_version != "planning-core/v1":
+        if self.planner_version != "planning-core/v2":
             raise ValueError("unsupported planner version")
         for field_name, value in (
             ("config_epoch_id", self.config_epoch_id),

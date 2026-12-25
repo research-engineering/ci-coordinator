@@ -133,15 +133,33 @@ function signalIdentityIsUnique(
   selected: StableSignalCandidate,
 ): boolean {
   const factIndex = indexFacts(facts);
-  const selectedKey = asciiLower(selected.jobName);
+  const selectedKey = collisionKey(selected.jobName);
   for (const workflow of workflows) {
     for (const job of workflow.jobs) {
       if (workflow.path === selected.workflowPath && job.jobId === selected.jobId) continue;
       const displayName = effectiveJobDisplayName(job, factIndex);
-      if (displayName === null || asciiLower(displayName) === selectedKey) return false;
+      if (displayName === null || mayPublish(job, displayName, selectedKey, factIndex)) {
+        return false;
+      }
     }
   }
   return true;
+}
+
+// A matrix job is displayed as `name (values)` and a called job as `caller / job`.
+function mayPublish(
+  job: DecodedJob,
+  displayName: string,
+  selectedKey: string,
+  facts: FactIndex,
+): boolean {
+  const key = collisionKey(displayName);
+  return (
+    key === "" ||
+    key === selectedKey ||
+    (selectedKey.startsWith(`${key} (`) && !isProven(facts, job.subjectId, "job.matrix", [])) ||
+    (selectedKey.startsWith(`${key} / `) && !isProven(facts, job.subjectId, "job.uses", null))
+  );
 }
 
 function effectiveJobDisplayName(job: DecodedJob, facts: FactIndex): string | null {
@@ -269,8 +287,16 @@ function sameFactValue(actual: unknown, expected: unknown): boolean {
   );
 }
 
-function asciiLower(value: string): string {
-  return value.replace(/[A-Z]/g, (character) => character.toLowerCase());
+// The backend trims with Python `str.strip`, which adds U+001C to U+001F to Unicode whitespace.
+function collisionKey(value: string): string {
+  const isSpace = (index: number) =>
+    /\p{White_Space}/u.test(value.charAt(index)) ||
+    "\u001c\u001d\u001e\u001f".includes(value.charAt(index));
+  let start = 0;
+  let end = value.length;
+  while (start < end && isSpace(start)) start += 1;
+  while (start < end && isSpace(end - 1)) end -= 1;
+  return value.slice(start, end).replace(/[A-Z]/g, (character) => character.toLowerCase());
 }
 
 function boundedText(maximumBytes: number) {

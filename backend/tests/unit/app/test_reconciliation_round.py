@@ -9,9 +9,11 @@ import pytest
 
 from ci_coordinator.app.reconciliation_round import ReconciliationRoundService
 from ci_coordinator.execution_orchestration.provider_signal import ProviderSignal
-from ci_coordinator.kernel import FixedClock
+from ci_coordinator.kernel import FixedClock, SystemMonotonicClock
 from ci_coordinator.reconciliation import (
     ObservationAppend,
+    ProviderAttemptObservation,
+    ProviderJobOutcome,
     ProviderSignalAmbiguity,
     ReconciliationAttemptClaim,
     ReconciliationClaimAcquired,
@@ -32,7 +34,7 @@ from ci_coordinator.reconciliation import (
     SignalStatus,
     SubjectRegistration,
     acquire_reconciliation_claim,
-    append_observation,
+    append_observations,
     defer_reconciliation_claim,
     initial_convergence_state,
     record_result,
@@ -71,15 +73,33 @@ class _Source:
         self._claims = list(claims)
         self.calls = 0
 
-    async def claim_next(self) -> ReconciliationAttemptClaim | None:
+    async def claim_next(
+        self, *, due_by: datetime | None = None
+    ) -> ReconciliationAttemptClaim | None:
         self.calls += 1
         return self._claims.pop(0) if self._claims else None
+
+
+class _AbortingSource(_Source):
+    """Requests shutdown in the interval between a durable claim and its provider work."""
+
+    def __init__(self, claim: ReconciliationAttemptClaim, abort: asyncio.Event) -> None:
+        super().__init__((claim,))
+        self._abort = abort
+
+    async def claim_next(
+        self, *, due_by: datetime | None = None
+    ) -> ReconciliationAttemptClaim | None:
+        claim = await super().claim_next(due_by=due_by)
+        self._abort.set()
+        return claim
 
 
 class _Persistence:
     def __init__(self) -> None:
         self.snapshot = ReconciliationSnapshot(SUBJECT, CONTRACT, 0, ())
         self.result: ReconciliationResult | None = None
+        self.append_calls: list[tuple[SignalObservation, ...]] = []
         self.defer_calls: list[ReconciliationAttemptClaim] = []
         self.claim_lost = False
 
@@ -98,16 +118,17 @@ class _Persistence:
         assert claim.subject == SUBJECT
         return ReconciliationClaimLost(SUBJECT.subject_id) if self.claim_lost else self.snapshot
 
-    async def append_observation(
+    async def append_observations(
         self,
         claim: ReconciliationAttemptClaim,
         expected_revision: int,
-        observation: SignalObservation,
+        observations: tuple[SignalObservation, ...],
     ) -> ObservationAppend | ReconciliationClaimLost:
         assert claim.subject == SUBJECT
+        self.append_calls.append(observations)
         if self.claim_lost:
             return ReconciliationClaimLost(SUBJECT.subject_id)
-        outcome = append_observation(self.snapshot, expected_revision, observation)
+        outcome = append_observations(self.snapshot, expected_revision, observations)
         if hasattr(outcome, "snapshot"):
             self.snapshot = outcome.snapshot
         return outcome
@@ -150,7 +171,7 @@ class _DeadlinePersistence(_Persistence):
         self.defer_calls.append(claim)
         outcome = ReconciliationTerminalRequired(claim, self.snapshot.revision)
         if self.after_requirement == "revision":
-            await self.append_observation(claim, self.snapshot.revision, _observation()[0])
+            await self.append_observations(claim, self.snapshot.revision, _observation())
         elif self.after_requirement == "lost":
             self.claim_lost = True
         elif self.after_requirement == "cancel":
@@ -172,9 +193,11 @@ class _DeadlinePersistence(_Persistence):
 class _Poller:
     def __init__(
         self,
-        outcome: ReconciliationPollOutcome | BaseException,
+        outcome: tuple[SignalObservation, ...] | ProviderSignalAmbiguity | BaseException,
+        job_outcomes: tuple[ProviderJobOutcome, ...] = (),
     ) -> None:
         self._outcome = outcome
+        self._job_outcomes = job_outcomes
         self.calls = 0
 
     async def poll(
@@ -187,7 +210,9 @@ class _Poller:
         assert provider_signals == (SIGNAL,)
         if isinstance(self._outcome, BaseException):
             raise self._outcome
-        return self._outcome
+        if isinstance(self._outcome, ProviderSignalAmbiguity):
+            return self._outcome
+        return ProviderAttemptObservation(self._outcome, self._job_outcomes)
 
 
 class _BlockingPoller:
@@ -223,12 +248,17 @@ class _TerminalPersistence:
 
 
 class _NoEvidenceProjector:
+    def __init__(self) -> None:
+        self.job_outcomes: list[tuple[ProviderJobOutcome, ...]] = []
+
     def project(
         self,
         claim: ReconciliationAttemptClaim,
         result: ReconciliationResult,
+        job_outcomes: tuple[ProviderJobOutcome, ...],
     ) -> tuple[ShadowEvidenceRecord, ...]:
         del claim, result
+        self.job_outcomes.append(job_outcomes)
         return ()
 
 
@@ -299,6 +329,7 @@ def _service(
     *,
     now: datetime = NOW,
     terminal: _TerminalPersistence | None = None,
+    projector: _NoEvidenceProjector | None = None,
 ) -> ReconciliationRoundService:
     return ReconciliationRoundService(
         source=_Source((claim,)),
@@ -307,8 +338,10 @@ def _service(
         clock=FixedClock(now),
         convergence_policy=POLICY,
         max_claims=2,
+        startup_bound_seconds=60,
+        monotonic_clock=SystemMonotonicClock(),
         terminal_persistence=terminal,
-        shadow_projector=_NoEvidenceProjector() if terminal is not None else None,
+        shadow_projector=(projector or _NoEvidenceProjector()) if terminal is not None else None,
     )
 
 
@@ -322,6 +355,28 @@ def test_round_records_a_unique_successful_provider_signal() -> None:
     assert persistence.result is not None
     assert persistence.result.state == "success"
     assert persistence.defer_calls == []
+
+
+def test_round_writes_all_observations_of_one_poll_together() -> None:
+    persistence = _Persistence()
+    history = _observation("in_progress", None) + _observation()
+    service = _service(_claim(), persistence, _Poller(history))
+
+    asyncio.run(service(asyncio.Event()))
+
+    assert persistence.append_calls == [history]
+    assert persistence.snapshot.observations == history
+    assert persistence.result is not None
+    assert persistence.result.state == "success"
+
+
+def test_poll_without_observations_writes_none() -> None:
+    persistence = _Persistence()
+
+    asyncio.run(_service(_claim(), persistence, _Poller(()))(asyncio.Event()))
+
+    assert persistence.append_calls == []
+    assert len(persistence.defer_calls) == 1
 
 
 def test_last_permitted_attempt_can_still_succeed() -> None:
@@ -356,7 +411,7 @@ def test_locked_deadline_requirement_uses_actual_revision_on_both_defer_paths(
     acquired = _claim()
     persistence = _DeadlinePersistence()
     progress = _observation("in_progress", None)
-    outcome: ReconciliationPollOutcome | BaseException = progress
+    outcome: tuple[SignalObservation, ...] | BaseException = progress
     if poll_path == "unavailable":
         persistence.snapshot = ReconciliationSnapshot(SUBJECT, CONTRACT, 1, progress)
         outcome = ReconciliationPollUnavailable("provider")
@@ -493,6 +548,31 @@ def test_provider_failure_retries_until_the_attempt_bound() -> None:
     assert final.result.findings[0].kind == "reconciliation_attempts_exhausted"
 
 
+def test_expired_own_poll_deadline_defers_the_claim_instead_of_failing_the_round() -> None:
+    async def exercise() -> None:
+        persistence = _Persistence()
+        poller = _BlockingPoller()
+        # The outer bound only keeps a missing round-owned deadline from hanging the suite.
+        async with asyncio.timeout(POLICY.poll_timeout_seconds + 5):
+            await _service(_claim(), persistence, poller)(asyncio.Event())
+        assert poller.started.is_set()
+        assert len(persistence.defer_calls) == 1
+        assert persistence.result is None
+
+    asyncio.run(exercise())
+
+
+def test_foreign_timeout_is_not_classified_as_the_round_owned_deadline() -> None:
+    persistence = _Persistence()
+    service = _service(_claim(), persistence, _Poller(TimeoutError("foreign deadline")))
+
+    with pytest.raises(TimeoutError, match="foreign deadline"):
+        asyncio.run(service(asyncio.Event()))
+
+    assert persistence.defer_calls == []
+    assert persistence.result is None
+
+
 def test_unexpected_poller_defect_fails_the_round_without_retry() -> None:
     persistence = _Persistence()
     service = _service(_claim(), persistence, _Poller(RuntimeError("programming defect")))
@@ -534,6 +614,8 @@ def test_abort_before_claim_performs_no_work() -> None:
         clock=FixedClock(NOW),
         convergence_policy=POLICY,
         max_claims=1,
+        startup_bound_seconds=60,
+        monotonic_clock=SystemMonotonicClock(),
     )
     abort = asyncio.Event()
     abort.set()
@@ -541,6 +623,30 @@ def test_abort_before_claim_performs_no_work() -> None:
     asyncio.run(service(abort))
 
     assert source.calls == 0
+
+
+def test_abort_after_claim_starts_no_provider_work_and_leaves_the_lease_to_expire() -> None:
+    abort = asyncio.Event()
+    source = _AbortingSource(_claim(), abort)
+    persistence = _Persistence()
+    poller = _Poller(_observation())
+    service = ReconciliationRoundService(
+        source=source,
+        persistence=persistence,
+        poller=poller,
+        clock=FixedClock(NOW),
+        convergence_policy=POLICY,
+        max_claims=2,
+        startup_bound_seconds=60,
+        monotonic_clock=SystemMonotonicClock(),
+    )
+
+    asyncio.run(service(abort))
+
+    assert source.calls == 1
+    assert poller.calls == 0
+    assert persistence.defer_calls == []
+    assert persistence.result is None
 
 
 def test_task_cancellation_is_not_translated_into_retry_or_failure() -> None:
@@ -558,21 +664,25 @@ def test_task_cancellation_is_not_translated_into_retry_or_failure() -> None:
     asyncio.run(exercise())
 
 
-def test_terminal_projection_and_result_share_the_current_revision() -> None:
+def test_terminal_projection_and_result_share_the_current_revision_and_job_view() -> None:
     persistence = _Persistence()
     terminal = _TerminalPersistence(persistence)
+    projector = _NoEvidenceProjector()
+    jobs = (ProviderJobOutcome("Backend tests", "failure"),)
 
     asyncio.run(
         _service(
             _claim(),
             persistence,
-            _Poller(_observation()),
+            _Poller(_observation(), jobs),
             terminal=terminal,
+            projector=projector,
         )(asyncio.Event())
     )
 
     assert len(terminal.calls) == 1
     assert terminal.calls[0][1] == 1
+    assert projector.job_outcomes == [jobs]
 
 
 def test_round_requires_atomic_persistence_and_projection_as_one_capability() -> None:
@@ -584,5 +694,7 @@ def test_round_requires_atomic_persistence_and_projection_as_one_capability() ->
             clock=FixedClock(NOW),
             convergence_policy=POLICY,
             max_claims=1,
+            startup_bound_seconds=60,
+            monotonic_clock=SystemMonotonicClock(),
             terminal_persistence=_TerminalPersistence(_Persistence()),
         )

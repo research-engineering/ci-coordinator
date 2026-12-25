@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -37,6 +37,7 @@ class TestManifest:
     selected_witness_ids: tuple[str, ...]
     tests: tuple[ManifestTest, ...]
     catalog: ValidationCatalog
+    _manifest_id: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         _require_nonempty_string(self.verified_plan_id, field_name="verified_plan_id")
@@ -66,10 +67,15 @@ class TestManifest:
             raise ValueError("selected witnesses must resolve in the validation catalog")
         if {item.witness_id for item in self.tests} != selected:
             raise ValueError("manifest tests must cover every selected witness")
+        object.__setattr__(
+            self,
+            "_manifest_id",
+            "test_manifest_" + hash_object(self.to_identity_mapping())[:32],
+        )
 
     @property
     def manifest_id(self) -> str:
-        return "test_manifest_" + hash_object(self.to_identity_mapping())[:32]
+        return self._manifest_id
 
     @property
     def execution_profiles(self) -> tuple[ExecutionProfile, ...]:

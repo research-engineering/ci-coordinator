@@ -116,19 +116,22 @@ behind a committed control must not restore selected execution authority.
 ## 5. Policy Rollback Boundary
 
 Config rollback is not an override command. It is owned by `config_epochs` and
-is admitted only when the retained target epoch has equal or greater validation
-coverage:
+is admitted only when the retained target epoch was active in the same repository
+before and has equal or greater validation coverage:
 
 ```text
 RollbackAllowed(active, target) iff
   TargetEpochRetainedAndReadmitted(target)
+  and PreviouslyActive(scope, target)
   and CoverageRelation(target, active) in {equal, greater}
   and ActorAuthorized
   and ExpectedRevisionMatches
 ```
 
-`less`, `incomparable`, stale revision, wrong scope, and unavailable proof all
-reject without pointer mutation.
+`less`, `incomparable`, stale revision, wrong scope, a target that was registered
+but never active in this repository, and unavailable proof all reject without
+pointer mutation. [Config epoch lifecycle](config-epoch-lifecycle.md) owns the
+definition of `PreviouslyActive` and the coverage relation.
 
 ## 6. Failure Algebra
 
@@ -167,7 +170,7 @@ PersistenceFailure  -> unavailable; no partial state/audit pair
 - divergent replay mutates state;
 - cancellation or conflict commits only one member of the state/audit pair;
 - selected insertion races and bypasses a newly committed control; or
-- rollback activates a coverage-reducing or incomparable epoch.
+- rollback activates a coverage-reducing, incomparable or never active epoch.
 
 ## 9. Non-Claims
 

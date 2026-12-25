@@ -399,7 +399,8 @@ Decision order:
 
 1. parse failure => `invalid`;
 2. incomplete or open graph => `full_only`;
-3. no accepted target semantic contract => `full_only`;
+3. no accepted target semantic contract, or a registered workflow whose content no
+   longer has its registered SHA-256 => `full_only`;
 4. an accepted existing witness-shard target => `witness_shards`;
 5. static in-place graph and accepted owner policy => `in_place_job_set`;
 6. accepted reusable-only target contract when in-place is unavailable =>
@@ -423,7 +424,14 @@ the execution registry and production admission remain the runtime authorities.
 The discovery adapter reads the workflow sources and target registry from one
 exact commit tree. The discovery domain consumes only a bounded read-only
 projection of registry hash, workflow path, execution kind, plan job, optional
-fallback job, execution job dependency graph, gate job, and gate signal name.
+fallback job, execution job dependency graph, gate job, gate signal name, and the
+paths of registered workflow files that are absent or differ from their registered
+digest. The adapter compares these digests with the sources of the same commit,
+because runtime admission rejects the complete adapter on one mismatched member and
+falls back to FullCI. The changed workflow gets its own blocker and every other
+registered workflow a separate one; both name registry regeneration as the owner
+action. The control-bundle file is not read here, so its drift stays a runtime
+finding.
 It does not import or retain the execution-authority registry. The API exposes
 only projection status and registry hash. This is the minimum boundary strength
 that prevents a navigation read model from becoming an execution owner while
@@ -446,7 +454,7 @@ MissingTargetAuthority            => FullCI without reconciliation registration
 MissingShardCapacityEvidence      => FullCI through the exact workflow gate
 RemoteRequesterResolutionFailure  => dynamic workflow hard failure; independent adoption FullCI remains eligible
 StaleWorkflowRevision             => FullCI
-PlanFromPriorRunAttempt           => FullCI
+PlanFromPriorRunAttempt           => FullCI, or gate failure after a partial re-run
 UnsupportedExecutionKind          => FullCI
 ExecutablePlanField               => reject
 ```
@@ -500,6 +508,7 @@ the workflow DAG, job inventory, and timing.
 | UWA-24 | An unregistered job or prerequisite executes outside selected authority                               | exact equality of the complete top-level job and `needs` graph                  |
 | UWA-25 | Selecting `Lint` also activates registered job `lint`                                                 | ASCII-casefold uniqueness across every workflow job role                        |
 | UWA-26 | The remote requester cannot resolve, so an in-workflow fallback never starts                          | a separately triggered local Native Full Check remains required during adoption |
+| UWA-27 | A registered workflow is edited by hand, yet readiness stays positive while runtime uses FullCI       | registered content digests compared with the same commit                        |
 
 ## 13. Acceptance
 

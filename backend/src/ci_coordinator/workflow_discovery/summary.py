@@ -9,6 +9,7 @@ from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.kernel import hash_object, utf16_sort_key
 from ci_coordinator.workflow_discovery._validation import (
     MAX_TEXT_BYTES,
+    MAX_TIMEOUT_MINUTES,
     require_canonical_text_tuple,
     require_exact_tuple,
     require_text,
@@ -33,11 +34,13 @@ WORKFLOW_EXPECTED_PREDICATES: Final = (
     "workflow.permissions.effective",
     "workflow.secrets.static_names",
     "workflow.triggers",
+    "workflow.unprojected_keys",
 )
 JOB_EXPECTED_PREDICATES: Final = (
     "job.concurrency",
     "job.condition.effective",
     "job.condition.syntax",
+    "job.container",
     "job.environment.declared",
     "job.environment.protection",
     "job.matrix",
@@ -55,6 +58,7 @@ JOB_EXPECTED_PREDICATES: Final = (
     "job.step_run_presence",
     "job.step_uses",
     "job.timeout_minutes",
+    "job.unprojected_keys",
     "job.uses",
 )
 
@@ -108,7 +112,7 @@ class ConcurrencySummary:
 
     def __post_init__(self) -> None:
         if self.group is not None:
-            require_text(self.group, "concurrency group", maximum_bytes=MAX_TEXT_BYTES)
+            _require_declared_text(self.group, "concurrency group")
         if self.cancel_in_progress is not None and type(self.cancel_in_progress) is not bool:
             raise TypeError("cancel_in_progress must be an exact boolean or absent")
 
@@ -144,16 +148,11 @@ class StepSummary:
     def __post_init__(self) -> None:
         if type(self.index) is not int or self.index < 0:
             raise ValueError("step index must be a non-negative integer")
-        for field_name, value in (("step name", self.name), ("step uses", self.uses)):
+        for field_name, value in (("step name", self.name), ("step condition", self.condition)):
             if value is not None:
-                require_text(value, field_name, maximum_bytes=MAX_TEXT_BYTES)
-        if self.condition is not None:
-            require_text(
-                self.condition,
-                "step condition",
-                maximum_bytes=MAX_TEXT_BYTES,
-                allow_empty=True,
-            )
+                _require_declared_text(value, field_name, allow_empty=True)
+        if self.uses is not None:
+            _require_declared_text(self.uses, "step uses")
         if type(self.uses_dynamic) is not bool or type(self.has_run) is not bool:
             raise TypeError("step flags must be exact booleans")
         if self.uses_dynamic and self.uses is None:
@@ -194,7 +193,7 @@ class JobSummary:
         require_text(self.subject_id, "job subject id", maximum_bytes=128)
         require_text(self.job_id, "job id", maximum_bytes=128)
         if self.name is not None:
-            require_text(self.name, "job name", maximum_bytes=MAX_TEXT_BYTES)
+            _require_declared_text(self.name, "job name", allow_empty=True)
         for values, name in (
             (self.needs, "job needs"),
             (self.runs_on, "runner labels"),
@@ -202,9 +201,14 @@ class JobSummary:
             (self.static_secret_names, "static secret names"),
         ):
             if values is not None:
-                require_canonical_text_tuple(values, name, allow_empty=True)
+                require_canonical_text_tuple(
+                    values,
+                    name,
+                    allow_empty=True,
+                    allow_surrounding_whitespace=True,
+                )
         if self.uses is not None:
-            require_text(self.uses, "job uses", maximum_bytes=MAX_TEXT_BYTES)
+            _require_declared_text(self.uses, "job uses")
         if type(self.uses_dynamic) is not bool:
             raise TypeError("job uses_dynamic must be an exact boolean")
         if self.uses_dynamic and self.uses is None:
@@ -212,9 +216,10 @@ class JobSummary:
         if self.permissions is not None and type(self.permissions) is not DeclaredPermissions:
             raise TypeError("job permissions must be exact declared permissions or unknown")
         if self.environment is not None:
-            require_text(self.environment, "job environment", maximum_bytes=MAX_TEXT_BYTES)
+            _require_declared_text(self.environment, "job environment")
         if self.timeout_minutes is not None and (
-            type(self.timeout_minutes) is not int or not 1 <= self.timeout_minutes <= 2_147_483_647
+            type(self.timeout_minutes) is not int
+            or not 1 <= self.timeout_minutes <= MAX_TIMEOUT_MINUTES
         ):
             raise ValueError("job timeout must be a bounded positive integer")
         if self.concurrency is not None and type(self.concurrency) is not ConcurrencySummary:
@@ -225,12 +230,7 @@ class JobSummary:
             if names != tuple(sorted(set(names), key=utf16_sort_key)):
                 raise ValueError("matrix dimensions must have unique canonical names")
         if self.condition is not None:
-            require_text(
-                self.condition,
-                "job condition",
-                maximum_bytes=MAX_TEXT_BYTES,
-                allow_empty=True,
-            )
+            _require_declared_text(self.condition, "job condition", allow_empty=True)
         if self.steps is not None:
             require_exact_tuple(self.steps, StepSummary, "job steps")
             if tuple(step.index for step in self.steps) != tuple(range(len(self.steps))):
@@ -291,9 +291,14 @@ class WorkflowSummary:
         require_text(self.subject_id, "workflow subject id", maximum_bytes=128)
         require_workflow_path(self.path)
         if self.name is not None:
-            require_text(self.name, "workflow name", maximum_bytes=MAX_TEXT_BYTES)
+            _require_declared_text(self.name, "workflow name", allow_empty=True)
         if self.triggers is not None:
-            require_canonical_text_tuple(self.triggers, "workflow triggers", allow_empty=True)
+            require_canonical_text_tuple(
+                self.triggers,
+                "workflow triggers",
+                allow_empty=True,
+                allow_surrounding_whitespace=True,
+            )
         if self.permissions is not None and type(self.permissions) is not DeclaredPermissions:
             raise TypeError("workflow permissions must be exact declared permissions or unknown")
         if self.concurrency is not None and type(self.concurrency) is not ConcurrencySummary:
@@ -375,21 +380,42 @@ def job_subject_id(*, workflow_id: str, job_id: str) -> str:
     return "job:" + hash_object({"workflowId": workflow_id, "jobId": job_id})[:32]
 
 
+def _require_declared_text(value: str, name: str, *, allow_empty: bool = False) -> None:
+    """Admit exact provider syntax, whose surrounding whitespace is part of the declaration."""
+    require_text(
+        value,
+        name,
+        maximum_bytes=MAX_TEXT_BYTES,
+        allow_empty=allow_empty,
+        allow_surrounding_whitespace=True,
+    )
+
+
+def _predicate_key(outcome: Fact | Unknown) -> tuple[str, ...]:
+    if outcome.field == "workflow.document":
+        # Failed sources share one subject, so only the source path tells them apart.
+        return outcome.subject_id, outcome.field, outcome.provenance.workflow_path
+    return outcome.subject_id, outcome.field
+
+
 def require_predicate_closure(
     summary: WorkflowSummary,
     facts: tuple[Fact, ...],
     unknowns: tuple[Unknown, ...],
 ) -> None:
-    outcomes = [(fact.subject_id, fact.field) for fact in facts]
-    outcomes.extend((unknown.subject_id, unknown.field) for unknown in unknowns)
-    if len(outcomes) != len(set(outcomes)):
+    outcomes: tuple[Fact | Unknown, ...] = (*facts, *unknowns)
+    if len({_predicate_key(outcome) for outcome in outcomes}) != len(outcomes):
         raise ValueError("one subject predicate cannot be both asserted and unknown")
     expected = {(summary.subject_id, field) for field in WORKFLOW_EXPECTED_PREDICATES}
     expected.update(
         (job.subject_id, field) for job in summary.jobs for field in JOB_EXPECTED_PREDICATES
     )
     subjects = {summary.subject_id, *(job.subject_id for job in summary.jobs)}
-    actual = {(subject_id, field) for subject_id, field in outcomes if subject_id in subjects}
+    actual = {
+        (outcome.subject_id, outcome.field)
+        for outcome in outcomes
+        if outcome.subject_id in subjects
+    }
     if actual != expected:
         missing = sorted(expected - actual)
         surplus = sorted(actual - expected)

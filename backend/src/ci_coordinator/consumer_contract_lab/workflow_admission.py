@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ci_coordinator.consumer_contract_lab.model import EventName
 from ci_coordinator.execution_orchestration import TargetExecutionRegistry
 from ci_coordinator.repo_context import ProviderWorkflowInventory, parse_workflow_capability
 
@@ -11,8 +12,14 @@ def admits_target_workflow_authority(
     *,
     workflow_contents: tuple[tuple[str, bytes], ...],
     revision_sha: str,
+    profile_workflow_path: str,
+    profile_events: tuple[EventName, ...],
 ) -> bool:
-    """Apply the production workflow predicates to one exact laboratory epoch."""
+    """Apply the production workflow predicates to one exact laboratory epoch.
+
+    The workflow may declare more events than the profile, but GitHub never starts
+    it for a profile event that it does not declare.
+    """
 
     expected_paths = tuple(
         binding.path for binding in registry.adapter_files if binding.is_workflow
@@ -35,8 +42,15 @@ def admits_target_workflow_authority(
         revision_capabilities=tuple(capabilities),
     )
     root_paths = tuple(workflow.workflow_path for workflow in registry.workflows)
+    profile_triggers = {
+        trigger
+        for capability in capabilities
+        if capability.path == profile_workflow_path
+        for trigger in capability.triggers
+    }
     return (
-        inventory.admits_local_reusable_workflow_closure(
+        profile_triggers.issuperset(profile_events)
+        and inventory.admits_local_reusable_workflow_closure(
             root_paths=root_paths,
             expected_paths=expected_paths,
         )

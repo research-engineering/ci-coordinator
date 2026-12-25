@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import Final, Literal
 
-from ci_coordinator.kernel import hash_object
+from ci_coordinator.kernel import hash_object, utf16_sort_key
 
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9._-]{0,63}")
 _SHARD_ID = re.compile(r"ci_shard_[0-9a-f]{32}")
 _JOB_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}")
 _WORKFLOW_PATH = re.compile(r"\.github/workflows/[^/\\]+\.ya?ml")
+SHORTEST_JOB_LIMIT_MINUTES: Final = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,3 +161,51 @@ class ProviderOccurrence:
 
     def belongs_to(self, *, workflow_run_id: int, run_attempt: int) -> bool:
         return self.workflow_run_id == workflow_run_id and self.run_attempt == run_attempt
+
+
+@dataclass(frozen=True, slots=True)
+class FullCiJobLimits:
+    """The time after which the provider itself stops the jobs of one FullCI run.
+
+    GitHub reports a job stopped by its own time limit as ``cancelled``, exactly like a
+    job that somebody cancelled; only how long it ran tells them apart. ``named`` holds
+    the exact provider names whose limit is known. ``other_minutes`` is the shortest limit
+    that any other executed job can have, or absent when there is none.
+    """
+
+    named: tuple[tuple[str, int], ...]
+    other_minutes: int | None
+
+    def __post_init__(self) -> None:
+        if type(self.named) is not tuple or any(
+            type(item) is not tuple or len(item) != 2 for item in self.named
+        ):
+            raise TypeError("named job limits must be exact pairs")
+        names = tuple(name for name, _ in self.named)
+        if any(type(name) is not str or not name for name in names) or (
+            tuple(sorted(set(names), key=utf16_sort_key)) != names
+        ):
+            raise ValueError("named job limits must be canonical non-empty text")
+        minutes = [item for _, item in self.named]
+        if self.other_minutes is not None:
+            minutes.append(self.other_minutes)
+        if any(type(value) is not int or value < 1 for value in minutes):
+            raise ValueError("job limits must be positive whole minutes")
+
+    def is_known(self, job_name: str) -> bool:
+        return any(name == job_name for name, _ in self.named)
+
+    def reached_by(self, job_name: str, run_seconds: int) -> bool:
+        minutes = dict(self.named).get(job_name, self.other_minutes)
+        return minutes is not None and run_seconds >= minutes * 60
+
+    def canonical_mapping(self) -> dict[str, object]:
+        return {
+            "named": [{"jobName": name, "minutes": minutes} for name, minutes in self.named],
+            "otherMinutes": self.other_minutes,
+        }
+
+
+UNKNOWN_FULL_CI_JOB_LIMITS: Final = FullCiJobLimits(
+    named=(), other_minutes=SHORTEST_JOB_LIMIT_MINUTES
+)

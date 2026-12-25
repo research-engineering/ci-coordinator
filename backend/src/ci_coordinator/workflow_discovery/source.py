@@ -16,6 +16,7 @@ from ci_coordinator.workflow_discovery._validation import (
     require_sha1,
     require_text,
     require_workflow_path,
+    require_workflow_source_path,
 )
 from ci_coordinator.workflow_discovery.adoption_target import AdoptionTargetProjection
 
@@ -60,7 +61,7 @@ class WorkflowSourceIdentity:
     size: int
 
     def __post_init__(self) -> None:
-        require_workflow_path(self.path)
+        require_workflow_source_path(self.path)
         require_sha1(self.blob_sha, "workflow blob SHA")
         if type(self.size) is not int or not 0 <= self.size <= MAX_WORKFLOW_FILE_BYTES:
             raise ValueError("workflow source size is outside the admitted bound")

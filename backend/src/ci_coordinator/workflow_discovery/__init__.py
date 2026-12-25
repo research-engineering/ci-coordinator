@@ -16,6 +16,7 @@ from ci_coordinator.workflow_discovery.adoption_target import (
 from ci_coordinator.workflow_discovery.evidence import Fact, Provenance, Unknown, YamlLocation
 from ci_coordinator.workflow_discovery.graph_model import CallEdge
 from ci_coordinator.workflow_discovery.outcomes import (
+    SnapshotAnalysisOutcome,
     WorkflowDiscoveryCompleted,
     WorkflowDiscoveryForbidden,
     WorkflowDiscoveryInvalidRequest,
@@ -25,7 +26,10 @@ from ci_coordinator.workflow_discovery.outcomes import (
 from ci_coordinator.workflow_discovery.ports import WorkflowDiscoveryUseCase
 from ci_coordinator.workflow_discovery.proposal_model import ProposalManifest
 from ci_coordinator.workflow_discovery.report import DiscoveryReport
-from ci_coordinator.workflow_discovery.service import WorkflowDiscoveryService
+from ci_coordinator.workflow_discovery.service import (
+    WorkflowDiscoveryService,
+    analyze_workflow_snapshot,
+)
 from ci_coordinator.workflow_discovery.source import (
     RepositoryIdentity,
     RepositoryWorkflowSnapshot,
@@ -52,6 +56,7 @@ __all__ = [
     "RecommendedAdapter",
     "RepositoryIdentity",
     "RepositoryWorkflowSnapshot",
+    "SnapshotAnalysisOutcome",
     "Unknown",
     "WorkflowDiscoveryCompleted",
     "WorkflowDiscoveryForbidden",
@@ -65,5 +70,6 @@ __all__ = [
     "WorkflowSourceIdentity",
     "WorkflowSummary",
     "YamlLocation",
+    "analyze_workflow_snapshot",
     "assess_workflow_adoption",
 ]

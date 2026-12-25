@@ -493,3 +493,31 @@ def test_raw_candidate_constructor_preserves_unknown_without_digest() -> None:
 
     assert candidate.evidence_digest is None
     assert candidate.state == "unknown"
+
+
+@pytest.mark.parametrize("artifact", ["raw_domain", "projection_ledger"])
+@pytest.mark.parametrize("coordinate", ["epoch", "subject"])
+def test_foreign_observation_artifact_never_closes(artifact: str, coordinate: str) -> None:
+    fixture = relation_fixture()
+    foreign: object = (
+        target_epoch(source_manifest=digest("other-source"))
+        if coordinate == "epoch"
+        else replace(fixture.expected.subject, authority_id="another-authority")
+    )
+    mutant = replace(
+        fixture,
+        **{artifact: replace(getattr(fixture, artifact), **{coordinate: foreign})},
+    )
+    mutant = replace(
+        mutant,
+        observation=replace(
+            mutant.observation, source_domain_digest=mutant.raw_domain.domain_digest
+        ),
+    )
+
+    outcome = _compare(mutant)
+
+    assert isinstance(outcome, RelationRejected)
+    assert {(finding.code, finding.coordinate) for finding in outcome.findings} == {
+        (f"{coordinate}_mismatch", artifact)
+    }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from ci_coordinator.execution_orchestration import (
@@ -13,6 +14,7 @@ from ci_coordinator.execution_orchestration import (
 )
 from ci_coordinator.planning_core import DeterministicPlan, PlanningPolicy
 from ci_coordinator.repo_context import (
+    DEPENDENCY_GRAPH_PATH,
     DependencyGraphArtifact,
     DependencyGraphNode,
     DiffBuildInput,
@@ -49,6 +51,8 @@ HEAD_SHA = "b" * 40
 EPOCH_HASH = "c" * 64
 POLICY_HASH = "d" * 64
 TEST_NOW = datetime(2026, 7, 16, tzinfo=UTC)
+NATIVE_WORKFLOW_PATH = ".github/workflows/full-check.yml"
+FOREIGN_WORKFLOW_PATH = ".github/workflows/other-check.yml"
 PLAN_REQUEST_JOB_ID = "plan-request"
 PLAN_REQUEST_WORKFLOW_REF = (
     "example-org/ci-coordinator/.github/workflows/trusted-plan-request.yml@" + "1" * 40
@@ -89,7 +93,7 @@ def make_catalog() -> ValidationCatalog:
             ),
             ValidationObligation(
                 obligation_id="required-baseline",
-                responsibility_paths=("ci/**",),
+                responsibility_paths=(DEPENDENCY_GRAPH_PATH, "ci/**"),
                 responsibility_risk_classes=("test",),
                 required_witness_ids=("baseline-witness",),
                 default_depth="standard",
@@ -221,10 +225,71 @@ def make_execution_projection(
     )
 
 
+def make_job_per_witness_catalog() -> ValidationCatalog:
+    """Run backend and docs checks in own profiles beside one shared default profile."""
+    catalog = make_catalog()
+    profiles = {"backend-witness": "backend", "docs-witness": "docs"}
+    return ValidationCatalog(
+        obligations=catalog.obligations,
+        witnesses=tuple(
+            replace(item, execution_profile_id=profiles.get(item.witness_id, "default"))
+            for item in catalog.witnesses
+        ),
+        execution_profiles=tuple(
+            replace(catalog.execution_profiles[0], profile_id=profile_id)
+            for profile_id in ("backend", "default", "docs")
+        ),
+    )
+
+
+def make_native_workflow_target(
+    verified_plan: VerifiedPlan,
+    *,
+    needs: dict[str, tuple[str, ...]] | None = None,
+    foreign_profiles: tuple[str, ...] = (),
+) -> TrustedExecutionTarget:
+    """Bind one native job per profile, optionally moving profiles to a second workflow."""
+    target = make_native_execution_projection(verified_plan).target
+    registry = target.target_registry
+    profiles = tuple(
+        replace(
+            item,
+            job_id=item.profile_id,
+            workflow_path=FOREIGN_WORKFLOW_PATH
+            if item.profile_id in foreign_profiles
+            else NATIVE_WORKFLOW_PATH,
+        )
+        for item in registry.profiles
+    )
+    workflows = tuple(
+        replace(
+            registry.workflows[0],
+            workflow_path=path,
+            execution_jobs=tuple(
+                TargetJobBinding(
+                    item.job_id, tuple(sorted((*(needs or {}).get(item.job_id, ()), "plan")))
+                )
+                for item in profiles
+                if item.workflow_path == path
+            ),
+        )
+        for path in sorted({item.workflow_path for item in profiles})
+    )
+    return replace(
+        target,
+        target_registry=replace(
+            registry,
+            adapter_files=make_adapter_files(*(item.workflow_path for item in workflows)),
+            workflows=workflows,
+            profiles=profiles,
+        ),
+    )
+
+
 def make_native_execution_projection(
     verified_plan: VerifiedPlan,
 ) -> TrustedExecutionProjection:
-    workflow_path = ".github/workflows/full-check.yml"
+    workflow_path = NATIVE_WORKFLOW_PATH
     selected_witness_ids = {item.witness_id for item in verified_plan.selected_witnesses}
     selected_profile_ids = tuple(
         sorted(

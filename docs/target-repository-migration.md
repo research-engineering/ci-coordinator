@@ -54,7 +54,8 @@ I = immutable coordinator artifact is deployed
 A = GitHub App, OIDC, secrets, and repository identity are admitted
 D = PostgreSQL migration and principal attestation pass
 F = signed fallback is verified end to end
-S = non-vacuous shadow evidence contains no unsafe omission
+S = non-vacuous shadow evidence contains no unsafe omission and no unattributed
+    FullCI failure
 R = rollback is rehearsed
 G = stable required-check and merge-queue behavior is proven
 O = named owners approve enforcement
@@ -149,9 +150,10 @@ for representative changes, including no-op, source, test, dependency,
 workflow, configuration, migration, security-sensitive, and unknown changes.
 
 The window is admissible only when it is non-vacuous, spans the agreed minimum
-duration and sample cardinality, and records zero unsafe omissions. A missing
-observation, provider ambiguity, replay mismatch, or reconciliation timeout is
-FullCI evidence, not a successful optimized sample.
+duration and sample cardinality, and records zero unsafe omissions and zero
+unattributed FullCI failures. A missing observation, provider ambiguity, replay
+mismatch, or reconciliation timeout is FullCI evidence, not a successful optimized
+sample.
 
 ## 8. Phase 4: Provider Administration Review
 

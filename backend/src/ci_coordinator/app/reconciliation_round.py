@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Protocol
+from math import inf
+from typing import Final, Protocol
 
-from ci_coordinator.kernel import Clock
+from ci_coordinator.kernel import Clock, MonotonicClock
 from ci_coordinator.reconciliation import (
     ConvergenceTerminalReason,
     ObservationAppended,
     ObservationDuplicate,
+    ProviderAttemptObservation,
+    ProviderJobOutcome,
     ProviderSignalAmbiguity,
     ReconciliationAttemptClaim,
     ReconciliationClaimLost,
@@ -21,18 +24,25 @@ from ci_coordinator.reconciliation import (
     ReconciliationPollUnavailable,
     ReconciliationResult,
     ReconciliationTerminalRequired,
-    ResultDuplicate,
     ResultRecord,
-    ResultRecorded,
     convergence_failure,
     provider_signal_ambiguity_failure,
     reconcile,
 )
 from ci_coordinator.shadow_mode import ShadowEvidenceRecord
 
+# Shares of the startup bound. The first round takes no new claim after the first share and
+# ends a running poll at the second one; the rest is left for the writes of its last claim.
+STARTUP_CLAIM_SHARE: Final = 0.5
+STARTUP_POLL_SHARE: Final = 0.75
+
 
 class ReconciliationClaimSource(Protocol):
-    async def claim_next(self) -> ReconciliationAttemptClaim | None: ...
+    async def claim_next(
+        self, *, due_by: datetime | None = None
+    ) -> ReconciliationAttemptClaim | None:
+        """Claim one due subject; with `due_by`, only one already claimable at that time."""
+        ...
 
 
 class TerminalReconciliationPersistence(Protocol):
@@ -50,11 +60,17 @@ class ShadowEvidenceProjector(Protocol):
         self,
         claim: ReconciliationAttemptClaim,
         result: ReconciliationResult,
+        job_outcomes: tuple[ProviderJobOutcome, ...],
     ) -> tuple[ShadowEvidenceRecord, ...]: ...
 
 
 class ReconciliationRoundService:
-    """Claim and reconcile at most one configured batch without overlapping replicas."""
+    """Claim and reconcile at most one configured batch without overlapping replicas.
+
+    A round takes only subjects that were due when it began, each at most once. The first
+    round also has to end within the startup bound: it leaves what it cannot reach to the
+    next rounds, and that early end is a success.
+    """
 
     def __init__(
         self,
@@ -65,6 +81,8 @@ class ReconciliationRoundService:
         clock: Clock,
         convergence_policy: ReconciliationConvergencePolicy,
         max_claims: int,
+        startup_bound_seconds: float,
+        monotonic_clock: MonotonicClock,
         terminal_persistence: TerminalReconciliationPersistence | None = None,
         shadow_projector: ShadowEvidenceProjector | None = None,
     ) -> None:
@@ -76,27 +94,51 @@ class ReconciliationRoundService:
             raise TypeError("reconciliation convergence policy must be exact")
         if type(max_claims) is not int or not 1 <= max_claims <= 1_000:
             raise ValueError("reconciliation claim bound must be between 1 and 1000")
+        if type(startup_bound_seconds) not in {int, float} or startup_bound_seconds <= 0:
+            raise ValueError("reconciliation startup bound must be positive")
         self._source = source
         self._persistence = persistence
         self._poller = poller
         self._clock = clock
         self._convergence_policy = convergence_policy
         self._max_claims = max_claims
+        self._startup_bound_seconds = float(startup_bound_seconds)
+        self._monotonic_clock = monotonic_clock
+        self._first_round = True
         self._terminal_persistence = terminal_persistence
         self._shadow_projector = shadow_projector
 
     async def __call__(self, abort_signal: asyncio.Event, /) -> None:
+        started = self._monotonic_clock.now() if self._first_round else None
+        due_by: datetime | None = None
         for _ in range(self._max_claims):
-            if abort_signal.is_set():
-                return
-            claim = await self._source.claim_next()
-            if claim is None:
-                return
-            if abort_signal.is_set():
-                return
-            await self._reconcile(claim)
+            if (
+                abort_signal.is_set()
+                or self._startup_seconds_left(started, STARTUP_CLAIM_SHARE) <= 0
+            ):
+                break
+            claim = await self._source.claim_next(due_by=due_by)
+            if claim is None or abort_signal.is_set():
+                break
+            # The store's own clock marks the start of the round, so clock skew cannot matter.
+            due_by = due_by or claim.claimed_at
+            await self._reconcile(
+                claim,
+                min(
+                    self._convergence_policy.poll_timeout_seconds,
+                    self._startup_seconds_left(started, STARTUP_POLL_SHARE),
+                ),
+            )
+        self._first_round = False
 
-    async def _reconcile(self, claim: ReconciliationAttemptClaim) -> None:
+    def _startup_seconds_left(self, started: float | None, share: float) -> float:
+        if started is None:
+            return inf
+        return started + self._startup_bound_seconds * share - self._monotonic_clock.now()
+
+    async def _reconcile(
+        self, claim: ReconciliationAttemptClaim, poll_timeout_seconds: float
+    ) -> None:
         if claim.terminal_reason is not None:
             await self._record_terminal(
                 claim,
@@ -104,7 +146,7 @@ class ReconciliationRoundService:
                 convergence_failure(claim, claim.terminal_reason),
             )
             return
-        deadline = asyncio.timeout(self._convergence_policy.poll_timeout_seconds)
+        deadline = asyncio.timeout(poll_timeout_seconds)
         try:
             async with deadline:
                 poll_outcome = await self._poller.poll(
@@ -131,25 +173,21 @@ class ReconciliationRoundService:
             )
             await self._record_terminal(claim, claim.revision, result)
             return
-        observations = poll_outcome
-        if type(observations) is not tuple:
-            raise TypeError("reconciliation poller must return an exact tuple")
+        if type(poll_outcome) is not ProviderAttemptObservation:
+            raise TypeError("reconciliation poller must return an exact attempt observation")
 
         snapshot = await self._persistence.load_snapshot(claim)
         if isinstance(snapshot, ReconciliationClaimLost):
             return
-        for observation in observations:
-            outcome = await self._persistence.append_observation(
+        if poll_outcome.observations:
+            outcome = await self._persistence.append_observations(
                 claim,
                 snapshot.revision,
-                observation,
+                poll_outcome.observations,
             )
-            if isinstance(outcome, ReconciliationClaimLost):
+            if not isinstance(outcome, ObservationAppended | ObservationDuplicate):
                 return
-            if isinstance(outcome, ObservationAppended | ObservationDuplicate):
-                snapshot = outcome.snapshot
-                continue
-            return
+            snapshot = outcome.snapshot
 
         result = reconcile(ReconciliationInput(snapshot))
         now = self._clock.now()
@@ -169,7 +207,7 @@ class ReconciliationRoundService:
             else:
                 await self._defer_or_record_deadline(claim)
         else:
-            await self._record_terminal(claim, snapshot.revision, result)
+            await self._record_terminal(claim, snapshot.revision, result, poll_outcome.job_outcomes)
 
     async def _defer_or_fail(self, claim: ReconciliationAttemptClaim) -> None:
         reason = _terminal_reason(claim, self._clock.now())
@@ -198,18 +236,17 @@ class ReconciliationRoundService:
         claim: ReconciliationAttemptClaim,
         revision: int,
         result: ReconciliationResult,
+        job_outcomes: tuple[ProviderJobOutcome, ...] = (),
     ) -> None:
         if self._terminal_persistence is None or self._shadow_projector is None:
-            recorded = await self._persistence.record_result(claim, revision, result)
+            await self._persistence.record_result(claim, revision, result)
         else:
-            recorded = await self._terminal_persistence.record_result_with_evidence(
+            await self._terminal_persistence.record_result_with_evidence(
                 claim,
                 revision,
                 result,
-                self._shadow_projector.project(claim, result),
+                self._shadow_projector.project(claim, result, job_outcomes),
             )
-        if not isinstance(recorded, ResultRecorded | ResultDuplicate | ReconciliationClaimLost):
-            return
 
 
 def _terminal_reason(

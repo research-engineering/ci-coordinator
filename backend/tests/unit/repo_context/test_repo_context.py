@@ -20,7 +20,12 @@ from ci_coordinator.repo_context import (
     build_planning_input,
     freshness,
 )
-from ci_coordinator.repo_context.freshness import matches_path_pattern, validate_path_pattern
+from ci_coordinator.repo_context.freshness import (
+    PathMatchLimitExceeded,
+    PathPatternMatcher,
+    matches_path_pattern,
+    validate_path_pattern,
+)
 
 BASE_SHA = "a" * 40
 HEAD_SHA = "b" * 40
@@ -31,6 +36,8 @@ POLICY_HASH = "1" * 64
 def test_freshness_preserves_the_public_path_functions_as_exact_kernel_aliases() -> None:
     assert freshness.validate_path_pattern is path_patterns.validate_path_pattern
     assert freshness.matches_path_pattern is path_patterns.matches_path_pattern
+    assert freshness.PathMatchLimitExceeded is path_patterns.PathMatchLimitExceeded
+    assert freshness.PathPatternMatcher is path_patterns.PathPatternMatcher
     assert freshness.is_safe_relative_path is path_patterns.is_safe_relative_path
     assert freshness.is_unicode_scalar_string is path_patterns.is_unicode_scalar_string
 
@@ -42,6 +49,8 @@ def test_freshness_preserves_the_public_path_functions_as_exact_kernel_aliases()
         ("src/*.py", "src/nested/main.py", False),
         ("src/?.py", "src/a.py", True),
         ("src/?.py", "src/ab.py", False),
+        ("src?a.py", "src-a.py", True),
+        ("src?a.py", "src/a.py", False),
         ("**/test_{unit,integration}.py", "test_unit.py", True),
         ("**/test_{unit,integration}.py", "backend/test_integration.py", True),
         ("assets/**", "assets/icons/logo.svg", True),
@@ -63,6 +72,10 @@ def test_path_pattern_automaton_preserves_the_admitted_glob_language(
     expected: bool,
 ) -> None:
     assert matches_path_pattern(pattern, path) is expected
+    matcher = PathPatternMatcher()
+    assert (path in matcher.matches(pattern, ("unrelated/file", path))) is expected
+    assert list(matcher.matches(pattern, (path,))) == ([path] if expected else [])
+    assert not list(matcher.matches(pattern, ()))
 
 
 def test_path_pattern_automaton_bounds_adversarial_wildcard_state() -> None:
@@ -75,6 +88,69 @@ def test_path_pattern_automaton_bounds_adversarial_wildcard_state() -> None:
     assert not matches_path_pattern(pattern, path)
     assert validate_path_pattern(pattern + "*") == "path pattern exceeds admitted size"
     assert not matches_path_pattern("*", path + "z")
+    matcher = PathPatternMatcher()
+    assert not list(matcher.matches(pattern, (path,)))
+    assert not list(matcher.matches(pattern + "*", ("a" * 257 + "x",)))
+    assert not list(matcher.matches("*", (path + "z",)))
+
+
+def test_path_pattern_matcher_stops_exactly_at_its_work_limit() -> None:
+    # Two prefix tests, and two tokens over the four positions of "a/b".
+    paths = ("a/b", "c" * 64)
+    assert list(PathPatternMatcher(max_steps=10).matches("a/*", paths)) == ["a/b"]
+    with pytest.raises(PathMatchLimitExceeded):
+        list(PathPatternMatcher(max_steps=9).matches("a/*", paths))
+
+    shared = PathPatternMatcher(max_steps=19)
+    assert list(shared.matches("a/*", paths)) == ["a/b"]
+    with pytest.raises(PathMatchLimitExceeded):
+        list(shared.matches("a/*", paths))
+
+
+@pytest.mark.parametrize(
+    ("pattern", "steps"),
+    (
+        # Two paths, 8,000 searched characters, and a whole literal at every position.
+        ("**" + "a" * 15 + "b" + "a" * 16 + "*", 2 + 8_000 // 64 + 8_000 * 32 // 256),
+        ("**" + "a" * 47 + "b" + "a" * 48 + "*", 2 + 8_000 // 64 + 8_000 * 96 // 256),
+        ("**{b" + "a" * 31 + ",b" + "a" * 95 + "}*", 2 * (2 + 8_000 // 64) + 8_000 * 128 // 256),
+        # The last character of the literal never occurs, so nothing else is compared.
+        ("**" + "a" * 95 + "b*", 2 + 8_000 // 64),
+        ("a" * 255 + "b*", 2 + 2),
+        ("*b" + "a" * 255, 2 + 2),
+    ),
+    ids=("short", "long", "alternatives", "absent-character", "prefix", "suffix"),
+)
+def test_path_pattern_matcher_charges_a_failed_literal_search_by_both_lengths(
+    pattern: str,
+    steps: int,
+) -> None:
+    paths = ("a" * 4_000,) * 2
+
+    assert not list(PathPatternMatcher(max_steps=steps).matches(pattern, paths))
+    with pytest.raises(PathMatchLimitExceeded):
+        list(PathPatternMatcher(max_steps=steps - 1).matches(pattern, paths))
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "steps"),
+    (
+        # One literal test, then three elements over the four positions of "xay".
+        ("*a*", "xay", 1 + 3 * 4),
+        # A brace group adds one test and one element for every alternative.
+        ("*{a,b,c,d}*", "xay", 4 + 6 * 4),
+        ("{a,b}*{c,d,e}", "axxd", 2 + 3 + 6 * 5),
+    ),
+    ids=("no-braces", "inner-braces", "outer-braces"),
+)
+def test_path_pattern_matcher_charges_every_brace_alternative(
+    pattern: str,
+    path: str,
+    steps: int,
+) -> None:
+    assert list(PathPatternMatcher(max_steps=steps).matches(pattern, (path,))) == [path]
+    with pytest.raises(PathMatchLimitExceeded):
+        list(PathPatternMatcher(max_steps=steps - 1).matches(pattern, (path,)))
 
 
 def test_diff_preserves_distinct_unicode_paths_and_rename_coordinates() -> None:
@@ -262,6 +338,41 @@ def test_graph_freshness_observes_exact_diff_and_dangling_edges() -> None:
     assert graph.invalidating_reasons == ("dangling_graph_edge", "graph_invalidated_by_diff")
 
 
+@pytest.mark.parametrize(
+    ("path_characters", "reasons"),
+    ((40, ()), (4_000, ("graph_invalidated_by_diff",))),
+    ids=("within-limit", "above-limit"),
+)
+def test_graph_invalidation_above_the_matching_work_limit_is_conservative(
+    path_characters: int,
+    reasons: tuple[str, ...],
+) -> None:
+    # A segment wildcard cannot cross the separator, so only the automaton rejects these.
+    changed = tuple(f"{index:02}/" + "a" * path_characters + "x" for index in range(20))
+    diff = valid_diff(*(DiffFileChangeInput(path=path, status="modified") for path in changed))
+
+    graph = build_dependency_graph(
+        repository_epoch(),
+        diff,
+        policy_snapshot(),
+        DependencyGraphArtifact(
+            provenance=GraphProvenance(
+                source="generated",
+                schema_version="v1",
+                generator="generator/v1",
+                retrieved_for_sha=HEAD_SHA,
+                trusted=True,
+                invalidates_when_changed=("*a" * 255 + "*x",),
+            ),
+            nodes=tuple(DependencyGraphNode(path, (), ()) for path in changed),
+            global_risk_paths=(),
+        ),
+    )
+
+    assert graph.invalidating_reasons == reasons
+    assert graph.fresh is (not reasons)
+
+
 def test_graph_hash_is_stable_when_invalidator_order_is_permuted() -> None:
     epoch = repository_epoch()
     policy = policy_snapshot()
@@ -313,6 +424,35 @@ def test_graph_uses_policy_owned_global_risk_and_source_facts() -> None:
         "graph_global_risk_paths_mismatch",
         "graph_source_mismatch",
     )
+
+
+@pytest.mark.parametrize("changed_path", ("src/a.py", "src/b.py"), ids=("changed", "unchanged"))
+@pytest.mark.parametrize(
+    ("risk_class", "reasons"),
+    (("server", ("unknown_graph_risk_class",)), ("backend", ())),
+    ids=("undeclared", "declared"),
+)
+def test_graph_risk_classes_must_belong_to_the_policy_domain(
+    changed_path: str,
+    risk_class: str,
+    reasons: tuple[str, ...],
+) -> None:
+    epoch = repository_epoch()
+    policy = policy_snapshot()
+    diff = valid_diff(DiffFileChangeInput(path=changed_path, status="modified"))
+    artifact = replace(
+        graph_artifact(()),
+        nodes=(
+            DependencyGraphNode("src/a.py", (), (risk_class,)),
+            DependencyGraphNode("src/b.py", (), ("backend",)),
+        ),
+    )
+    graph = build_dependency_graph(epoch, diff, policy, artifact)
+    planning_input = build_planning_input(epoch, diff, graph, policy)
+
+    assert graph.invalidating_reasons == reasons
+    assert graph.fresh is (not reasons)
+    assert planning_input.fallback_reasons == reasons
 
 
 def test_planning_input_has_no_fallback_for_complete_compatible_evidence() -> None:

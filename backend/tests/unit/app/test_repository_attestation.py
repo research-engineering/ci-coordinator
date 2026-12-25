@@ -42,7 +42,13 @@ from ci_coordinator.proposal_review import (
     RepositoryAttestationRegistration,
     RepositoryAttestationTransaction,
 )
-from ci_coordinator.workflow_discovery import WorkflowDiscoveryCompleted, WorkflowDiscoveryOutcome
+from ci_coordinator.workflow_discovery import (
+    ProposalManifest,
+    WorkflowDiscoveryCompleted,
+    WorkflowDiscoveryForbidden,
+    WorkflowDiscoveryOutcome,
+    WorkflowDiscoveryUnavailable,
+)
 
 _PRINCIPAL = human_principal()
 _PROFILE = _PRINCIPAL.authority_profile_digest
@@ -336,6 +342,86 @@ def test_start_binds_every_authority_coordinate_before_registration() -> None:
     assert binding.proposal_digest == completed.proposal.proposal_digest
     assert binding.authority_profile_digest == _PROFILE
     assert (binding.issued_at, binding.expires_at) == (NOW, NOW + timedelta(minutes=5))
+
+
+@pytest.mark.parametrize(
+    "principal",
+    [
+        human_principal(roles=frozenset({"read"})),
+        replace(_PRINCIPAL, authority_profile_digest="3" * 64),
+        replace(_PRINCIPAL, subject="another-operator"),
+    ],
+    ids=("role", "profile", "actor"),
+)
+def test_start_rejects_unauthorized_principal_before_any_read(
+    principal: KeycloakHumanPrincipal,
+) -> None:
+    completed = completed_discovery()
+    store = _Store()
+    provider = _Provider()
+    discovery = _Discovery(completed)
+
+    outcome = asyncio.run(
+        _service(store, provider, discovery).start(principal=principal, command=_command(completed))
+    )
+
+    assert outcome.state == "forbidden"
+    assert store.calls == []
+    assert discovery.calls == []
+    assert provider.authorization_calls == []
+
+
+@pytest.mark.parametrize(
+    ("refusal", "expected_state"),
+    [
+        ("baseline_appeared", "baseline_conflict"),
+        ("baseline_missing", "baseline_conflict"),
+        ("discovery_forbidden", "forbidden"),
+        ("discovery_overloaded", "overloaded"),
+        ("discovery_unavailable", "unavailable"),
+        ("proposal_blocked", "blocked"),
+        ("manifest_changed", "stale"),
+    ],
+)
+def test_start_refuses_a_changed_or_unreviewable_basis_without_a_pending_transaction(
+    refusal: str, expected_state: str
+) -> None:
+    completed = completed_discovery()
+    command = _command(completed)
+    draft = completed.proposal.admission
+    assert draft is not None
+    active = ActiveConfigEpoch(SCOPE, draft.epoch_id, 1)
+    store = _Store()
+    provider = _Provider()
+    outcome: WorkflowDiscoveryOutcome = completed
+    if refusal == "baseline_appeared":
+        store.active = ActiveConfigEpochSnapshot(active, draft)
+    elif refusal == "baseline_missing":
+        command = replace(command, expected_active=active)
+    elif refusal == "discovery_forbidden":
+        outcome = WorkflowDiscoveryForbidden()
+    elif refusal == "discovery_overloaded":
+        outcome = WorkflowDiscoveryUnavailable("overloaded")
+    elif refusal == "discovery_unavailable":
+        outcome = WorkflowDiscoveryUnavailable("provider_unavailable")
+    elif refusal == "proposal_blocked":
+        blocked = ProposalManifest.blocked(report=completed.report, blockers=("review_blocked",))
+        outcome = replace(completed, proposal=blocked)
+        command = replace(command, expected_manifest_id=blocked.manifest_id)
+    else:
+        command = replace(
+            command,
+            expected_manifest_id=completed_discovery(revision="c" * 40).proposal.manifest_id,
+        )
+
+    result = asyncio.run(
+        _service(store, provider, _Discovery(outcome)).start(principal=_PRINCIPAL, command=command)
+    )
+
+    assert result.state == expected_state
+    assert result.authorization_url is None and result.transaction_cookie is None
+    assert store.pending is None
+    assert provider.authorization_calls == []
 
 
 def test_callback_consumes_one_exact_transaction_and_replay_stops_before_provider() -> None:

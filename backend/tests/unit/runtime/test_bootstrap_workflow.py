@@ -5,10 +5,12 @@ import os
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from package_b_support import PLAN_REQUEST_JOB_ID, PLAN_REQUEST_WORKFLOW_REF
 from ruamel.yaml import YAML
+from workflow_condition_support import evaluate_job_conditions
 
 from ci_coordinator.execution_orchestration import CONTROL_INVOCATION_JOB_ID
 from ci_coordinator.kernel import canonical_json
@@ -29,6 +31,7 @@ _PLAN_CONSUMER_SOURCE_PATH = (
 _REGISTRY_PATH = (
     _REPOSITORY_ROOT / "fixtures/target-repository/.ci-coordinator/execution-registry.v1.json"
 )
+_DATABASE_DSN = "CI_COORDINATOR_TEST_DATABASE_DSN"
 
 
 def test_bootstrap_workflow_is_a_stable_fail_closed_gate() -> None:
@@ -43,6 +46,12 @@ def test_bootstrap_workflow_is_a_stable_fail_closed_gate() -> None:
     assert workflow["name"] == "Dynamic CI Bootstrap"
     assert set(triggers) == {"merge_group", "pull_request", "push", "workflow_dispatch"}
     assert _mapping(triggers["merge_group"])["types"] == ["checks_requested"]
+    assert _mapping(triggers["pull_request"])["types"] == [
+        "opened",
+        "reopened",
+        "synchronize",
+        "edited",
+    ]
     assert workflow["permissions"] == {"contents": "read"}
     for trigger in triggers.values():
         if isinstance(trigger, dict):
@@ -108,7 +117,10 @@ def test_bootstrap_workflow_is_a_stable_fail_closed_gate() -> None:
     assert _mapping(checkout["with"])["ref"] == "${{ job.workflow_sha }}"
     setup_node = next(step for step in plan_steps if step.get("name") == "Set up Node.js")
     assert setup_node["uses"] == ("actions/setup-node@820762786026740c76f36085b0efc47a31fe5020")
-    assert _mapping(setup_node["with"])["node-version"] == "24.21.0"
+    assert _mapping(setup_node["with"]) == {
+        "node-version": "24.21.0",
+        "package-manager-cache": False,
+    }
     consume = next(
         step for step in plan_steps if step.get("name") == "Consume coordinator response"
     )
@@ -159,7 +171,7 @@ def test_bootstrap_workflow_is_a_stable_fail_closed_gate() -> None:
     }
     gate_setup_node = gate_steps[2]
     assert gate_setup_node["uses"] == setup_node["uses"]
-    assert _mapping(gate_setup_node["with"]) == {"node-version": "24.21.0"}
+    assert _mapping(gate_setup_node["with"]) == _mapping(setup_node["with"])
     gate_step = gate_steps[3]
     assert gate_step["run"] == "node .ci-coordinator/ci-coordinator.cjs validate-gate"
     assert set(_mapping(gate_step["env"])) == {
@@ -167,8 +179,10 @@ def test_bootstrap_workflow_is_a_stable_fail_closed_gate() -> None:
         "CI_FULL_CI_RESULT",
         "CI_OWNER",
         "CI_PLAN_RESULT",
+        "CI_PLAN_RUN_ATTEMPT",
         "CI_PLAN_VALID",
         "CI_REPO",
+        "CI_RUN_ATTEMPT",
         "CI_SELECTED_JOBS_JSON",
         "CI_STATIC_JOB_RESULTS_JSON",
         "CI_TARGET_REGISTRY_PATH",
@@ -176,6 +190,11 @@ def test_bootstrap_workflow_is_a_stable_fail_closed_gate() -> None:
         "CI_WORKFLOW_REF",
     }
     assert _mapping(gate_step["env"])["CI_WORKFLOW_REF"] == "${{ job.workflow_ref }}"
+    assert _mapping(plan["outputs"])["run_attempt"] == "${{ github.run_attempt }}"
+    assert _mapping(gate_step["env"])["CI_PLAN_RUN_ATTEMPT"] == (
+        "${{ needs.plan.outputs.run_attempt }}"
+    )
+    assert _mapping(gate_step["env"])["CI_RUN_ATTEMPT"] == "${{ github.run_attempt }}"
 
     full_ci = _mapping(jobs["full-ci"])
     assert full_ci["name"] == "ci/full-ci/ed96dc58121d215d5431"
@@ -202,6 +221,49 @@ def test_bootstrap_workflow_is_a_stable_fail_closed_gate() -> None:
         "postgres:18.6-trixie@sha256:"
         "86c951e05bf56c93d95d397747fb8820ac76cc3bedb78f43abd83eedbe3666ae"
     )
+    # Steps outside a job container reach a service only through a published port.
+    assert "container" not in postgres
+    database = _mapping(service["env"])
+    dsn = urlsplit(_mapping(_sequence(postgres["steps"])[-1]["env"])[_DATABASE_DSN])
+    assert (dsn.hostname, f"{dsn.port}:5432") == (
+        "127.0.0.1",
+        _string_sequence(service["ports"])[0],
+    )
+    assert (dsn.username, dsn.password, dsn.path) == (
+        database["POSTGRES_USER"],
+        database["POSTGRES_PASSWORD"],
+        f"/{database['POSTGRES_DB']}",
+    )
+
+
+@pytest.mark.parametrize("plan_result", ["success", "failure", "skipped", "cancelled"])
+def test_bootstrap_execution_follows_the_plan_and_stops_with_the_cancelled_run(
+    plan_result: str,
+) -> None:
+    jobs = _mapping(_read_workflow(_BOOTSTRAP_PATH)["jobs"])
+    selected_job_ids = ("selected-python-linux", "selected-python-postgres")
+    execution = ("full-ci", *selected_job_ids)
+
+    # An unusable plan, including one stopped by its own timeout, still reaches FullCI.
+    assert evaluate_job_conditions(jobs, execution, cancelled=False, plan_result=plan_result) == {
+        "full-ci": True,
+        **dict.fromkeys(selected_job_ids, False),
+    }
+    selected = {
+        "plan_valid": "true",
+        "fallback": "false",
+        "selected_jobs": '["selected-python-linux"]',
+    }
+    assert evaluate_job_conditions(
+        jobs, execution, cancelled=False, plan_result="success", plan_outputs=selected
+    ) == {"full-ci": False, "selected-python-linux": True, "selected-python-postgres": False}
+    for outputs in ({}, {"fallback": "true"}, selected):
+        assert evaluate_job_conditions(
+            jobs, execution, cancelled=True, plan_result=plan_result, plan_outputs=outputs
+        ) == dict.fromkeys(execution, False)
+    assert evaluate_job_conditions(
+        jobs, ("bootstrap-gate",), cancelled=True, plan_result=plan_result
+    ) == {"bootstrap-gate": True}
 
 
 def test_bootstrap_executes_only_the_fixed_repository_entrypoint() -> None:
@@ -370,6 +432,59 @@ def test_bootstrap_gate_admits_exactly_one_successful_execution_path() -> None:
         ),
         (
             {
+                "CI_SELECTED_JOBS_JSON": "[]",
+                "CI_STATIC_JOB_RESULTS_JSON": (
+                    '{"selected-python-linux":"skipped","selected-python-postgres":"skipped"}'
+                ),
+            },
+            False,
+        ),
+        (
+            {
+                "CI_SELECTED_JOBS_JSON": "[]",
+                "CI_STATIC_JOB_RESULTS_JSON": (
+                    '{"selected-python-linux":"skipped","selected-python-postgres":"skipped"}'
+                ),
+                "CI_FULL_CI_RESULT": "success",
+            },
+            False,
+        ),
+        ({"CI_RUN_ATTEMPT": "2"}, False),
+        ({"CI_PLAN_RUN_ATTEMPT": "2"}, False),
+        ({"CI_PLAN_RUN_ATTEMPT": ""}, False),
+        ({"CI_PLAN_RUN_ATTEMPT": "", "CI_RUN_ATTEMPT": ""}, False),
+        ({"CI_PLAN_RUN_ATTEMPT": "2", "CI_RUN_ATTEMPT": "2"}, True),
+        (
+            {
+                "CI_FALLBACK": "true",
+                "CI_RUN_ATTEMPT": "2",
+                "CI_SELECTED_JOBS_JSON": "[]",
+                "CI_STATIC_JOB_RESULTS_JSON": (
+                    '{"selected-python-linux":"skipped","selected-python-postgres":"skipped"}'
+                ),
+                "CI_FULL_CI_RESULT": "success",
+            },
+            True,
+        ),
+        (
+            {
+                "CI_FALLBACK": "true",
+                "CI_SELECTED_JOBS_JSON": "[]",
+                "CI_STATIC_JOB_RESULTS_JSON": (
+                    '{"selected-python-linux":"failure","selected-python-postgres":"skipped"}'
+                ),
+                "CI_FULL_CI_RESULT": "success",
+            },
+            False,
+        ),
+        ({"CI_PLAN_RESULT": "failure"}, False),
+        ({"CI_PLAN_RESULT": "cancelled"}, False),
+        ({"CI_PLAN_VALID": "false"}, False),
+        ({"CI_FALLBACK": "true"}, False),
+        ({"CI_FULL_CI_RESULT": "cancelled"}, False),
+        ({"CI_FULL_CI_RESULT": ""}, False),
+        (
+            {
                 "CI_SELECTED_JOBS_JSON": ('["selected-python-linux","selected-python-postgres"]'),
                 "CI_STATIC_JOB_RESULTS_JSON": (
                     '{"selected-python-linux":"success","selected-python-postgres":"success"}'
@@ -454,6 +569,63 @@ def test_bootstrap_gate_admits_exactly_one_successful_execution_path() -> None:
             capture_output=True,
         )
         assert (completed.returncode == 0) is admitted
+
+
+def test_bootstrap_gate_explains_how_to_replace_a_plan_from_an_earlier_attempt() -> None:
+    completed = subprocess.run(
+        ["node", str(_CONTROL_PATH), "validate-gate"],
+        cwd=_REPOSITORY_ROOT,
+        env={**os.environ, **_gate_environment(), "CI_RUN_ATTEMPT": "2"},
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+
+    assert completed.returncode == 1
+    assert completed.stdout == (
+        "::error::The selected plan belongs to another run attempt. Use Re-run all jobs.\n"
+    )
+    assert completed.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"CI_TARGET_REGISTRY_PATH": "indented"}, "target_registry_not_canonical"),
+        ({"CI_TARGET_REGISTRY_PATH": "other-final-byte"}, "target_registry_not_canonical"),
+        ({"CI_TARGET_REGISTRY_PATH": "byte-order-mark"}, "json_utf8_invalid"),
+        ({"CI_TARGET_REGISTRY_PATH": "missing"}, "json_read_failed"),
+        ({"CI_STATIC_JOB_RESULTS_JSON": "{}"}, "static_job_results_invalid"),
+        ({"CI_SELECTED_JOBS_JSON": "not-json"}, "gate_input_invalid"),
+    ],
+)
+def test_bootstrap_gate_reports_why_it_rejected_its_input(
+    tmp_path: Path, overrides: dict[str, str], reason: str
+) -> None:
+    (tmp_path / "indented").write_text(
+        json.dumps(json.loads(_REGISTRY_PATH.read_bytes()), indent=2) + "\n", encoding="utf-8"
+    )
+    (tmp_path / "other-final-byte").write_bytes(_REGISTRY_PATH.read_bytes()[:-1] + b" ")
+    (tmp_path / "byte-order-mark").write_bytes(b"\xef\xbb\xbf" + _REGISTRY_PATH.read_bytes())
+    environment = {**_gate_environment(), **overrides}
+    environment["CI_TARGET_REGISTRY_PATH"] = str(
+        _REGISTRY_PATH
+        if "CI_TARGET_REGISTRY_PATH" not in overrides
+        else tmp_path / overrides["CI_TARGET_REGISTRY_PATH"]
+    )
+
+    completed = subprocess.run(
+        ["node", str(_CONTROL_PATH), "validate-gate"],
+        cwd=_REPOSITORY_ROOT,
+        env={**os.environ, **environment},
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+
+    assert completed.returncode == 1
+    assert completed.stdout == f"::error::The aggregate gate rejected its input: {reason}\n"
+    assert completed.stderr == ""
 
 
 def test_bootstrap_gate_rejects_selected_mode_without_a_required_job(
@@ -651,8 +823,10 @@ def _string_sequence(value: object) -> list[str]:
 def _gate_environment() -> dict[str, str]:
     return {
         "CI_PLAN_RESULT": "success",
+        "CI_PLAN_RUN_ATTEMPT": "1",
         "CI_PLAN_VALID": "true",
         "CI_FALLBACK": "false",
+        "CI_RUN_ATTEMPT": "1",
         "CI_SELECTED_JOBS_JSON": '["selected-python-linux"]',
         "CI_STATIC_JOB_RESULTS_JSON": (
             '{"selected-python-linux":"success","selected-python-postgres":"skipped"}'

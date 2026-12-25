@@ -2,20 +2,28 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 
 from ci_coordinator.kernel import utf16_sort_key
-from ci_coordinator.workflow_discovery._validation import is_full_sha1, require_workflow_path
+from ci_coordinator.workflow_discovery._validation import (
+    MAX_REMOTE_REF_BYTES,
+    is_full_sha1,
+    require_text,
+    require_workflow_path,
+)
 from ci_coordinator.workflow_discovery.evidence import Fact, Provenance, Unknown
 from ci_coordinator.workflow_discovery.graph_model import (
     CallEdge,
     CallKind,
     CallStatus,
     GraphAnalysis,
+    call_graph_is_closed,
 )
 from ci_coordinator.workflow_discovery.summary import ParsedWorkflow
 
 _MAX_LOCAL_CALL_DEPTH = 10
+_MAX_UNIQUE_CALLED_WORKFLOWS = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,8 +39,16 @@ class _EdgeDraft:
     provenance: Provenance
 
 
-def analyze_call_graph(workflows: tuple[ParsedWorkflow, ...]) -> GraphAnalysis:
-    paths = frozenset(workflow.summary.path for workflow in workflows)
+def analyze_call_graph(
+    workflows: tuple[ParsedWorkflow, ...],
+    source_paths: Iterable[str],
+) -> GraphAnalysis:
+    # A present source without a parsed workflow has no callable answer.
+    callable_by_path: dict[str, bool | None] = dict.fromkeys(source_paths)
+    callable_by_path.update(
+        (workflow.summary.path, "workflow_call" in (workflow.summary.triggers or ()))
+        for workflow in workflows
+    )
     evidence = _uses_provenance(workflows)
     drafts = [
         _edge_draft(
@@ -40,7 +56,7 @@ def analyze_call_graph(workflows: tuple[ParsedWorkflow, ...]) -> GraphAnalysis:
             job.job_id,
             job.uses,
             job.uses_dynamic,
-            paths,
+            callable_by_path,
             evidence[job.subject_id],
         )
         for workflow in workflows
@@ -54,11 +70,14 @@ def analyze_call_graph(workflows: tuple[ParsedWorkflow, ...]) -> GraphAnalysis:
     }
     cycle_pairs = _cycle_pairs(local_pairs)
     depth_exceeded_pairs = _depth_exceeded_pairs(local_pairs - cycle_pairs)
+    over_limit_callers = _over_limit_callers(drafts)
     classified = [
         replace(draft, status="cycle")
         if (draft.caller_path, draft.target_path) in cycle_pairs
         else replace(draft, status="depth_exceeded")
         if (draft.caller_path, draft.target_path) in depth_exceeded_pairs
+        else replace(draft, status="unique_limit_exceeded")
+        if draft.status in {"remote", "resolved"} and draft.caller_path in over_limit_callers
         else draft
         for draft in drafts
     ]
@@ -82,11 +101,8 @@ def analyze_call_graph(workflows: tuple[ParsedWorkflow, ...]) -> GraphAnalysis:
         )
     )
     facts, unknowns = _graph_evidence(edges)
-    local_graph_closed = all(
-        edge.kind == "remote" or (edge.kind == "local" and edge.status == "resolved")
-        for edge in edges
-    )
-    return GraphAnalysis(edges, facts, unknowns, local_graph_closed)
+    declared_unknowns = (unknown for workflow in workflows for unknown in workflow.unknowns)
+    return GraphAnalysis(edges, facts, unknowns, call_graph_is_closed(edges, declared_unknowns))
 
 
 def _uses_provenance(workflows: tuple[ParsedWorkflow, ...]) -> dict[str, Provenance]:
@@ -106,7 +122,7 @@ def _edge_draft(
     job_id: str,
     uses: str,
     uses_dynamic: bool,
-    paths: frozenset[str],
+    callable_by_path: Mapping[str, bool | None],
     provenance: Provenance,
 ) -> _EdgeDraft:
     if uses_dynamic:
@@ -130,7 +146,7 @@ def _edge_draft(
             job_id,
             uses,
             "local",
-            "resolved" if target in paths else "missing",
+            _local_call_status(target, callable_by_path),
             target,
             None,
             None,
@@ -140,7 +156,7 @@ def _edge_draft(
     parts = coordinate.split("/")
     if (
         separator
-        and remote_ref
+        and _remote_ref_is_admitted(remote_ref)
         and len(parts) == 5
         and all(parts[index] for index in (0, 1, 4))
         and parts[2:4] == [".github", "workflows"]
@@ -158,6 +174,23 @@ def _edge_draft(
             provenance,
         )
     return _EdgeDraft(caller_path, job_id, uses, "unknown", "invalid", None, None, None, provenance)
+
+
+def _local_call_status(target: str, callable_by_path: Mapping[str, bool | None]) -> CallStatus:
+    if target not in callable_by_path:
+        return "missing"
+    is_callable = callable_by_path[target]
+    if is_callable is None:
+        return "not_analyzed"
+    return "resolved" if is_callable else "not_callable"
+
+
+def _remote_ref_is_admitted(value: str) -> bool:
+    try:
+        require_text(value, "remote ref", maximum_bytes=MAX_REMOTE_REF_BYTES)
+    except ValueError:
+        return False
+    return True
 
 
 def _graph_evidence(edges: tuple[CallEdge, ...]) -> tuple[tuple[Fact, ...], tuple[Unknown, ...]]:
@@ -183,7 +216,10 @@ def _graph_evidence(edges: tuple[CallEdge, ...]) -> tuple[tuple[Fact, ...], tupl
             "dynamic": "dynamic_call_target",
             "invalid": "invalid_call_coordinate",
             "missing": "local_call_target_missing",
+            "not_analyzed": "local_call_target_not_analyzed",
+            "not_callable": "local_call_target_not_callable",
             "remote": "remote_call_not_fetched",
+            "unique_limit_exceeded": "unique_called_workflow_limit_exceeded",
         }[edge.status]
         unknowns.append(
             Unknown.create(
@@ -200,6 +236,25 @@ def _graph_evidence(edges: tuple[CallEdge, ...]) -> tuple[tuple[Fact, ...], tupl
         tuple(sorted(facts, key=lambda item: utf16_sort_key(item.fact_id))),
         tuple(sorted(unknowns, key=lambda item: utf16_sort_key(item.unknown_id))),
     )
+
+
+def _over_limit_callers(drafts: list[_EdgeDraft]) -> frozenset[str]:
+    """Return callers whose known call tree already has too many unique workflows to start."""
+    targets: dict[str, set[str]] = {}
+    for draft in drafts:
+        if draft.kind in {"local", "remote"}:
+            targets.setdefault(draft.caller_path, set()).add(draft.target_path or draft.uses)
+    exceeded: set[str] = set()
+    for caller in targets:
+        reached: set[str] = set()
+        pending = [caller]
+        while pending:
+            new = targets.get(pending.pop(), set()) - reached
+            reached |= new
+            pending.extend(new)
+        if len(reached) > _MAX_UNIQUE_CALLED_WORKFLOWS:
+            exceeded.add(caller)
+    return frozenset(exceeded)
 
 
 def _cycle_pairs(edges: set[tuple[str, str]]) -> set[tuple[str, str]]:

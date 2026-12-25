@@ -274,7 +274,7 @@ def _policies() -> tuple[PolicySnapshot, PlanningPolicy]:
     catalog = ValidationCatalog(
         obligations=(
             ValidationObligation(
-                "native", ("**",), ("source",), ("native",), "full", "full", False
+                "native", ("**", _GRAPH), ("source",), ("native",), "full", "full", False
             ),
             ValidationObligation(
                 "utility-config", ("**/*.json",), (), ("utility-config",), "full", "full", True

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ci_coordinator.kernel import utf16_sort_key
+from ci_coordinator.workflow_discovery._validation import is_within_text_bound
 from ci_coordinator.workflow_discovery._yaml_nodes import YamlMapping, YamlNode, node_location
 from ci_coordinator.workflow_discovery.evidence import (
     Criticality,
@@ -60,6 +61,8 @@ class EvidenceBuilder:
         observed_syntax: str | None = None,
     ) -> None:
         self._claim(subject_id, field_name)
+        if observed_syntax is not None and not is_within_text_bound(observed_syntax):
+            observed_syntax = None
         self._unknowns.append(
             Unknown.create(
                 subject_id=subject_id,

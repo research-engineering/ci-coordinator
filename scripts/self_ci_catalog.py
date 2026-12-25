@@ -10,6 +10,7 @@ from ci_coordinator.config_control.planning_projection import (
     project_dynamic_ci_planning,
 )
 from ci_coordinator.kernel import canonical_json
+from ci_coordinator.repo_context.dependency_graph_codec import DEPENDENCY_GRAPH_PATH
 from ci_coordinator.repo_context.freshness import validate_path_pattern
 from ci_coordinator.validation_contract import (
     ExecutableWitness,
@@ -49,6 +50,12 @@ class FamilySettings:
             raise ValueError("family applicability requires canonical admitted paths and omission")
 
 
+# This family runs `self_ci_generate --check`, which rebuilds the committed graph.
+_REQUIRED_SETTINGS = {
+    "repository-quality": FamilySettings(responsibility_paths=("**", DEPENDENCY_GRAPH_PATH))
+}
+
+
 def validation_catalog(
     jobs: dict[str, JsonObject],
     family_settings: Mapping[str, FamilySettings] | None = None,
@@ -65,7 +72,7 @@ def validation_catalog(
     }
     if {job_id for group in groups.values() for job_id in group} != jobs.keys():
         raise ValueError("semantic families do not cover the static execution jobs")
-    settings = {} if family_settings is None else family_settings
+    settings = {**_REQUIRED_SETTINGS, **(family_settings or {})}
     if set(settings) - groups.keys() or any(
         type(row) is not FamilySettings for row in settings.values()
     ):

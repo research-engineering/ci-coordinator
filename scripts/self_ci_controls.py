@@ -200,7 +200,7 @@ def _native_job(job_id: str, source_job: JsonObject, workflow: JsonObject) -> Js
         "needs.plan.outputs.fallback != 'false' || "
         f"contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), '{job_id}')"
     )
-    job["if"] = "${{ always() && " + (ready + " && " if ready else "") + "(" + selected + ") }}"
+    job["if"] = "${{ !cancelled() && " + (ready + " && " if ready else "") + "(" + selected + ") }}"
     if "steps" in job:
         environment = {
             **as_object(workflow.get("env", {}), "source environment"),

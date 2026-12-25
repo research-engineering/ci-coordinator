@@ -10,6 +10,7 @@ from ruamel.yaml.composer import Composer
 from ruamel.yaml.constructor import DuplicateKeyError, SafeConstructor
 from ruamel.yaml.nodes import MappingNode, Node, ScalarNode
 
+from ci_coordinator.kernel.yaml_core_profile import use_yaml_core_profile
 from ci_coordinator.repo_context import parse_workflow_capability, workflow_syntax
 
 _PATH = ".github/workflows/check.yml"
@@ -30,9 +31,9 @@ _GOLDENS = (
     _Golden(
         "",
         "{LIMIT: 1_000, BITS: 0b101}",
-        {"LIMIT": 1000, "BITS": 5},
-        b'{"job":{"env":{"BITS":5,"LIMIT":1000},"if":"always()","runs-on":"Linux"}}',
-        "db108edabb10f61174ea178bb1b6bca186e49185651f600e4cbfe916abc58f5f",
+        {"LIMIT": "1_000", "BITS": "0b101"},
+        b'{"job":{"env":{"BITS":"0b101","LIMIT":"1_000"},"if":"always()","runs-on":"Linux"}}',
+        "8db89d11ebd38530fcafa4881e3d496b375f0369832cd20355f946003c5debfb",
     ),
     _Golden(
         "%YAML 1.2\n---\n",
@@ -67,18 +68,34 @@ _GOLDENS = (
     _Golden(
         "",
         "{<<: {NUM: 7}, BITS: 0b101}",
-        {"NUM": 7, "BITS": 5},
-        b'{"job":{"env":{"BITS":5,"NUM":7},"if":"always()","runs-on":"Linux"}}',
-        "dfde4461df1700a3767d4adb33c2e70493dc6aa763e95a888c302cb10bf1efd3",
+        {"NUM": 7, "BITS": "0b101"},
+        b'{"job":{"env":{"BITS":"0b101","NUM":7},"if":"always()","runs-on":"Linux"}}',
+        "e58a7cb7fce1e7391b023b3f1d374bf7829293a22776d4e2a38f33b27087c6d6",
     ),
     _Golden(
         "",
         "&unused {LIMIT: 1_000}",
-        {"LIMIT": 1000},
-        b'{"job":{"env":{"LIMIT":1000},"if":"always()","runs-on":"Linux"}}',
-        "6be02168226d6f1e6d7e45321d00a6a308bdcba2354529e953359452ae89deeb",
+        {"LIMIT": "1_000"},
+        b'{"job":{"env":{"LIMIT":"1_000"},"if":"always()","runs-on":"Linux"}}',
+        "e5fcacfe62acc931eff929198c28c670a441a1ce0878ca9f5a9e6a8fd64de676",
+    ),
+    _Golden(
+        "",
+        "{API_VERSION: 2022-11-28, SIGN: =, TITLE: tab\tseparated}",
+        {"API_VERSION": "2022-11-28", "SIGN": "=", "TITLE": "tab\tseparated"},
+        b'{"job":{"env":{"API_VERSION":"2022-11-28","SIGN":"=","TITLE":"tab\\tseparated"},'
+        b'"if":"always()","runs-on":"Linux"}}',
+        "150ad923440b9a7b56c306ca0683783d033c72d477449b2887f83b61ccc38110",
     ),
 )
+
+
+def test_unsupported_yaml_version_never_escapes_as_a_library_exception() -> None:
+    content = _content(_GOLDENS[0])
+    assert parse_workflow_capability(content, path=_PATH, revision_sha=_REVISION) is not None
+
+    for malformed in (b"%YAML 1.3\n---\n" + content, b"jobs:\n%YAML 1.3\n---\n"):
+        assert parse_workflow_capability(malformed, path=_PATH, revision_sha=_REVISION) is None
 
 
 def _content(golden: _Golden) -> bytes:
@@ -94,6 +111,7 @@ def _plain_yaml() -> YAML:
     yaml.version = (1, 2)
     yaml.allow_duplicate_keys = False
     yaml.max_depth = 64
+    use_yaml_core_profile(yaml)
     assert yaml.Constructor is SafeConstructor
     return yaml
 
@@ -133,7 +151,16 @@ def _expected_mapping(digest: str) -> dict[str, object]:
 @pytest.mark.parametrize(
     "golden",
     _GOLDENS,
-    ids=["extensions", "yaml12", "yaml11", "quoted-tagged", "numbers", "merge", "anchor"],
+    ids=[
+        "extensions",
+        "yaml12",
+        "yaml11",
+        "quoted-tagged",
+        "numbers",
+        "merge",
+        "anchor",
+        "date-tab",
+    ],
 )
 def test_literal_values_hashes_and_same_library_two_pass_parity(
     golden: _Golden,
@@ -250,11 +277,11 @@ def test_lexical_projection_precedes_real_mapping_mutation(
     [
         (b"    extra: {a: &v scalar, b: *v}\n", "workflow aliases are not admitted"),
         (b"    <<: {continue-on-error: true}\n", "workflow mapping keys must be strings"),
-        (b"    =: harmless\n", "workflow mapping keys must be strings"),
+        (b"    1: harmless\n", "workflow mapping keys must be strings"),
         (b"<<: {env: {ROOT: literal}}\n", "workflow mapping keys must be strings"),
         (b"metadata: !custom value\n", "workflow contains a custom YAML tag"),
     ],
-    ids=["alias", "job-merge", "value-key", "root-merge", "custom-tag"],
+    ids=["alias", "job-merge", "number-key", "root-merge", "custom-tag"],
 )
 def test_original_graph_and_lexical_guards_precede_construction(
     extra: bytes,

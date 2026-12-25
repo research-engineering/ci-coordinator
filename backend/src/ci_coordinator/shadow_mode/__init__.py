@@ -11,6 +11,7 @@ from ci_coordinator.shadow_mode.comparator import (
 )
 from ci_coordinator.shadow_mode.metrics import ShadowMetrics, derive_metrics
 from ci_coordinator.shadow_mode.rollout_evidence import (
+    RepositoryShadowEvidence,
     RolloutEvidenceAssessment,
     RolloutEvidenceProfile,
     RolloutEvidenceState,
@@ -40,6 +41,7 @@ __all__ = [
     "CoverageRelation",
     "FullCiObservation",
     "FullCiResult",
+    "RepositoryShadowEvidence",
     "RolloutEvidenceAssessment",
     "RolloutEvidenceProfile",
     "RolloutEvidenceState",

@@ -230,7 +230,10 @@ function failureState(result: Exclude<WorkflowDiscoveryResult, { readonly kind: 
       };
     case "unavailable":
       return {
-        description: `The trustworthy scan could not be completed (${result.reason}).`,
+        description:
+          result.reason === "report_limit_exceeded"
+            ? "The workflows exceed the supported report size of 256 jobs or 4.5 MiB of evidence. Repeating the scan of this commit cannot succeed."
+            : `The trustworthy scan could not be completed (${result.reason}).`,
         icon: ServerOff,
         title: "Discovery unavailable",
       };

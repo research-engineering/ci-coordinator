@@ -24,6 +24,7 @@ from ci_coordinator.kernel import (
 )
 
 GITHUB_OBJECT_ID_LENGTH = 40
+_MAX_GIT_ENTRY_NAME_BYTES = 256
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,7 +172,7 @@ def decode_git_tree(
         entry = object_or_none(raw_entry)
         if entry is None:
             return None
-        name = canonical_text_or_none(entry.get("path"), maximum_bytes=256)
+        name = _git_entry_name(entry.get("path"))
         mode = canonical_text_or_none(entry.get("mode"), maximum_bytes=6)
         object_type = canonical_text_or_none(entry.get("type"), maximum_bytes=6)
         object_sha = entry.get("sha")
@@ -179,7 +180,6 @@ def decode_git_tree(
         size = None if raw_size is None else non_negative_safe_integer(raw_size)
         if (
             name is None
-            or "/" in name
             or mode not in {"040000", "100644", "100755", "120000", "160000"}
             or object_type not in {"blob", "commit", "tree"}
             or not is_github_object_id(object_sha)
@@ -224,6 +224,17 @@ def decode_git_blob(
     if decoded is None or _git_blob_sha(decoded) != expected_blob_sha:
         return None
     return GitBlob(expected_blob_sha, decoded)
+
+
+def _git_entry_name(value: object) -> str | None:
+    """Admit the exact name of any tree entry; each consumer restricts the names that it selects."""
+    if type(value) is not str or not value or "/" in value or "\0" in value:
+        return None
+    try:
+        size = len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        return None
+    return value if size <= _MAX_GIT_ENTRY_NAME_BYTES else None
 
 
 def _json_object(body: bytes, *, max_json_bytes: int) -> dict[str, object] | None:

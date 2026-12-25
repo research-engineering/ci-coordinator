@@ -37,8 +37,9 @@ does not list repository workflows or depend on the coordinator source
 repository during target CI.
 
 The optional witness-shard test manifest uses the same Git Data reader at the
-exact request head revision. It is not part of adapter identity, but it must be
-a regular blob because its path participates in diff-policy invalidation.
+exact request execution revision, the tree that the shards check out. It is not
+part of adapter identity, but it must be a regular blob because its path
+participates in diff-policy invalidation.
 
 ## 2. Problem
 
@@ -138,9 +139,9 @@ RequiredJobsAdmitted(T, SelectedJobs) :=
       else SelectedJobs
     )
 
-CapacityManifestAdmitted(Head, ManifestPath) :=
-  GitCommitResolvedExactly(Head)
-  and RegularBlobAt(Head, ManifestPath)
+CapacityManifestAdmitted(Execution, ManifestPath) :=
+  GitCommitResolvedExactly(Execution)
+  and RegularBlobAt(Execution, ManifestPath)
   and BoundedManifestBytes
 
 RevisionBoundAdapter(T, F, S) :=
@@ -327,7 +328,7 @@ because that endpoint has no revision parameter and would add non-atomic
 default-branch state to an immutable-revision proof.
 
 For `witness-shards`, the optional test manifest is read independently at the
-exact request `head_sha` through the same Git commit/tree/blob reader. This
+exact request `execution_sha` through the same Git commit/tree/blob reader. This
 adds at most four cold Git reads for its two-segment path. A non-regular,
 missing, excessive, or unavailable manifest withholds selected shards and
 retains the already proved aggregate FullCI fallback. Native job-set workflows
@@ -370,17 +371,18 @@ running outside its request lifetime.
 | Registry hash differs from production admission                                                                                   | FullCI                                                                                              |
 | Provider read is unavailable or incomplete                                                                                        | FullCI                                                                                              |
 | One concurrent adapter read fails                                                                                                 | Cancel and join sibling reads, then FullCI                                                          |
-| Shard manifest is symlinked, special, missing, or unavailable at the exact head                                                   | Target authority retained; selected shards withheld; FullCI                                         |
+| Shard manifest is symlinked, special, missing, or unavailable at the exact execution commit                                       | Target authority retained; selected shards withheld; FullCI                                         |
 | Platform requester OIDC or plan HTTP request is unavailable, non-successful, malformed, or oversized                              | Local FullCI after the call starts                                                                  |
 | Platform reusable workflow cannot be resolved or authorized by GitHub                                                             | Fail closed before local fallback; native validation remains independently runnable during adoption |
 
 No adapter or transport failure is converted into selected success.
 Coordinator-side authentication remains an HTTP boundary; the platform
 requester and target consumer convert every post-resolution non-success outcome
-into local FullCI. A cancelled workflow is not relabelled as FullCI success:
-the always-run gate rejects cancellation. A provider graph-resolution failure
-occurs before target fallback code can run and is therefore reported as a hard
-provider failure, never as successful FullCI.
+into local FullCI. A run cancelled while a required job is unfinished is not
+relabelled as FullCI success: the always-run gate rejects it. A run cancelled
+after every required job succeeded keeps its result. A provider
+graph-resolution failure occurs before target fallback code can run and is
+therefore reported as a hard provider failure, never as successful FullCI.
 
 ## 8. Alternatives
 

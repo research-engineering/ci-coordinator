@@ -12,6 +12,9 @@ const MAX_GITHUB_OUTPUT_UTF16_BYTES = 786_432;
 const MAX_PARALLEL = 256;
 const MAX_PROFILES = 64;
 const MAX_SERVICE_PROFILE_IDS = 16;
+// Linux limits one NAME=value string with its final NUL to 131,072 bytes. The
+// remaining 72 bytes hold the variable name that the target workflow chooses.
+const MAX_SHARD_DOCUMENT_BYTES = 131_000;
 const MAX_SHARDS = 256;
 const MAX_TESTS = 4_096;
 const MAX_TESTS_PER_SHARD = 10_000;
@@ -276,6 +279,7 @@ module.exports = Object.freeze({
   MAX_PARALLEL,
   MAX_PROFILES,
   MAX_SERVICE_PROFILE_IDS,
+  MAX_SHARD_DOCUMENT_BYTES,
   MAX_SHARDS,
   MAX_TESTS,
   MAX_TESTS_PER_SHARD,
@@ -288,6 +292,7 @@ module.exports = Object.freeze({
   failClosed,
   finish,
   hasExactKeys,
+  oneLine,
   readJson,
   readPlanTrustRoot,
   reject,

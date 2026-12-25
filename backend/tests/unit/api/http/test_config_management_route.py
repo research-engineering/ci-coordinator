@@ -150,6 +150,28 @@ def test_validation_route_uses_real_process_admission_without_lexical_hash_alias
     assert use_case.rollback_commands == []
 
 
+def test_validation_route_projects_an_unsupported_yaml_version_as_a_typed_diagnostic() -> None:
+    async def admit(raw_source: bytes, source_format: PolicySourceFormat) -> PolicyAdmissionResult:
+        return admit_policy_document(raw_source, source_format)
+
+    service = ConfigAdmissionService(authorizer=_ScopeAuthorizer(), policy_admission=admit)
+    use_case = _UseCase(
+        ConfigRegistrationOutcome("unavailable"), ConfigActivationOutcome("unavailable")
+    )
+    with _client("operator", use_case, admission=service) as client:
+        response = client.post(
+            "/api/v1/config/validations",
+            json={
+                "schemaVersion": "ci-config-epoch-validation/v1",
+                "sourceFormat": "yaml-1.2",
+                "source": "%YAML 1.3\n---\n" + CONFIG_SOURCE.decode("utf-8"),
+            },
+        )
+
+    assert response.status_code == 422
+    assert [item["code"] for item in response.json()["diagnostics"]] == ["parse.invalid_syntax"]
+
+
 def test_validation_auth_rejection_never_reaches_process_admission() -> None:
     authorizer = _ScopeAuthorizer()
 

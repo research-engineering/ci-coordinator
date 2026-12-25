@@ -81,9 +81,11 @@ OmissionValid(C, P, m) :=
   CurrentProofCoordinates(C, P, m.proof)
   and m.requiredWitnessIds = P.catalog[m.id].requiredWitnessIds
   and P.catalog[m.id].omitAllowed
+  and some obligation c of P.catalog owns the dependency-graph path and not c.omitAllowed
   and C has no FullCI-invalidating fact
   and no changed path is unknown
   and no global-risk path changed
+  and some graph node of C lies in ResponsibilityPaths(m) or ResponsibilityRisks(m)
   and ImpactedPaths(C) does not intersect ResponsibilityPaths(m)
   and ImpactedRisks(C) does not intersect ResponsibilityRisks(m)
 
@@ -94,9 +96,17 @@ SelectiveAdmitted(C, P, plan) :=
   and CompletePartition(O, S, M)
   and SelectedExact(P, S)
   and ExactWitnessClosure(P.catalog, S, plan.selectedWitnesses)
+  and no changed path is unknown
+  and no global-risk path changed
   and forall m in M: OmissionValid(C, P, m)
   and EvidenceClassifiesExactlyOnce(O, S, M)
 ```
+
+The unknown-path and global-risk conjuncts also apply when `M` is empty. A
+global-risk change runs every check at full depth, which default-depth selection
+does not provide. For a plan without omissions this is an expected escalation, not
+a planner defect, so its rejection reason is `global_risk_changed` instead of
+`omission_proof_mismatch`.
 
 The verifier does not require `S` to be the smallest safe set. Selecting an
 additional obligation is conservative. It does require every omission to be
@@ -154,8 +164,27 @@ later read. Verification computes graph closure once and reuses it for every
 omission:
 
 ```text
-O(V + E + sum(|responsibilityPaths(o)| * |impactedPaths|))
+O(V + E + sum(|responsibilityPaths(o)| * (|impactedPaths| + V)))
 ```
+
+The `V` term is the known-surface predicate. Each pass parses a pattern once and
+rejects most paths by a literal prefix, suffix or containment test before running
+the path automaton.
+
+This expression describes growth, not a bound. The policy and the graph are each
+bounded, but their product is not, and the event loop cannot interrupt the
+comparison. Planning, verification and graph invalidation therefore each spend at
+most 4,000,000 matching steps:
+
+```text
+MatchingSteps(pass) > 4_000_000 => FullCI
+```
+
+The limit covers a change that affects 3,000 files under 240 patterns. Only the
+decision spends it: counting omitted checks with an unmatched responsibility path
+happens after verification with a separate limit of the same size. A
+deterministic limit in the same process was chosen over a worker process because
+transferring a large graph would itself occupy the event loop.
 
 It does not perform one planner replay per omission and does not repeatedly
 serialize the catalog. This removes the prior cubic amplification without
@@ -187,7 +216,7 @@ become stale without violating constructor admission.
 The 2026-09-25 intake distinguishes structural graph validity from authority:
 an internally valid graph supplied by the candidate cannot certify removal of
 its own dependency edges. Repository context now requires unchanged exact
-base/head graph bytes and independently rejects a graph path change. Missing
+base/head/execution graph bytes and independently rejects a graph path change. Missing
 baseline, provider failure or unequal bytes produces a FullCI-invalidating
 context. Artifact-owned invalidators remain additional restrictions.
 
@@ -196,13 +225,23 @@ GraphEligible := CompleteDiff
   and GraphPathNotChanged
   and BaseGraphBytesPresent
   and HeadGraphBytes = BaseGraphBytes
+  and ExecutionGraphBytes = HeadGraphBytes
   and ExistingGraphAdmission
 
 GraphEligible !=> DependencyClosureComplete
 ```
 
 This is a bounded repair of candidate-controlled replacement, not a claim that
-an unchanged graph knows every dependency. Copying the candidate's graph into
+an unchanged graph knows every dependency. In particular, an earlier change can
+add a dependency without rebuilding the graph; all three commits then carry the
+same outdated bytes. The coordinator does not compile target languages, so the
+target owns that comparison: an omission is admitted only when the policy has a
+non-omittable obligation that names the graph path, and its check rebuilds the
+graph on the executed tree. The omission and its counter-check share one gate.
+Recording source identities inside the graph was rejected, because every merge
+would then need a further commit that refreshes the graph.
+
+Copying the candidate's graph into
 a provenance wrapper does not fix the issue. Loading only a baseline graph
 would hide new unknown paths unless separately revalidated. Recomputing every
 language's dependency graph in the coordinator would add an unqualified compiler

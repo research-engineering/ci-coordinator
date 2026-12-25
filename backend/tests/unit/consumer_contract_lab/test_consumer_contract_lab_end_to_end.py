@@ -332,6 +332,7 @@ def test_cli_rejects_source_epoch_mutations(
         "gate-signal",
         "plan-control",
         "plan-request-ref",
+        "profile-event",
         "workflow-closure",
     ],
 )
@@ -753,10 +754,12 @@ def _build_epoch(
         bootstrap_source = bootstrap_path.read_text()
         admission = "            assert_lifetime_running()\n            yield scope"
         assert bootstrap_source.count(admission) == 1
+        # The image imports the same receiver; only the launcher runs it as a program.
         observer = (
             f"            marker=Path({str(lifecycle_probe.with_suffix('.bootstrap'))!r})\n"
             "            info=os.fstat(scope.reader)\n"
-            "            marker.write_text(json.dumps([info.st_dev,info.st_ino]))\n"
+            "            if __name__ == '__main__':\n"
+            "                marker.write_text(json.dumps([info.st_dev,info.st_ino]))\n"
         )
         bootstrap_path.write_text(
             bootstrap_source.replace(
@@ -949,7 +952,16 @@ def _reseal_workflow_authority_mutation(epoch: _LabEpoch, mutation: str) -> None
             key=lambda item: item["path"].encode("utf-16-be")
         )
     else:
+        if mutation == "profile-event":
+            # The control plane stays consistent; only the profile event has no trigger.
+            trigger = b"  pull_request:\n    types: [opened, reopened, synchronize, edited]\n"
+            assert workflow.count(trigger) == 1
+            workflow = workflow.replace(trigger, b"")
         replacements = {
+            "profile-event": (
+                b"(github.event_name == 'pull_request' || github.event_name == 'push' ||",
+                b"(github.event_name == 'push' ||",
+            ),
             "execution-topology": (
                 b"    needs: [lint, plan]\n",
                 b"    needs: plan\n",

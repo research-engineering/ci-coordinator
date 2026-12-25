@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Final
 
+from ci_coordinator.execution_orchestration import (
+    SHORTEST_JOB_LIMIT_MINUTES,
+    FullCiJobLimits,
+    ProviderSignal,
+    TargetExecutionRegistry,
+)
 from ci_coordinator.integrations.github._routes import GitHubRepository
 from ci_coordinator.integrations.github.adapter_snapshot import GitHubAdapterSnapshotLoader
 from ci_coordinator.integrations.github.app_transport_profile import GITHUB_API_VERSION
@@ -18,6 +23,7 @@ from ci_coordinator.integrations.github.workflow_discovery_decoding import (
 )
 from ci_coordinator.kernel import utf16_sort_key
 from ci_coordinator.plan_issuance import PlanRequest
+from ci_coordinator.repo_context.workflow_inventory import ProviderWorkflowInventory
 from ci_coordinator.runner_capacity import (
     MAX_TEST_MANIFEST_BYTES,
     TrustedCapacityManifest,
@@ -45,23 +51,18 @@ class GitHubCapacityInputsProvider:
             raise TypeError("capacity context requires exact request and authority revision")
         if not is_github_object_id(execution_authority_sha):
             return None
-        try:
-            transport = self._transport_factory.for_installation(
-                request.installation_id, repository_id=request.repository_id
-            )
-            git_client = WorkflowDiscoveryClient(
-                transport,
-                api_version=GITHUB_API_VERSION,
-            )
-            repository = GitHubRepository(request.owner, request.repository)
-            snapshot = await GitHubAdapterSnapshotLoader(git_client).load(
-                repository,
-                revision_sha=execution_authority_sha,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            return None
+        transport = self._transport_factory.for_installation(
+            request.installation_id, repository_id=request.repository_id
+        )
+        git_client = WorkflowDiscoveryClient(
+            transport,
+            api_version=GITHUB_API_VERSION,
+        )
+        repository = GitHubRepository(request.owner, request.repository)
+        snapshot = await GitHubAdapterSnapshotLoader(git_client).load(
+            repository,
+            revision_sha=execution_authority_sha,
+        )
         if snapshot is None:
             return None
         registry = snapshot.registry
@@ -113,24 +114,24 @@ class GitHubCapacityInputsProvider:
         ):
             return None
         selectors = bind_capacity_class_selectors(registry, inventory)
+        native_jobs = _named_native_jobs(registry, inventory)
+        full_ci_job_limits = _full_ci_job_limits(registry, inventory)
         target_only = TrustedExecutionInputs(
             target_registry=registry,
             capacity_manifest=None,
             capacity_selectors=selectors,
+            native_jobs=native_jobs,
+            full_ci_job_limits=full_ci_job_limits,
         )
         if all(workflow.execution_kind == "native-job-set" for workflow in registry.workflows):
             return target_only
-        try:
-            manifest_content = await GitHubGitSnapshotReader(git_client).regular_file(
-                repository,
-                revision_sha=request.head_sha,
-                path=CAPACITY_MANIFEST_PATH,
-                maximum_bytes=MAX_TEST_MANIFEST_BYTES,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            return target_only
+        # Shards run on the executed tree, which may hold tests the head does not.
+        manifest_content = await GitHubGitSnapshotReader(git_client).regular_file(
+            repository,
+            revision_sha=request.execution_sha,
+            path=CAPACITY_MANIFEST_PATH,
+            maximum_bytes=MAX_TEST_MANIFEST_BYTES,
+        )
         if manifest_content is None:
             return target_only
         manifest = parse_test_manifest(manifest_content)
@@ -143,4 +144,64 @@ class GitHubCapacityInputsProvider:
                 duration_history=manifest.duration_history,
             ),
             capacity_selectors=selectors,
+            native_jobs=native_jobs,
+            full_ci_job_limits=full_ci_job_limits,
         )
+
+
+def _named_native_jobs(
+    registry: TargetExecutionRegistry,
+    inventory: ProviderWorkflowInventory,
+) -> tuple[ProviderSignal, ...]:
+    """Project the jobs whose provider name is fixed by the admitted workflow revision."""
+    names = {item.path: dict(item.provider_job_names) for item in inventory.revision_capabilities}
+    return tuple(
+        ProviderSignal.declared_native(
+            workflow_path=workflow.workflow_path,
+            job_id=job_id,
+            job_name=names[workflow.workflow_path][job_id],
+        )
+        for workflow in registry.workflows
+        if workflow.execution_kind == "native-job-set"
+        for job_id in workflow.execution_job_ids
+        if job_id in names[workflow.workflow_path]
+    )
+
+
+def _full_ci_job_limits(
+    registry: TargetExecutionRegistry,
+    inventory: ProviderWorkflowInventory,
+) -> tuple[tuple[str, FullCiJobLimits], ...]:
+    """Project when the provider stops each job that a FullCI run of a workflow executes."""
+    capabilities = {item.path: item for item in inventory.revision_capabilities}
+    projected: list[tuple[str, FullCiJobLimits]] = []
+    for workflow in registry.workflows:
+        capability = capabilities[workflow.workflow_path]
+        names = dict(capability.provider_job_names)
+        limits = dict(capability.job_timeout_minutes)
+        executed = (
+            workflow.execution_job_ids
+            if workflow.fallback_job_id is None
+            else (workflow.fallback_job_id,)
+        )
+        # One job with a hidden limit hides the limit of every job that shares its name.
+        hidden = {names.get(job_id) for job_id in executed if job_id not in limits}
+        named: dict[str, int] = {}
+        others: list[int] = []
+        for job_id in executed:
+            name = names.get(job_id)
+            minutes = limits.get(job_id, SHORTEST_JOB_LIMIT_MINUTES)
+            if name is None or name in hidden:
+                others.append(minutes)
+                continue
+            named[name] = min(minutes, named.get(name, minutes))
+        projected.append(
+            (
+                workflow.workflow_path,
+                FullCiJobLimits(
+                    named=tuple(sorted(named.items(), key=lambda item: utf16_sort_key(item[0]))),
+                    other_minutes=min(others, default=None),
+                ),
+            )
+        )
+    return tuple(projected)

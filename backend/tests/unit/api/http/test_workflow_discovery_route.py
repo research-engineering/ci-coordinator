@@ -25,10 +25,10 @@ from ci_coordinator.workflow_discovery import (
     WorkflowDiscoveryForbidden,
     WorkflowDiscoveryInvalidRequest,
     WorkflowDiscoveryOutcome,
-    WorkflowDiscoveryService,
     WorkflowDiscoveryUnavailable,
     WorkflowDiscoveryUseCase,
     WorkflowSource,
+    analyze_workflow_snapshot,
 )
 from ci_coordinator.workflow_discovery.source import git_blob_sha1
 
@@ -99,6 +99,35 @@ def test_route_preserves_historical_inventory_without_reviewable_policy() -> Non
     assert proposal["policySource"] is None
     assert proposal["blockers"] == ["default_branch_head_unproven"]
     assert use_case.calls == [(ACTOR, SCOPE, REVISION)]
+
+
+def test_supported_job_count_is_served_within_the_browser_transport_bound() -> None:
+    response = _client("operator", _AnalyzedDocuments(_ordinary_workflows(256))).get(
+        "/api/v1/workbench/repositories/1/2/workflow-discovery"
+    )
+
+    assert response.status_code == 200
+    assert sum(len(workflow["jobs"]) for workflow in response.json()["workflows"]) == 256
+    assert len(response.content) <= 5 * 1024 * 1024
+
+
+def test_job_beyond_the_supported_count_is_a_typed_limit_failure() -> None:
+    response = _client(
+        "operator", _AnalyzedDocuments(_ordinary_workflows(257, steps_per_job=1))
+    ).get("/api/v1/workbench/repositories/1/2/workflow-discovery")
+
+    assert (response.status_code, response.json()["error"]) == (503, "report_limit_exceeded")
+
+
+def test_evidence_beyond_the_report_byte_bound_is_a_typed_limit_failure() -> None:
+    steps = f"      - uses: {'a' * 4_000}\n" * 60
+    documents = (f"on: push\njobs:\n  test:\n    steps:\n{steps}",) * 11
+
+    outcome = asyncio.run(
+        _AnalyzedDocuments(documents)(actor="operator", scope=SCOPE, revision=REVISION)
+    )
+
+    assert outcome == WorkflowDiscoveryUnavailable("report_limit_exceeded")
 
 
 def test_authentication_and_revision_admission_precede_use_case() -> None:
@@ -195,43 +224,12 @@ def _completed(*, revision: str | None = None) -> WorkflowDiscoveryCompleted:
         b"name: CI\non:\n  push:\n  workflow_dispatch:\njobs:\n"
         b"  test:\n    name: Full CI\n    steps:\n      - run: pytest\n"
     )
-    ci_source = WorkflowSource(
-        ".github/workflows/ci.yml",
-        git_blob_sha1(ci_content),
-        len(ci_content),
-        ci_content,
-    )
     reusable_content = (
         b"name: Reuse\non: workflow_call\njobs:\n  call:\n"
         b"    uses: example/shared/.github/workflows/python.yml@main\n"
     )
-    reusable_source = WorkflowSource(
-        ".github/workflows/reuse.yml",
-        git_blob_sha1(reusable_content),
-        len(reusable_content),
-        reusable_content,
-    )
-    snapshot = RepositoryWorkflowSnapshot.create(
-        repository=RepositoryIdentity(SCOPE, "example", "repo", "master"),
-        revision=REVISION,
-        sources=(ci_source, reusable_source),
-    )
-
-    class _Allow:
-        async def allows_scope(self, *, actor: str, scope: RepositoryScope) -> bool:
-            return True
-
-    class _Read:
-        async def read(
-            self,
-            *,
-            scope: RepositoryScope,
-            revision: str | None,
-        ) -> RepositoryWorkflowSnapshot:
-            return snapshot
-
     outcome = asyncio.run(
-        WorkflowDiscoveryService(authorizer=_Allow(), reader=_Read())(
+        _AnalyzedDocuments((ci_content.decode(), reusable_content.decode()))(
             actor="operator",
             scope=SCOPE,
             revision=revision,
@@ -240,3 +238,46 @@ def _completed(*, revision: str | None = None) -> WorkflowDiscoveryCompleted:
     if not isinstance(outcome, WorkflowDiscoveryCompleted):
         raise AssertionError("fixture must produce completed workflow discovery")
     return outcome
+
+
+def _ordinary_workflows(job_count: int, *, steps_per_job: int = 5) -> tuple[str, ...]:
+    jobs_per_file = 5
+    steps = "".join(
+        f"      - name: Step {step}\n        run: make {step}\n" for step in range(steps_per_job)
+    )
+    return tuple(
+        f"name: Workflow {first}\non:\n  pull_request:\njobs:\n"
+        + "".join(
+            f"  job-{job}:\n    name: Job {job}\n    runs-on: ubuntu-latest\n    steps:\n{steps}"
+            for job in range(first, min(first + jobs_per_file, job_count))
+        )
+        for first in range(0, job_count, jobs_per_file)
+    )
+
+
+@dataclass(frozen=True)
+class _AnalyzedDocuments:
+    documents: tuple[str, ...]
+
+    async def __call__(
+        self,
+        *,
+        actor: str,
+        scope: RepositoryScope,
+        revision: str | None,
+    ) -> WorkflowDiscoveryOutcome:
+        contents = tuple(document.encode() for document in self.documents)
+        snapshot = RepositoryWorkflowSnapshot.create(
+            repository=RepositoryIdentity(SCOPE, "example", "repo", "master"),
+            revision=REVISION,
+            sources=tuple(
+                WorkflowSource(
+                    f".github/workflows/workflow-{index:02}.yml",
+                    git_blob_sha1(content),
+                    len(content),
+                    content,
+                )
+                for index, content in enumerate(contents)
+            ),
+        )
+        return analyze_workflow_snapshot(snapshot, revision is None)

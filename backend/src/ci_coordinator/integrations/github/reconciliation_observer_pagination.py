@@ -8,11 +8,14 @@ from urllib.parse import parse_qsl, urlsplit
 from ci_coordinator.integrations.github._routes import repository_path_matches
 from ci_coordinator.integrations.github.app_transport_profile import GITHUB_API_BASE_URL
 from ci_coordinator.integrations.github.contracts import (
+    GitHubOutcome,
     GitHubPaginationEvidence,
     GitHubQueryParameter,
+    GitHubUnavailable,
 )
 
 JOBS_PAGE_SIZE: Final = 100
+REDUCED_JOBS_PAGE_SIZE: Final = 25
 _MAX_NEXT_PAGE_URL_BYTES: Final = 2_048
 
 
@@ -24,6 +27,18 @@ def terminal_pagination(pagination: GitHubPaginationEvidence) -> bool:
         and pagination.pages_observed == 1
         and pagination.next_page is None
         and pagination.termination in {"not_paginated", "exhausted"}
+    )
+
+
+def page_exceeded_provider_capacity(outcome: GitHubOutcome) -> bool:
+    """Return whether the provider ran out of time or failed, so a smaller page may succeed."""
+    if not isinstance(outcome, GitHubUnavailable):
+        return False
+    failure = outcome.failure
+    return failure.kind == "timeout" or (
+        failure.kind == "non_success"
+        and failure.response is not None
+        and failure.response.status >= 500
     )
 
 

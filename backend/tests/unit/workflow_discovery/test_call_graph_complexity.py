@@ -68,7 +68,8 @@ def test_public_analysis_preserves_depth_and_evidence_for_layered_workflows() ->
         assert isinstance(parsed, ParsedWorkflow)
         workflows.append(parsed)
 
-    result = analyze_call_graph(tuple(workflows))
+    source_paths = tuple(workflow.summary.path for workflow in workflows)
+    result = analyze_call_graph(tuple(workflows), source_paths)
 
     assert len(result.edges) == len(pairs) == 124
     assert {edge.status for edge in result.edges} == {"depth_exceeded"}
@@ -76,7 +77,7 @@ def test_public_analysis_preserves_depth_and_evidence_for_layered_workflows() ->
     assert len(result.unknowns) == 124
     assert result.facts == ()
     assert result.local_graph_closed is False
-    assert result == analyze_call_graph(tuple(reversed(workflows)))
+    assert result == analyze_call_graph(tuple(reversed(workflows)), source_paths)
 
 
 def _layered_pairs(layers: int) -> set[tuple[str, str]]:

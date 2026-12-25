@@ -6,8 +6,9 @@ from typing import Literal
 from ci_coordinator.kernel import hash_object, utf16_sort_key
 from ci_coordinator.repo_context.diff_model import DiffContext, RepositoryEpoch
 from ci_coordinator.repo_context.freshness import (
+    PathMatchLimitExceeded,
+    PathPatternMatcher,
     is_safe_relative_path,
-    matches_path_pattern,
     validate_path_pattern,
 )
 from ci_coordinator.repo_context.planning_input import PolicySnapshot
@@ -195,11 +196,7 @@ def _freshness_reasons(
     invalidators = _sorted_unique(provenance.invalidates_when_changed)
     if any(validate_path_pattern(pattern) is not None for pattern in invalidators):
         reasons.add("graph_invalidator_pattern_invalid")
-    elif any(
-        matches_path_pattern(pattern, path)
-        for pattern in invalidators
-        for path in diff.changed_paths
-    ):
+    elif _may_match_any(invalidators, diff.changed_paths):
         reasons.add("graph_invalidated_by_diff")
 
     node_paths = tuple(node.path for node in nodes)
@@ -220,6 +217,16 @@ def _freshness_reasons(
     if any(validate_path_pattern(pattern) is not None for pattern in artifact_global_risk_paths):
         reasons.add("invalid_global_risk_path")
     return reasons
+
+
+def _may_match_any(patterns: tuple[str, ...], paths: tuple[str, ...]) -> bool:
+    """Treat a comparison above the matching work limit as a match."""
+
+    matcher = PathPatternMatcher()
+    try:
+        return any(next(matcher.matches(pattern, paths), None) is not None for pattern in patterns)
+    except PathMatchLimitExceeded:
+        return True
 
 
 def _graph_context_hash(

@@ -35,10 +35,12 @@ from scripts.self_ci_source import (
     read_regular,
     workflow_value,
 )
+from workflow_condition_support import evaluate_job_conditions
 
 from ci_coordinator.config_control import ValidatedEpochDraft, admit_policy_document
 from ci_coordinator.config_control.planning_projection import project_dynamic_ci_planning
 from ci_coordinator.execution_orchestration import parse_target_execution_registry
+from ci_coordinator.repo_context.dependency_graph_codec import DEPENDENCY_GRAPH_PATH
 from ci_coordinator.target_artifacts.renderer import render_target_artifacts
 from ci_coordinator.target_artifacts.source_codec import parse_target_artifacts_source
 
@@ -338,6 +340,25 @@ def test_coverage_and_requester_helpers_cannot_be_independent_obligations(
     )
 
 
+def test_repository_quality_is_the_required_check_of_the_committed_graph(
+    self_ci_artifacts: SelfCiArtifacts,
+) -> None:
+    owners = [
+        item
+        for item in self_ci_artifacts.catalog.obligations
+        if DEPENDENCY_GRAPH_PATH in item.responsibility_paths
+    ]
+    assert [(item.obligation_id, item.omit_allowed) for item in owners] == [
+        ("repository-quality", False)
+    ]
+    assert owners[0].required_witness_ids == ("repository-quality",)
+    workflow = workflow_value(self_ci_artifacts.outputs[WORKFLOW_PATH], WORKFLOW_PATH)
+    assert any(
+        "scripts.self_ci_generate --check" in step.get("run", "")
+        for step in workflow["jobs"]["repository-quality"]["steps"]
+    )
+
+
 def test_control_template_drift_cannot_redefine_the_runtime_gate() -> None:
     native = admit_native_source(read_regular(ROOT, NATIVE_PATH))
     template = workflow_value(
@@ -411,6 +432,32 @@ def test_source_inventory_binds_native_aggregate_and_every_generator_input(
     assert {row["path"] for row in inventory["sourceInputs"]} == result.inputs.keys()
 
 
+def test_generated_execution_follows_the_plan_and_stops_with_the_cancelled_run(
+    self_ci_artifacts: SelfCiArtifacts,
+) -> None:
+    result = self_ci_artifacts
+    jobs = workflow_value(result.outputs[WORKFLOW_PATH], WORKFLOW_PATH)["jobs"]
+    registry = json.loads(result.outputs[".ci-coordinator/execution-registry.v1.json"])
+    execution = [row["jobId"] for row in registry["workflows"][0]["executionJobs"]]
+    selected = {
+        "plan_valid": "true",
+        "fallback": "false",
+        "selected_jobs": json.dumps(execution[:1]),
+    }
+
+    for plan_result in ("success", "failure", "skipped", "cancelled"):
+        assert evaluate_job_conditions(
+            jobs, execution, cancelled=False, plan_result=plan_result
+        ) == dict.fromkeys(execution, True)
+        for plan_outputs in ({}, {"fallback": "true"}, selected):
+            assert evaluate_job_conditions(
+                jobs, execution, cancelled=True, plan_result=plan_result, plan_outputs=plan_outputs
+            ) == dict.fromkeys(execution, False)
+    assert evaluate_job_conditions(
+        jobs, execution, cancelled=False, plan_result="success", plan_outputs=selected
+    ) == {job_id: job_id == execution[0] for job_id in execution}
+
+
 def test_generated_gate_requires_complete_fallback_or_closed_selected_results(
     tmp_path: Path,
     self_ci_artifacts: SelfCiArtifacts,
@@ -460,8 +507,10 @@ def test_generated_gate_requires_complete_fallback_or_closed_selected_results(
     environment.update(
         {
             "CI_PLAN_RESULT": "success",
+            "CI_PLAN_RUN_ATTEMPT": "1",
             "CI_PLAN_VALID": "true",
             "CI_FALLBACK": "false",
+            "CI_RUN_ATTEMPT": "1",
             "CI_SELECTED_JOBS_JSON": json.dumps(selected),
         }
     )
@@ -469,6 +518,9 @@ def test_generated_gate_requires_complete_fallback_or_closed_selected_results(
         job_id: "success" if job_id in selected else "skipped" for job_id in job_ids
     }
     assert run(selected_outcomes) == 0
+    environment["CI_RUN_ATTEMPT"] = "2"
+    assert run(selected_outcomes) != 0
+    environment["CI_RUN_ATTEMPT"] = "1"
     assert run(selected_outcomes | {"postgres-witness": "skipped"}) != 0
     environment["CI_SELECTED_JOBS_JSON"] = json.dumps(
         [job_id for job_id in selected if job_id != "native-test-shards"]

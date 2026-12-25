@@ -11,7 +11,7 @@ const MAX_TEXT_BYTES = 4_096;
 const MAX_WORKFLOW_PATH_BYTES = 512;
 const MAX_WORKFLOW_FILES = 64;
 const MAX_WORKFLOW_FILE_BYTES = 262_144;
-const MAX_REPORT_JOBS = 1_024;
+const MAX_REPORT_JOBS = 256;
 const MAX_CALL_EDGES = 4_096;
 const MAX_EVIDENCE_ITEMS = 32_768;
 const MAX_COLLECTION_ITEMS = 20_000;
@@ -24,8 +24,8 @@ const nonNegativeInteger = z.number().int().min(0).max(MAX_SAFE_INTEGER);
 const identifier = boundedText(128);
 const text = boundedText(MAX_TEXT_BYTES);
 const nullableText = text.nullable();
-// The server reports an empty `if` as declared syntax, apart from an absent one.
-const condition = boundedText(MAX_TEXT_BYTES, true).nullable();
+// Declared text keeps an empty value apart from an absent one.
+const declaredText = boundedText(MAX_TEXT_BYTES, true).nullable();
 const workflowPath = boundedText(MAX_WORKFLOW_PATH_BYTES).refine(
   (value) => /^\.github\/workflows\/[^/]*\.(?:yml|yaml)$/.test(value),
   "workflow path is not admitted",
@@ -94,10 +94,10 @@ const matrixDimension = z.strictObject({
 });
 const step = z
   .strictObject({
-    condition,
+    condition: declaredText,
     hasRun: z.boolean(),
     index: nonNegativeInteger,
-    name: nullableText,
+    name: declaredText,
     uses: nullableText,
     usesDynamic: z.boolean(),
   })
@@ -110,11 +110,11 @@ const step = z
 const job = z
   .strictObject({
     concurrency: concurrency.nullable(),
-    condition,
+    condition: declaredText,
     environment: nullableText,
     jobId: boundedText(128),
     matrix: canonicalObjects(matrixDimension, (entry) => entry.name).nullable(),
-    name: nullableText,
+    name: declaredText,
     needs: canonicalTextArray().nullable(),
     permissions: permissions.nullable(),
     providerSignalName: nullableText,
@@ -139,7 +139,7 @@ const job = z
 const workflow = z.strictObject({
   concurrency: concurrency.nullable(),
   jobs: canonicalObjects(job, (entry) => entry.jobId, MAX_REPORT_JOBS),
-  name: nullableText,
+  name: declaredText,
   path: workflowPath,
   permissions: permissions.nullable(),
   staticSecretNames: canonicalTextArray().nullable(),
@@ -160,7 +160,7 @@ const unknown = z.strictObject({
   category,
   criticality,
   field: identifier,
-  observedSyntax: nullableText,
+  observedSyntax: declaredText,
   provenance,
   reason: identifier,
   subjectId: boundedText(128),
@@ -178,11 +178,14 @@ const callEdge = z
     status: z.enum([
       "resolved",
       "missing",
+      "not_analyzed",
+      "not_callable",
       "remote",
       "dynamic",
       "invalid",
       "cycle",
       "depth_exceeded",
+      "unique_limit_exceeded",
     ]),
     targetPath: workflowPath.nullable(),
     uses: text,
@@ -447,11 +450,12 @@ export const workflowDiscoverySchema: z.ZodType<WorkflowDiscoveryReport> = z
     ) {
       context.addIssue({ code: "custom", message: "call graph is not closed over job uses" });
     }
-    const expectedGraphClosed = value.callEdges.every(
-      (entry) => entry.kind === "remote" || (entry.kind === "local" && entry.status === "resolved"),
-    );
+    // A declared `uses` value that evidence cannot retain is an unknown without a call edge.
+    const expectedGraphClosed =
+      value.callEdges.every((entry) => entry.status === "remote" || entry.status === "resolved") &&
+      value.unknowns.every((entry) => entry.field !== "job.uses");
     if (value.localGraphClosed !== expectedGraphClosed) {
-      context.addIssue({ code: "custom", message: "local graph closure contradicts its edges" });
+      context.addIssue({ code: "custom", message: "local graph closure contradicts its calls" });
     }
     const provenanceRecords = [
       ...value.facts.map((entry) => entry.provenance),

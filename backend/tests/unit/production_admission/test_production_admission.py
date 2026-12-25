@@ -17,7 +17,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 from production_admission_support import synthetic_relation_binding
 
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.kernel import FixedClock, canonical_json
+from ci_coordinator.kernel import Clock, FixedClock, canonical_json
 from ci_coordinator.production_admission import (
     MAX_PRODUCTION_ADMISSION_BYTES,
     PRODUCTION_ADMISSION_ALGORITHM,
@@ -40,6 +40,8 @@ from ci_coordinator.production_admission import (
     production_admission_subject_digest,
     read_production_admission_file,
 )
+from ci_coordinator.production_admission.limits import MAX_PRODUCTION_ADMISSION_SCOPES
+from ci_coordinator.runtime_settings.contracts import MAX_ENFORCEMENT_SCOPE_COUNT
 
 NOW = datetime(2026, 7, 17, 12, tzinfo=UTC)
 ARTIFACT = "sha256:" + "a" * 64
@@ -48,6 +50,24 @@ SOURCE_COMMIT = "c" * 40
 ROLLOUT_PROFILE = "d" * 64
 SCOPE = RepositoryScope(101, 201)
 WORKFLOW_REF = "example/repository/.github/workflows/ci.yml@refs/heads/master"
+ISSUED_AT = NOW - timedelta(minutes=1)
+EVIDENCE_CLASSES = (
+    "deployment",
+    "fullCiFallback",
+    "ownerApproval",
+    "provider",
+    "rollback",
+    "shadow",
+    "stableGate",
+)
+
+
+class _MovableClock:
+    def __init__(self, instant: datetime) -> None:
+        self.instant = instant
+
+    def now(self) -> datetime:
+        return self.instant
 
 
 def test_verified_receipt_mints_only_exact_subject_authority() -> None:
@@ -111,6 +131,35 @@ def test_signed_receipt_satisfies_the_packaged_normative_schema() -> None:
         json.loads(_envelope(_receipt(), key))
     )
     assert packaged.read_bytes() == normative.read_bytes()
+
+
+def test_declared_scope_limit_is_the_largest_count_that_fits_the_envelope() -> None:
+    schema = json.loads(
+        files("ci_coordinator.production_admission.resources")
+        .joinpath("production-admission-envelope.schema.v2.json")
+        .read_bytes()
+    )
+    validator = Draft202012Validator(schema, format_checker=FormatChecker())
+    key = Ed25519PrivateKey.generate()
+    largest, excessive = (
+        _envelope(_shortest_receipt(count), key, key_id="k")
+        for count in (MAX_PRODUCTION_ADMISSION_SCOPES, MAX_PRODUCTION_ADMISSION_SCOPES + 1)
+    )
+
+    assert len(largest) <= MAX_PRODUCTION_ADMISSION_BYTES < len(excessive)
+    # The published schema cannot change and admits longer lists than the reader does.
+    assert validator.is_valid(json.loads(largest))
+    assert MAX_ENFORCEMENT_SCOPE_COUNT == MAX_PRODUCTION_ADMISSION_SCOPES
+    admitted = _admit(
+        largest,
+        key,
+        expected_key_id="k",
+        expected_environment_id="e",
+        expected_repository_scopes=tuple(
+            RepositoryScope(1, index + 1) for index in range(MAX_PRODUCTION_ADMISSION_SCOPES)
+        ),
+    )
+    assert isinstance(admitted, ProductionAdmissionGrant)
 
 
 @pytest.mark.parametrize("case", ["member-order", "workflow-order"])
@@ -285,6 +334,69 @@ def test_temporally_invalid_receipts_fail_closed(
     assert result == ProductionAdmissionRejection(expected_code)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("evidence_class", EVIDENCE_CLASSES)
+@pytest.mark.parametrize(
+    ("field", "value", "admitted"),
+    [
+        ("observedAt", ISSUED_AT, True),
+        ("observedAt", ISSUED_AT + timedelta(milliseconds=1), False),
+        ("observedAt", ISSUED_AT - timedelta(days=30), True),
+        ("observedAt", ISSUED_AT - timedelta(days=30, milliseconds=1), False),
+        ("subjectDigest", "0" * 64, False),
+    ],
+    ids=["at-issuance", "after-issuance", "at-maximum-age", "over-maximum-age", "other-subject"],
+)
+def test_each_evidence_class_is_bound_to_its_subject_and_observation_window(
+    evidence_class: str,
+    field: str,
+    value: datetime | str,
+    admitted: bool,
+) -> None:
+    key = Ed25519PrivateKey.generate()
+    root = json.loads(_envelope(_receipt(issued_at=ISSUED_AT), key))
+    evidence = root["receipt"]["scopeGrants"][0]["evidence"]
+    assert set(evidence) == set(EVIDENCE_CLASSES)
+    evidence[evidence_class][field] = (
+        value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if isinstance(value, datetime)
+        else value
+    )
+
+    result = _admit(_resign(root, key), key)
+
+    if admitted:
+        assert isinstance(result, ProductionAdmissionGrant)
+    else:
+        assert result == ProductionAdmissionRejection("production_admission_invalid")
+
+
+@pytest.mark.parametrize(
+    ("instant", "valid"),
+    [
+        (ISSUED_AT - timedelta(minutes=5), True),
+        (ISSUED_AT - timedelta(minutes=5, milliseconds=1), False),
+        (NOW + timedelta(hours=1, seconds=-80, milliseconds=-1), True),
+        (NOW + timedelta(hours=1, seconds=-80), False),
+        (datetime(2026, 7, 17, 12), False),
+    ],
+    ids=["at-skew", "before-skew", "remaining", "insufficient-remaining", "unaware-clock"],
+)
+def test_minted_grant_rechecks_its_lifetime_on_every_use(instant: datetime, valid: bool) -> None:
+    key = Ed25519PrivateKey.generate()
+    clock = _MovableClock(NOW)
+    receipt = _receipt(issued_at=ISSUED_AT, expires_at=NOW + timedelta(hours=1))
+    grant = _admit(_envelope(receipt, key), key, clock=clock)
+    assert isinstance(grant, ProductionAdmissionGrant)
+    plan_subject = ProductionPlanSubject(_candidate(), "5" * 64, "6" * 64)
+    assert grant.preauthorizes(_candidate())
+    assert grant.authorize(plan_subject) is not None
+
+    clock.instant = instant
+
+    assert grant.preauthorizes(_candidate()) is valid
+    assert (grant.authorize(plan_subject) is not None) is valid
+
+
 @pytest.mark.parametrize(
     "mismatched_field",
     ["artifact", "release", "source", "environment", "rollout", "scopes"],
@@ -325,6 +437,19 @@ def test_key_identity_signature_and_canonical_bytes_are_independent_gates() -> N
     assert wrong_key == ProductionAdmissionRejection("production_admission_signature_invalid")
     assert noncanonical == ProductionAdmissionRejection("production_admission_invalid")
     assert tampered == ProductionAdmissionRejection("production_admission_signature_invalid")
+
+
+def test_an_unsupported_public_key_algorithm_is_a_typed_rejection() -> None:
+    key = Ed25519PrivateKey.generate()
+    content = _envelope(_receipt(), key)
+    public_key = key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    # The same key with the algorithm identifier 1.2.3.4, which names no key algorithm.
+    unsupported = public_key.replace(b"K2Vw", b"KgME", 1)
+
+    assert isinstance(_admit(content, key, public_key_pem=public_key), ProductionAdmissionGrant)
+    assert _admit(content, key, public_key_pem=unsupported) == ProductionAdmissionRejection(
+        "production_admission_signature_invalid"
+    )
 
 
 @pytest.mark.parametrize("noncanonical_bits", range(1, 16))
@@ -498,6 +623,44 @@ def test_receipt_file_reader_rejects_symlink_and_oversized_file(tmp_path: Path) 
         read_production_admission_file(oversized)
 
 
+def test_receipt_file_reader_rejects_an_empty_file(tmp_path: Path) -> None:
+    path = tmp_path / "receipt.json"
+    path.write_bytes(b"")
+
+    with pytest.raises(ProductionAdmissionFileError, match="outside its bound"):
+        read_production_admission_file(path)
+
+
+@pytest.mark.parametrize("restore_modification_time", [False, True])
+def test_receipt_file_reader_rejects_a_same_size_rewrite_during_the_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    restore_modification_time: bool,
+) -> None:
+    path = tmp_path / "receipt.json"
+    path.write_bytes(b"{}\n")
+    before = path.stat()
+    read = os.read
+    rewritten = False
+
+    def rewrite_after_the_first_chunk(descriptor: int, size: int) -> bytes:
+        nonlocal rewritten
+        chunk = read(descriptor, size)
+        while not rewritten:
+            path.write_bytes(b"[]\n")
+            modified = before.st_mtime_ns if restore_modification_time else 1
+            os.utime(path, ns=(before.st_atime_ns, modified))
+            # Filesystem timestamps are coarse: repeat until the change is observable.
+            rewritten = path.stat().st_ctime_ns != before.st_ctime_ns
+        return chunk
+
+    monkeypatch.setattr(os, "read", rewrite_after_the_first_chunk)
+
+    with pytest.raises(ProductionAdmissionFileError, match="changed while reading"):
+        read_production_admission_file(path)
+    assert rewritten
+
+
 def _candidate() -> ProductionCandidateSubject:
     return ProductionCandidateSubject(
         scope=SCOPE,
@@ -552,12 +715,35 @@ def _receipt(
     )
 
 
-def _admission_subject_digest(subject: ProductionScopeSubject) -> str:
+def _shortest_receipt(count: int) -> ProductionAdmissionReceipt:
+    """Give every member the shortest text that the receipt contract admits."""
+    grants = []
+    for index in range(count):
+        subject = replace(
+            _scope_subject(), scope=RepositoryScope(1, index + 1), workflow_refs=("w",)
+        )
+        digest = _admission_subject_digest(subject, environment_id="e")
+        evidence = _evidence_set(digest)
+        shortest = replace(evidence.shadow, sample_count=1, observation_seconds=1)
+        grants.append(
+            ProductionScopeGrant(
+                subject,
+                digest,
+                replace(evidence, shadow=shortest),
+                synthetic_relation_binding(),
+            )
+        )
+    return replace(_receipt(), environment_id="e", scope_grants=tuple(grants))
+
+
+def _admission_subject_digest(
+    subject: ProductionScopeSubject, *, environment_id: str = "production"
+) -> str:
     return production_admission_subject_digest(
         artifact_digest=ARTIFACT,
         release_identity=RELEASE,
         source_commit=SOURCE_COMMIT,
-        environment_id="production",
+        environment_id=environment_id,
         rollout_profile_id=ROLLOUT_PROFILE,
         scope_subject=subject,
         relation=synthetic_relation_binding(),
@@ -595,10 +781,15 @@ def _evidence_set(
     )
 
 
-def _envelope(receipt: ProductionAdmissionReceipt, key: Ed25519PrivateKey) -> bytes:
+def _envelope(
+    receipt: ProductionAdmissionReceipt,
+    key: Ed25519PrivateKey,
+    *,
+    key_id: str = "production-key-2026-07",
+) -> bytes:
     unsigned = {
         "schemaVersion": PRODUCTION_ADMISSION_ENVELOPE_SCHEMA,
-        "keyId": "production-key-2026-07",
+        "keyId": key_id,
         "algorithm": PRODUCTION_ADMISSION_ALGORITHM,
         "receipt": receipt.to_mapping(),
     }
@@ -616,6 +807,7 @@ def _admit(
     content: bytes,
     key: Ed25519PrivateKey,
     *,
+    public_key_pem: bytes | None = None,
     expected_key_id: str = "production-key-2026-07",
     expected_artifact_digest: str = ARTIFACT,
     expected_release_identity: str = RELEASE,
@@ -623,13 +815,12 @@ def _admit(
     expected_environment_id: str = "production",
     expected_rollout_profile_id: str = ROLLOUT_PROFILE,
     expected_repository_scopes: tuple[RepositoryScope, ...] = (SCOPE,),
+    clock: Clock | None = None,
 ) -> ProductionAdmissionGrant | ProductionAdmissionRejection:
     return admit_production_admission(
         content,
-        public_key_pem=key.public_key().public_bytes(
-            Encoding.PEM,
-            PublicFormat.SubjectPublicKeyInfo,
-        ),
+        public_key_pem=public_key_pem
+        or key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo),
         expected_key_id=expected_key_id,
         expected_artifact_digest=expected_artifact_digest,
         expected_release_identity=expected_release_identity,
@@ -638,5 +829,5 @@ def _admit(
         expected_rollout_profile_id=expected_rollout_profile_id,
         expected_repository_scopes=expected_repository_scopes,
         minimum_remaining_seconds=80,
-        clock=FixedClock(NOW),
+        clock=FixedClock(NOW) if clock is None else clock,
     )

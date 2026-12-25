@@ -28,7 +28,8 @@ validate_omission_proof(input, policy, omitted_obligation) -> bool
 
 ```text
 Current coordinates and a complete catalog partition are required.
-Every omission must pass independently derived impact and proof predicates.
+Every graph risk class must belong to the policy risk-class domain.
+Every omission must pass independently derived surface, impact and proof predicates.
 FullCI candidates must select the complete catalog at full depth.
 Stale, incomplete, or tampered deterministic_plan => FullCI fallback.
 AcceptedAgentAdvicePlan >= DeterministicPlan.
@@ -51,6 +52,20 @@ above the separate obligation `full_depth` cap. A partial planner fallback canno
 become a verified fallback. Canonical plan value types and hashing remain shared;
 this is mechanism independence, not isolation of Python package loading.
 
+The verifier derives for itself that the policy has a non-omittable obligation
+naming the dependency-graph path. It rejects any omission without one, even when
+the proof carries the `graphCheckRequired` predicate.
+
+Independent admission runs its own bounded path-matching pass. An omission whose
+proof cannot be re-derived within that work limit is rejected. The planner's
+comparisons include every comparison of the verifier, so a plan that the planner
+produced within its limit is not rejected for this reason.
+
+A changed global-risk path escalates every candidate to FullCI. A candidate that
+omits nothing is correct in this case, but it selects only default depths, so the
+reason is `global_risk_changed`. An omission in this case is a planner defect and
+keeps the reason `omission_proof_mismatch`.
+
 The public `validate_omission_proof` also checks current config epoch, compiled
 policy and policy hashes, and recomputes input/diff identities. Calling this
 entrypoint directly cannot bypass context checks owned by `verify`.
@@ -60,7 +75,8 @@ entrypoint directly cannot bypass context checks owned by `verify`.
 Accepted advice may:
 
 - select known obligations.
-- increase depth within catalog support.
+- increase depth within catalog support. A requested minimum depth is a floor, so
+  a value at or below the current depth changes nothing and rejects nothing.
 - recommend FullCI.
 - add bounded risk findings mapped to known obligations.
 
@@ -88,6 +104,7 @@ Rejected advice includes any attempt to:
 | Agent monotonicity holds.               | Advice lowers selected depth.                            |
 | Agent authority is bounded.             | Added coverage introduces a new execution profile tuple. |
 | Proof validation is input-bound.        | Proof from another graph is accepted.                    |
+| The responsibility surface is known.    | An omission has no graph node in its surface.            |
 | Failure is conservative.                | Invalid proof produces optimized plan.                   |
 
 ## 6. Implementation Mapping

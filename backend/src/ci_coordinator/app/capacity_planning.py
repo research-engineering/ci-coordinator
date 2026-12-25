@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal, Protocol
 
-from ci_coordinator.execution_orchestration import TrustedExecutionTarget
+from ci_coordinator.execution_orchestration import (
+    UNKNOWN_FULL_CI_JOB_LIMITS,
+    FullCiJobLimits,
+    ProviderSignal,
+    TrustedExecutionTarget,
+)
 from ci_coordinator.kernel import Clock, utf16_sort_key
-from ci_coordinator.observability import RuntimeDiagnosticObserver, RuntimeMetrics
+from ci_coordinator.observability import (
+    RuntimeDiagnosticObserver,
+    RuntimeDiagnosticStage,
+    RuntimeMetrics,
+)
 from ci_coordinator.plan_issuance.model import PlanRequest
 from ci_coordinator.runner_capacity import (
     CapacityClassSelector,
@@ -17,12 +26,14 @@ from ci_coordinator.runner_capacity import (
     TrustedExecutionInputs,
     TrustedExecutionProjection,
     build_test_manifest,
+    manifest_fits_shard_bounds,
     optimize_shards,
 )
 from ci_coordinator.verification_core import VerifiedPlan
 
 type CapacityWithheldReason = Literal[
     "capacity_inputs_exception",
+    "capacity_manifest_exceeds_shard_bounds",
     "capacity_manifest_invalid",
     "capacity_manifest_unavailable",
     "execution_authority_revision_unavailable",
@@ -74,6 +85,8 @@ class UnprovenRunnerSnapshotProvider:
 class ExecutionPlanningResult:
     target: TrustedExecutionTarget
     execution: TrustedExecutionProjection | None
+    native_jobs: tuple[ProviderSignal, ...] = ()
+    job_limits: FullCiJobLimits = UNKNOWN_FULL_CI_JOB_LIMITS
 
     def __post_init__(self) -> None:
         if type(self.target) is not TrustedExecutionTarget:
@@ -83,6 +96,13 @@ class ExecutionPlanningResult:
                 raise TypeError("execution planning projection must be exact")
             if self.execution.target != self.target:
                 raise ValueError("execution planning target and projection do not match")
+        if type(self.native_jobs) is not tuple or any(
+            type(job) is not ProviderSignal or job.workflow_path != self.target.workflow_path
+            for job in self.native_jobs
+        ):
+            raise ValueError("execution planning jobs must belong to the target workflow")
+        if type(self.job_limits) is not FullCiJobLimits:
+            raise TypeError("execution planning requires exact FullCI job limits")
 
 
 class CapacityPlanningService:
@@ -126,13 +146,35 @@ class CapacityPlanningService:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            self._observe_unavailable("capacity_inputs_exception")
-            if self._diagnostics is not None:
-                self._diagnostics.unexpected_failure("capacity_inputs", error)
+            self._observe_exception("capacity_inputs", "capacity_inputs_exception", error)
             return None
         if type(inputs) is not TrustedExecutionInputs:
             self._observe_unavailable("execution_inputs_unavailable")
             return None
+        result = await self._project_execution(
+            verified_plan, request, inputs, execution_admitted=execution_admitted
+        )
+        if result is None:
+            return None
+        workflow_path = result.target.workflow_path
+        return replace(
+            result,
+            native_jobs=tuple(
+                job for job in inputs.native_jobs if job.workflow_path == workflow_path
+            ),
+            job_limits=dict(inputs.full_ci_job_limits).get(
+                workflow_path, UNKNOWN_FULL_CI_JOB_LIMITS
+            ),
+        )
+
+    async def _project_execution(
+        self,
+        verified_plan: VerifiedPlan,
+        request: PlanRequest,
+        inputs: TrustedExecutionInputs,
+        *,
+        execution_admitted: bool,
+    ) -> ExecutionPlanningResult | None:
         if not inputs.target_registry.admits(verified_plan.catalog):
             self._observe_unavailable("target_execution_registry_mismatch")
             return None
@@ -187,6 +229,9 @@ class CapacityPlanningService:
         except ValueError:
             self._observe_unavailable("capacity_manifest_invalid")
             return ExecutionPlanningResult(target=target, execution=None)
+        if not manifest_fits_shard_bounds(manifest):
+            self._observe_unavailable("capacity_manifest_exceeds_shard_bounds")
+            return ExecutionPlanningResult(target=target, execution=None)
         try:
             selected_capacity_classes = {binding.capacity_class_id for binding in bindings.values()}
             selectors = tuple(
@@ -198,9 +243,7 @@ class CapacityPlanningService:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            self._observe_unavailable("runner_snapshot_exception")
-            if self._diagnostics is not None:
-                self._diagnostics.unexpected_failure("runner_snapshot", error)
+            self._observe_exception("runner_snapshot", "runner_snapshot_exception", error)
             return ExecutionPlanningResult(target=target, execution=None)
         now = self._clock.now()
         self._observe_snapshot(snapshot, now=now)
@@ -229,6 +272,18 @@ class CapacityPlanningService:
         if self._runtime_metrics is not None:
             self._runtime_metrics.capacity_decision("conservative", reason)
         return None
+
+    def _observe_exception(
+        self,
+        stage: RuntimeDiagnosticStage,
+        reason: CapacityWithheldReason,
+        error: Exception,
+    ) -> None:
+        self._observe_unavailable(reason)
+        if self._runtime_metrics is not None:
+            self._runtime_metrics.planning_unavailable("capacity", "capacity_exception")
+        if self._diagnostics is not None:
+            self._diagnostics.unexpected_failure(stage, error)
 
     def _observe_snapshot(self, snapshot: RunnerSnapshot | None, *, now: datetime) -> None:
         if self._runtime_metrics is None:

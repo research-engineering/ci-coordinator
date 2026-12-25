@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass
 from typing import Final
 from urllib.parse import parse_qsl, urlsplit
@@ -47,9 +48,8 @@ from ci_coordinator.workflow_authority import WorkflowAuthorityRepository
 WORKFLOW_INVENTORY_PAGE_SIZE: Final = 100
 _MAX_NEXT_PAGE_URL_BYTES: Final = 2_048
 _MAX_WORKFLOW_CONTENT_RESPONSE_BYTES: Final = 524_288
-_PLATFORM_WORKFLOW_PATHS: Final = frozenset(
-    {"dynamic/dependabot/update-graph", "dynamic/github-code-scanning/codeql"}
-)
+# GitHub lists its own workflows here and adds new ones, so the form is closed, not the names.
+_PLATFORM_WORKFLOW_PATH: Final = re.compile(r"dynamic/[A-Za-z0-9_-]{1,100}/[A-Za-z0-9_-]{1,100}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +68,9 @@ DEFAULT_WORKFLOW_INVENTORY_LIMITS: Final = WorkflowInventoryLimits()
 
 
 @dataclass(frozen=True, slots=True)
-class _PlatformWorkflow:
+class _UnsourcedWorkflow:
+    """Count one provider row that names no repository file and grants no authority."""
+
     workflow_id: int
     path: str
 
@@ -76,7 +78,7 @@ class _PlatformWorkflow:
 @dataclass(frozen=True, slots=True)
 class _WorkflowPage:
     total_count: int
-    workflows: tuple[DefaultBranchWorkflow | _PlatformWorkflow, ...]
+    workflows: tuple[DefaultBranchWorkflow | _UnsourcedWorkflow, ...]
 
 
 class GitHubWorkflowInventoryLoader:
@@ -101,7 +103,9 @@ class GitHubWorkflowInventoryLoader:
         *,
         revision_sha: str,
         required_paths: tuple[str, ...],
+        include_disabled: bool = False,
     ) -> ProviderWorkflowInventoryEvidence | None:
+        """Require active workflows; authority evidence may instead describe a disabled one."""
         if type(repository) is not WorkflowAuthorityRepository:
             raise TypeError("workflow inventory requires an exact subject-bound repository")
         if not is_git_object_revision(revision_sha):
@@ -120,8 +124,8 @@ class GitHubWorkflowInventoryLoader:
         )
         if workflows is None:
             return None
-        active_paths = {item.path for item in workflows if item.active}
-        if not set(canonical_paths).issubset(active_paths):
+        admitted_paths = {item.path for item in workflows if item.active or include_disabled}
+        if not set(canonical_paths).issubset(admitted_paths):
             return None
 
         capabilities: list[RevisionWorkflowCapability] = []
@@ -164,7 +168,8 @@ class GitHubWorkflowInventoryLoader:
         pages_observed = 0
         response_bytes = 0
         expected_total: int | None = None
-        workflows_by_path: dict[str, DefaultBranchWorkflow | _PlatformWorkflow] = {}
+        workflows: list[DefaultBranchWorkflow] = []
+        workflow_paths: set[str] = set()
         workflow_ids: set[int] = set()
 
         while True:
@@ -206,11 +211,14 @@ class GitHubWorkflowInventoryLoader:
                 return None
 
             for workflow in page.workflows:
-                if workflow.path in workflows_by_path or workflow.workflow_id in workflow_ids:
+                if workflow.path in workflow_paths or workflow.workflow_id in workflow_ids:
                     return None
-                workflows_by_path[workflow.path] = workflow
                 workflow_ids.add(workflow.workflow_id)
-            if len(workflows_by_path) > expected_total:
+                if workflow.path:
+                    workflow_paths.add(workflow.path)
+                if isinstance(workflow, DefaultBranchWorkflow):
+                    workflows.append(workflow)
+            if len(workflow_ids) > expected_total:
                 return None
 
             pagination = outcome.response.pagination
@@ -222,18 +230,12 @@ class GitHubWorkflowInventoryLoader:
                     or pagination.pages_observed != 1
                     or pagination.next_page is not None
                     or pagination.termination not in {"not_paginated", "exhausted"}
-                    or len(workflows_by_path) != expected_total
+                    or len(workflow_ids) != expected_total
                 ):
                     return None
-                return tuple(
-                    workflow
-                    for workflow in sorted(
-                        workflows_by_path.values(), key=lambda item: utf16_sort_key(item.path)
-                    )
-                    if isinstance(workflow, DefaultBranchWorkflow)
-                )
+                return tuple(sorted(workflows, key=lambda item: utf16_sort_key(item.path)))
 
-            if pages_observed >= self._limits.max_pages or len(workflows_by_path) >= expected_total:
+            if pages_observed >= self._limits.max_pages or len(workflow_ids) >= expected_total:
                 return None
             next_page = _next_page_number(
                 outcome.response.pagination,
@@ -290,7 +292,7 @@ def _decode_workflow_page(body: bytes) -> _WorkflowPage | None:
         or len(raw_workflows) > WORKFLOW_INVENTORY_PAGE_SIZE
     ):
         return None
-    workflows: list[DefaultBranchWorkflow | _PlatformWorkflow] = []
+    workflows: list[DefaultBranchWorkflow | _UnsourcedWorkflow] = []
     for raw_workflow in raw_workflows:
         value = object_or_none(raw_workflow)
         if value is None:
@@ -306,8 +308,8 @@ def _decode_workflow_page(body: bytes) -> _WorkflowPage | None:
             or len(state.encode("utf-8")) > 64
         ):
             return None
-        if path in _PLATFORM_WORKFLOW_PATHS:
-            workflows.append(_PlatformWorkflow(workflow_id, path))
+        if not path or _PLATFORM_WORKFLOW_PATH.fullmatch(path) is not None:
+            workflows.append(_UnsourcedWorkflow(workflow_id, path))
             continue
         try:
             workflows.append(DefaultBranchWorkflow(workflow_id, path, state == "active"))

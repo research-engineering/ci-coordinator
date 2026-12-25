@@ -199,6 +199,46 @@ def test_provider_admits_exact_sequential_pages() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("next_page", "admitted"),
+    [
+        ("https://api.github.com/repositories/200/actions/runners?page=2&per_page=100", True),
+        ("https://api.github.com/repositories/201/actions/runners?page=2&per_page=100", False),
+        ("https://api.github.com/repositories/200/actions/runners?page=3&per_page=100", False),
+        ("https://api.github.example/repositories/200/actions/runners?page=2&per_page=100", False),
+        ("https://api.github.com/repositories/200/actions/secrets?page=2&per_page=100", False),
+    ],
+    ids=["same-repository", "foreign-repository", "skipped-page", "foreign-host", "foreign-list"],
+)
+def test_provider_admits_the_numeric_alias_of_the_planned_repository(
+    next_page: str, admitted: bool
+) -> None:
+    runners = [_runner(identity, "dev") for identity in range(1, 102)]
+    transport = _QueueTransport(
+        (
+            _response(_runner_page(101, *runners[:100]), next_page=next_page),
+            _response(_runner_page(101, *runners[100:])),
+            _response(_group_page(0)),
+        )
+    )
+    provider = GitHubRunnerSnapshotProvider(_Factory(transport), clock=FixedClock(NOW))
+
+    snapshot = asyncio.run(
+        provider.capture(_request(), (CapacityClassSelector("dev", ("dev",), None),))
+    )
+
+    if not admitted:
+        assert snapshot is None
+        assert len(transport.requests) == 1
+        return
+    assert snapshot is not None
+    assert snapshot.free_slots_for("dev") == 101
+    # The link is evidence only; the next request still uses the requested named route.
+    assert [request.path for request in transport.requests[:2]] == [
+        "/repos/example/target/actions/runners"
+    ] * 2
+
+
 def test_provider_admits_exact_visible_group_pagination() -> None:
     group_path = "/orgs/example/actions/runner-groups"
     transport = _QueueTransport(

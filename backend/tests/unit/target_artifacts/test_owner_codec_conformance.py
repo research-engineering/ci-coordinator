@@ -32,10 +32,11 @@ SOURCE_PATH = (
 
 def test_registry_schema_and_decoder_reject_noncanonical_generator() -> None:
     registry, _, _ = _rendered_documents()
+    assert parse_target_execution_registry(_bytes(registry) + b"\n") is not None
     _object(registry["generator"])["id"] = "UPPER CASE"
 
     assert not _schema_valid("target-execution-registry.schema.v1.json", registry)
-    assert parse_target_execution_registry(_bytes(registry)) is None
+    assert parse_target_execution_registry(_bytes(registry) + b"\n") is None
 
 
 def test_manifest_schema_and_decoder_share_the_duration_and_identity_language() -> None:

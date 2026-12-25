@@ -734,6 +734,117 @@ describe("workflow discovery response admission", () => {
   });
 
   test.each([
+    ["a call beyond the provider limit", { status: "unique_limit_exceeded" }],
+    [
+      "a call to an unanalyzed source",
+      {
+        kind: "local",
+        remoteRef: null,
+        remoteRefImmutable: null,
+        status: "not_analyzed",
+        targetPath: ".github/workflows/unparsed.yml",
+      },
+    ],
+  ])("%s opens the local graph", (_label, change) => {
+    const value = reportWithRemoteCall();
+    const callEdges = value.callEdges.map((edge) => ({ ...edge, ...change }));
+
+    expect(
+      workflowDiscoverySchema.safeParse({ ...value, callEdges, localGraphClosed: false }).success,
+    ).toBe(true);
+    expect(workflowDiscoverySchema.safeParse({ ...value, callEdges }).success).toBe(false);
+  });
+
+  test("a declared call without a retained target opens the local graph", () => {
+    const value = reportWithRemoteCall();
+    const workflow = value.workflows[0];
+    const job = workflow?.jobs[0];
+    const edge = value.callEdges[0];
+    const unknown = value.unknowns[0];
+    if (!workflow || !job || !edge || !unknown) {
+      throw new Error("remote-call fixture requires one job, edge and unknown");
+    }
+    const open = {
+      ...value,
+      callEdges: [],
+      localGraphClosed: false,
+      unknowns: [
+        { ...unknown, field: "job.uses", provenance: edge.provenance },
+        ...value.unknowns.slice(1),
+      ],
+      workflows: [{ ...workflow, jobs: [{ ...job, uses: null }] }],
+    };
+
+    expect(workflowDiscoverySchema.safeParse(open).success).toBe(true);
+    expect(workflowDiscoverySchema.safeParse({ ...open, localGraphClosed: true }).success).toBe(
+      false,
+    );
+  });
+
+  test.each([
+    ["a matrix job", " (3.14)", ["job.uses"], false],
+    ["a called job", " / build", ["job.matrix"], false],
+    ["a native job", " (3.14)", ["job.matrix", "job.uses"], true],
+    ["a native job", " / build", ["job.matrix", "job.uses"], true],
+  ])("a signal that extends the name of %s with %j", (_label, suffix, proven, admitted) => {
+    const result = workflowDiscoverySchema.safeParse(reportWithExpandedSignal(suffix, proven));
+
+    expect(result.error?.issues.map((issue) => issue.message) ?? []).toEqual(
+      admitted ? [] : ["reviewable proposal contradicts its selection"],
+    );
+  });
+
+  test.each([
+    ["full CI ", false],
+    ["Full CI\u00a0", false],
+    ["\u3000Full CI", false],
+    ["Full CI\u0085", false],
+    ["Full CI\u001c", false],
+    ["\u00a0", false],
+    ["Full\u00a0CI", true],
+  ])("another job named %j", (name, admitted) => {
+    const result = workflowDiscoverySchema.safeParse(reportWithOtherJobName(name));
+
+    expect(result.error?.issues.map((issue) => issue.message) ?? []).toEqual(
+      admitted ? [] : ["reviewable proposal contradicts its selection"],
+    );
+  });
+
+  test("admits empty declared names, conditions and observed syntax", () => {
+    const value = reportWithRemoteCall();
+    const workflow = value.workflows[0];
+    const job = workflow?.jobs[0];
+    const step = job?.steps?.[0];
+    const unknown = value.unknowns[0];
+    if (!workflow || !job || !step || !unknown) {
+      throw new Error("workflow discovery fixture requires one job step and one unknown");
+    }
+
+    const report = workflowDiscoverySchema.parse({
+      ...value,
+      unknowns: [{ ...unknown, observedSyntax: "" }, ...value.unknowns.slice(1)],
+      workflows: [
+        {
+          ...workflow,
+          jobs: [
+            {
+              ...job,
+              condition: "",
+              name: "",
+              steps: [{ ...step, condition: "", name: "" }],
+            },
+          ],
+          name: "",
+        },
+      ],
+    });
+
+    expect(report.workflows[0]?.name).toBe("");
+    expect(report.workflows[0]?.jobs[0]?.condition).toBe("");
+    expect(report.workflows[0]?.jobs[0]?.steps?.[0]?.name).toBe("");
+  });
+
+  test.each([
     [
       "adoption assessment for another inventory",
       () => {
@@ -1051,6 +1162,10 @@ function reportWithOpenLocalGraph() {
       },
     ],
     localGraphClosed: false,
+    adoptionAssessments: value.adoptionAssessments.flatMap((assessment) => [
+      assessment,
+      { ...assessment, workflowPath: path },
+    ]),
     sources: [...value.sources, { blobSha, path, size: 128 }],
     workflows: [
       primary,
@@ -1119,6 +1234,10 @@ function reportWithSignalCollision() {
         value: "Full CI",
       },
     ],
+    adoptionAssessments: value.adoptionAssessments.flatMap((assessment) => [
+      assessment,
+      { ...assessment, workflowPath: path },
+    ]),
     sources: [...value.sources, { blobSha, path, size: 128 }],
     workflows: [
       primary,
@@ -1131,6 +1250,46 @@ function reportWithSignalCollision() {
         triggers: ["workflow_dispatch"],
       },
     ],
+  };
+}
+
+function reportWithOtherJobName(name: string) {
+  const value = reportWithSignalCollision();
+  const [primary, secondary] = value.workflows;
+  const nameFact = value.facts.at(-1);
+  if (!primary || !secondary || nameFact?.field !== "job.name") {
+    throw new Error("collision fixture requires a second workflow job with a proven name");
+  }
+  return {
+    ...value,
+    facts: [...value.facts.slice(0, -1), { ...nameFact, value: name }],
+    workflows: [primary, { ...secondary, jobs: secondary.jobs.map((job) => ({ ...job, name })) }],
+  };
+}
+
+function reportWithExpandedSignal(suffix: string, provenFields: readonly string[]) {
+  const value: ReturnType<typeof reportWithSignalCollision> = JSON.parse(
+    JSON.stringify(reportWithSignalCollision()).replaceAll("Full CI", `Full CI${suffix}`),
+  );
+  const [primary, secondary] = value.workflows;
+  const secondaryJob = secondary?.jobs[0];
+  const nameFact = value.facts.at(-1);
+  if (!primary || !secondary || !secondaryJob || nameFact?.field !== "job.name") {
+    throw new Error("collision fixture requires a second workflow job with a proven name");
+  }
+  return {
+    ...value,
+    facts: [
+      ...value.facts.slice(0, -1),
+      { ...nameFact, value: "Full CI" },
+      ...provenFields.map((field, index) => ({
+        ...nameFact,
+        factId: `fact:${"cd".charAt(index).repeat(32)}`,
+        field,
+        value: field === "job.uses" ? null : [],
+      })),
+    ],
+    workflows: [primary, { ...secondary, jobs: [{ ...secondaryJob, name: "Full CI" }] }],
   };
 }
 

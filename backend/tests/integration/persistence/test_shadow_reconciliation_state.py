@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -27,9 +28,12 @@ from ci_coordinator.persistence.schema import (
 )
 from ci_coordinator.reconciliation import (
     ObservationAppended,
+    ObservationConflict,
+    ObservationDuplicate,
     ReconciliationClaimLost,
     ReconciliationConvergenceState,
     ReconciliationResult,
+    ReconciliationSnapshot,
     ReconciliationSubject,
     ResultDuplicate,
     ResultRecorded,
@@ -43,12 +47,17 @@ from ci_coordinator.shadow_mode import (
     CoverageRelation,
     FullCiObservation,
     FullCiResult,
+    RepositoryShadowEvidence,
+    RolloutEvidenceProfile,
+    RolloutEvidenceState,
     ShadowCandidate,
     ShadowEvidenceConflict,
     ShadowEvidenceDuplicate,
     ShadowEvidenceRecord,
     ShadowEvidenceStored,
+    SurfaceEvidenceRequirement,
     compare_full_ci,
+    evaluate_rollout_evidence,
 )
 
 from ._audit_replay_support import load_test_audit_records
@@ -71,15 +80,22 @@ NATIVE_SIGNAL = ProviderSignal.declared_native(
 )
 
 
+@pytest.mark.parametrize(
+    "result",
+    [FullCiResult.PASSED, FullCiResult.FAILED_UNATTRIBUTED],
+    ids=["safe", "unattributed-failure"],
+)
 def test_shadow_evidence_restart_preserves_first_timestamp(
     runtime_postgres_database_url: str,
+    result: FullCiResult,
 ) -> None:
     async def scenario() -> None:
         engine = create_postgres_engine(runtime_postgres_database_url)
-        first = _shadow_record("candidate-a", NOW)
-        replay = _shadow_record("candidate-a", NOW + timedelta(hours=1))
+        first = _shadow_record("candidate-a", NOW, result)
+        replay = _shadow_record("candidate-a", NOW + timedelta(hours=1), result)
         conflict = _shadow_record("candidate-b", NOW + timedelta(hours=2))
         try:
+            await _register(engine, _subject())
             async with PostgresShadowReconciliationUnitOfWork(engine) as transaction:
                 assert isinstance(
                     await transaction.shadow_evidence.record(first),
@@ -88,7 +104,7 @@ def test_shadow_evidence_restart_preserves_first_timestamp(
                 await transaction.commit()
             async with PostgresShadowReconciliationUnitOfWork(engine) as transaction:
                 duplicate = await transaction.shadow_evidence.record(replay)
-                retained = await transaction.shadow_evidence.list_records("shadow-profile/v1")
+                retained = await transaction.shadow_evidence.list_records("shadow-profile/v1", 202)
                 await transaction.rollback()
             async with PostgresShadowReconciliationUnitOfWork(engine) as transaction:
                 conflicting = await transaction.shadow_evidence.record(conflict)
@@ -96,8 +112,82 @@ def test_shadow_evidence_restart_preserves_first_timestamp(
 
             assert isinstance(duplicate, ShadowEvidenceDuplicate)
             assert duplicate.record.observed_at == NOW
-            assert retained == (first,)
+            assert retained == RepositoryShadowEvidence(202, (first,))
             assert isinstance(conflicting, ShadowEvidenceConflict)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_rollout_evidence_belongs_to_one_repository_under_every_name(
+    runtime_postgres_database_url: str,
+) -> None:
+    profile = RolloutEvidenceProfile((SurfaceEvidenceRequirement("backend-tests", 2, 60, 300),))
+
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+
+        async def retain(
+            repository_id: int, head: str, repository: str, result: FullCiResult, age: int
+        ) -> ShadowEvidenceRecord:
+            subject = ReconciliationSubject.create(
+                installation_id=101,
+                repository_id=repository_id,
+                event_name="push",
+                ref="refs/heads/main",
+                base_sha="a" * 40,
+                head_sha=head * 40,
+                workflow_run_id=303,
+                run_attempt=1,
+            )
+            await _register(engine, subject)
+            record = _shadow_record_for_subject(
+                subject,
+                "candidate-a",
+                NOW - timedelta(seconds=age),
+                repository=repository,
+                result=result,
+            )
+            record = replace(record, profile_id=profile.profile_id)
+            async with PostgresShadowReconciliationUnitOfWork(engine) as transaction:
+                stored = await transaction.shadow_evidence.record(record)
+                assert isinstance(stored, ShadowEvidenceStored)
+                await transaction.commit()
+            return record
+
+        async def read(repository_id: int) -> RepositoryShadowEvidence:
+            async with PostgresShadowReconciliationUnitOfWork(engine) as transaction:
+                return await transaction.shadow_evidence.list_records(
+                    profile.profile_id, repository_id
+                )
+
+        try:
+            pilot = {
+                await retain(202, "b", "example-org/pilot", FullCiResult.PASSED, 70),
+                await retain(202, "c", "example-org/renamed-pilot", FullCiResult.PASSED, 10),
+            }
+            # Another repository of the same profile later uses the old name of the pilot.
+            foreign = {
+                await retain(203, "d", "example-org/pilot", FullCiResult.PASSED, 70),
+                await retain(203, "e", "example-org/pilot", FullCiResult.FAILED_UNATTRIBUTED, 10),
+            }
+
+            evidence = {
+                repository_id: await read(repository_id) for repository_id in (202, 203, 204)
+            }
+
+            assert set(evidence[202].records) == pilot
+            assert set(evidence[203].records) == foreign
+            assert evidence[204] == RepositoryShadowEvidence(204, ())
+            assert {
+                repository_id: evaluate_rollout_evidence(profile, item, now=NOW).surfaces[0].state
+                for repository_id, item in evidence.items()
+            } == {
+                202: RolloutEvidenceState.SATISFIED,
+                203: RolloutEvidenceState.BLOCKED,
+                204: RolloutEvidenceState.MISSING,
+            }
         finally:
             await engine.dispose()
 
@@ -126,6 +216,37 @@ def test_two_replicas_cannot_claim_one_due_subject(
     asyncio.run(scenario())
 
 
+def test_due_cutoff_admits_only_rows_claimable_at_that_time(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        admin_engine = create_postgres_engine(postgres_database_url)
+        moment = timedelta(microseconds=1)
+        try:
+            due_at = await _database_time(engine) - timedelta(seconds=30)
+            await _register(engine, _subject(), created_at=due_at)
+
+            assert await _claim(engine, "1" * 64, due_by=due_at - moment) is None
+            first = await _claim(engine, "1" * 64, due_by=due_at)
+            assert first is not None
+
+            # The lease is over now, but it still protected the row at the earlier cutoff.
+            released_at = (await _expire_claim(admin_engine, first)).lease_expires_at
+            assert await _claim(engine, "2" * 64, due_by=released_at - moment) is None
+            second = await _claim(engine, "2" * 64, due_by=released_at)
+            assert second is not None and second.generation == first.generation + 1
+
+            # A cutoff ahead of the database clock never makes a leased row claimable.
+            assert await _claim(engine, "3" * 64, due_by=second.lease_expires_at) is None
+        finally:
+            await admin_engine.dispose()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_expired_lease_reclaims_and_fences_the_stale_replica(
     postgres_database_url: str,
     runtime_postgres_database_url: str,
@@ -145,15 +266,15 @@ def test_expired_lease_reclaims_and_fences_the_stale_replica(
             assert current.generation == stale.generation + 1
 
             async with PostgresShadowReconciliationUnitOfWork(engine) as transaction:
-                rejected = await transaction.reconciliation.append_observation(
+                rejected = await transaction.reconciliation.append_observations(
                     stale,
                     0,
-                    _observation(subject, "stale"),
+                    (_observation(subject, "stale"),),
                 )
-                accepted = await transaction.reconciliation.append_observation(
+                accepted = await transaction.reconciliation.append_observations(
                     current,
                     0,
-                    _observation(subject, "current"),
+                    (_observation(subject, "current"),),
                 )
                 await transaction.commit()
 
@@ -161,6 +282,55 @@ def test_expired_lease_reclaims_and_fences_the_stale_replica(
             assert isinstance(accepted, ObservationAppended)
         finally:
             await admin_engine.dispose()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_one_poll_is_stored_completely_or_not_at_all(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        subject = _subject()
+        batch = tuple(_observation(subject, f"job-{index:02d}") for index in range(64))
+        transactions = 0
+
+        def unit_of_work() -> PostgresShadowReconciliationUnitOfWork:
+            nonlocal transactions
+            transactions += 1
+            return PostgresShadowReconciliationUnitOfWork(engine)
+
+        store = TransactionalReconciliationStore(unit_of_work, FixedClock(NOW), POLICY)
+        try:
+            await _register(engine, subject)
+            claim = await _claim(engine, "1" * 64)
+            assert claim is not None
+
+            conflicting = replace(batch[3], conclusion="failure")
+            rejected = await store.append_observations(claim, 0, (*batch, conflicting))
+            untouched = await store.load_snapshot(claim)
+            transactions = 0
+            stored = await store.append_observations(claim, 0, batch)
+
+            assert transactions == 1
+            assert isinstance(rejected, ObservationConflict)
+            assert isinstance(untouched, ReconciliationSnapshot)
+            assert (untouched.revision, untouched.observations) == (0, ())
+            assert isinstance(stored, ObservationAppended)
+
+            added = _observation(subject, "job-64")
+            repeated = await store.append_observations(claim, 0, batch)
+            extended = await store.append_observations(claim, 64, (*batch, added))
+            retained = await store.load_snapshot(claim)
+
+            assert isinstance(repeated, ObservationDuplicate)
+            assert isinstance(extended, ObservationAppended)
+            assert isinstance(retained, ReconciliationSnapshot)
+            assert retained == extended.snapshot
+            assert retained.revision == 65
+            assert retained.observations == (*batch, added)
+        finally:
             await engine.dispose()
 
     asyncio.run(scenario())
@@ -298,10 +468,12 @@ def test_terminal_result_audit_and_shadow_evidence_are_one_idempotent_transactio
             )
 
             async with unit_of_work() as transaction:
-                records = await transaction.shadow_evidence.list_records("shadow-profile/v1")
+                retained = await transaction.shadow_evidence.list_records(
+                    "shadow-profile/v1", subject.repository_id
+                )
                 events = await load_test_audit_records(transaction.audit_events)
                 await transaction.rollback()
-            assert records == (evidence,)
+            assert retained.records == (evidence,)
             assert tuple(event.event_type for event in events) == (
                 "dynamic-ci-plan.verified",
                 "reconciliation-state.terminal",
@@ -577,10 +749,12 @@ def test_database_rejects_invalid_lease_shapes(
     asyncio.run(scenario())
 
 
-def _shadow_record(plan: str, observed_at: datetime) -> ShadowEvidenceRecord:
+def _shadow_record(
+    plan: str, observed_at: datetime, result: FullCiResult = FullCiResult.PASSED
+) -> ShadowEvidenceRecord:
     candidate = ShadowCandidate(
         repo="example-org/ci-coordinator",
-        event="delivery-42",
+        event=_subject().subject_id,
         base_sha="a" * 40,
         head_sha="b" * 40,
         config_epoch="epoch-1",
@@ -591,7 +765,7 @@ def _shadow_record(plan: str, observed_at: datetime) -> ShadowEvidenceRecord:
         candidate_plan=plan,
         surface="pull-request",
         coverage_relation=CoverageRelation.COVERED,
-        actual_full_ci_result=FullCiResult.PASSED,
+        actual_full_ci_result=result,
     )
     return _evidence(candidate, observed_at)
 
@@ -602,9 +776,11 @@ def _shadow_record_for_subject(
     observed_at: datetime,
     *,
     surface: str = "backend-tests",
+    repository: str = "example-org/ci-coordinator",
+    result: FullCiResult = FullCiResult.PASSED,
 ) -> ShadowEvidenceRecord:
     candidate = ShadowCandidate(
-        repo="example-org/ci-coordinator",
+        repo=repository,
         event=subject.subject_id,
         base_sha=subject.base_sha,
         head_sha=subject.head_sha,
@@ -616,7 +792,7 @@ def _shadow_record_for_subject(
         candidate_plan=plan,
         surface=surface,
         coverage_relation=CoverageRelation.COVERED,
-        actual_full_ci_result=FullCiResult.PASSED,
+        actual_full_ci_result=result,
     )
     return _evidence(candidate, observed_at)
 

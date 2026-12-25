@@ -15,11 +15,13 @@ from ci_coordinator.workflow_discovery._evidence_fields import (
 from ci_coordinator.workflow_discovery._evidence_fields import (
     permissions_field as _permissions_field,
 )
+from ci_coordinator.workflow_discovery._evidence_fields import (
+    unprojected_keys_field as _unprojected_keys_field,
+)
 from ci_coordinator.workflow_discovery._job_parser import parse_job
 from ci_coordinator.workflow_discovery._validation import MAX_WORKFLOW_FILE_BYTES, require_text
 from ci_coordinator.workflow_discovery._yaml_nodes import (
     YamlMapping,
-    contains_expression,
     project_yaml_node,
     scalar_text,
 )
@@ -148,8 +150,7 @@ def _parse_root(
         return _failure(base, "job_mapping_required")
 
     name_node = root.get("name")
-    raw_name = scalar_text(name_node)
-    name = raw_name if raw_name is not None and not contains_expression(raw_name) else None
+    name = syntax.static_name(name_node)
     if name_node is None or name is not None:
         evidence.fact(
             subject_id=subject_id,
@@ -169,7 +170,7 @@ def _parse_root(
             criticality="informational",
             node=name_node,
             parent=root,
-            observed_syntax=raw_name,
+            observed_syntax=scalar_text(name_node),
         )
 
     trigger_node = root.get("on")
@@ -225,7 +226,16 @@ def _parse_root(
     declared_concurrency = _concurrency_field(
         evidence, subject_id, root, field_name="workflow.concurrency"
     )
-    secret_names, secret_reason = syntax.secret_names(root)
+    _unprojected_keys_field(
+        evidence,
+        subject_id,
+        root,
+        field_name="workflow.unprojected_keys",
+        projected=syntax.WORKFLOW_PROJECTED_KEYS,
+    )
+    secret_names, secret_reason = syntax.secret_names(
+        root, jobs=tuple(job_node for _, job_node in jobs_node.entries)
+    )
     if secret_reason is None and secret_names is not None:
         evidence.fact(
             subject_id=subject_id,

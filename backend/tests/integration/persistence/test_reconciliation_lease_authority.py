@@ -173,8 +173,10 @@ async def _transition(
     operation: Operation,
 ) -> object:
     if operation == "append":
-        return await repository.append_observation(
-            acquired, 0, observation(acquired.subject, "job-1")
+        return await repository.append_observations(
+            acquired,
+            0,
+            (observation(acquired.subject, "job-1"), observation(acquired.subject, "job-2")),
         )
     if operation == "defer":
         return await repository.defer_claim(acquired)

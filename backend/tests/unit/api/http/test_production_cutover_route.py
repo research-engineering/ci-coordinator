@@ -54,6 +54,7 @@ from ci_coordinator.production_admission.cutover_commands import (
     production_stage_input_digest,
 )
 from ci_coordinator.production_admission.cutover_state import ProductionScopeState
+from ci_coordinator.production_admission.limits import MAX_PRODUCTION_EVIDENCE_BYTES
 
 _AUTHORITY = "production_admission_" + "a" * 32
 _SCOPE = RepositoryScope(11, 22)
@@ -239,6 +240,9 @@ def test_routes_bind_exact_actor_scope_bytes_and_command_identity(use_case: Mock
         ("operationId", "\ud800"),
         ("envelope", "\ud800"),
         ("evidence", "\ud800"),
+        pytest.param(
+            "evidence", "x" * (MAX_PRODUCTION_EVIDENCE_BYTES + 1), id="oversized-evidence"
+        ),
         ("providerPaths", ["\ud800"]),
         ("providerPaths", []),
     ),

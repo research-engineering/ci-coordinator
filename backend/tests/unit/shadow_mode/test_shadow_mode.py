@@ -11,6 +11,7 @@ from ci_coordinator.shadow_mode import (
     CoverageRelation,
     FullCiObservation,
     FullCiResult,
+    RepositoryShadowEvidence,
     RolloutEvidenceProfile,
     RolloutEvidenceState,
     SafeObservation,
@@ -32,6 +33,7 @@ from ci_coordinator.shadow_mode import (
 )
 
 NOW = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
+REPOSITORY_ID = 202
 
 
 class _DatetimeSubclass(datetime):
@@ -101,7 +103,7 @@ def test_rollout_evaluation_rejects_non_exact_or_unaware_time(
     with pytest.raises(
         ValueError, match=r"^rollout evidence evaluation time must be timezone-aware$"
     ):
-        evaluate_rollout_evidence(profile, records, now=now)
+        evaluate_rollout_evidence(profile, _of(records), now=now)
 
 
 def test_rollout_evidence_preserves_equivalent_fixed_offset_instants() -> None:
@@ -109,7 +111,7 @@ def test_rollout_evidence_preserves_equivalent_fixed_offset_instants() -> None:
     records = (
         evidence(shadow_candidate(), NOW - timedelta(seconds=70), profile_id=profile.profile_id),
         evidence(
-            shadow_candidate(event="delivery-2"),
+            shadow_candidate(event="delivery-2", head_sha="head-2"),
             NOW - timedelta(seconds=10),
             profile_id=profile.profile_id,
         ),
@@ -123,9 +125,11 @@ def test_rollout_evidence_preserves_equivalent_fixed_offset_instants() -> None:
         ),
     )
 
-    expected = evaluate_rollout_evidence(profile, records, now=NOW)
+    expected = evaluate_rollout_evidence(profile, _of(records), now=NOW)
     actual = evaluate_rollout_evidence(
-        profile, offset_records, now=datetime(2026, 7, 14, 14, tzinfo=timezone(timedelta(hours=2)))
+        profile,
+        _of(offset_records),
+        now=datetime(2026, 7, 14, 14, tzinfo=timezone(timedelta(hours=2))),
     )
 
     assert actual == expected
@@ -159,6 +163,19 @@ def test_unsafe_omission_blocks_its_named_surface() -> None:
         reason="candidate omits a required validation surface",
     )
     assert finding.blocks_enforcement is True
+
+
+def test_unattributed_full_ci_failure_blocks_without_claiming_an_unsafe_omission() -> None:
+    candidate = replace(shadow_candidate(), actual_full_ci_result=FullCiResult.FAILED_UNATTRIBUTED)
+
+    comparison = compare_full_ci(candidate, matching_observation(candidate))
+
+    assert comparison.classification is ShadowComparisonClassification.UNATTRIBUTED_FAILURE
+    assert comparison.is_positive_evidence is False
+    assert comparison.blocks_enforcement is True
+    assert classify_unsafe_omission(comparison) is None
+    metrics = derive_metrics((comparison,))
+    assert (metrics.unattributed_failure, metrics.unsafe, metrics.total) == (1, 0, 1)
 
 
 def test_missing_full_ci_observation_is_unknown_and_never_positive_evidence() -> None:
@@ -277,7 +294,7 @@ def test_metrics_are_derived_from_comparison_outcomes_only() -> None:
 
 def test_rollout_profile_requires_fresh_non_vacuous_safe_evidence_for_every_surface() -> None:
     candidate = shadow_candidate()
-    later_candidate = shadow_candidate(event="delivery-2")
+    later_candidate = shadow_candidate(event="delivery-2", head_sha="head-2")
     profile = RolloutEvidenceProfile(
         (
             SurfaceEvidenceRequirement("backend-tests", 2, 60, 300),
@@ -289,7 +306,7 @@ def test_rollout_profile_requires_fresh_non_vacuous_safe_evidence_for_every_surf
         evidence(later_candidate, NOW - timedelta(seconds=10), profile_id=profile.profile_id),
     )
 
-    assessment = evaluate_rollout_evidence(profile, records, now=NOW)
+    assessment = evaluate_rollout_evidence(profile, _of(records), now=NOW)
 
     assert assessment.satisfied is False
     assert assessment.surfaces[0].state is RolloutEvidenceState.SATISFIED
@@ -322,7 +339,7 @@ def test_rollout_profile_identity_is_canonical_and_versioned() -> None:
     assert profile.profile_id == hash_object(
         {
             "schemaVersion": "ci-shadow-rollout-evidence-profile/v1",
-            "evaluatorVersion": "ci-shadow-rollout-evidence-evaluator/v1",
+            "evaluatorVersion": "ci-shadow-rollout-evidence-evaluator/v2",
             "requirements": [
                 {
                     "surface": "backend-tests",
@@ -380,27 +397,37 @@ def test_shadow_evidence_key_remains_profile_repository_event_surface() -> None:
     )
 
 
-def test_rollout_profile_rejects_duplicate_durable_evidence_keys() -> None:
+def test_rollout_evidence_rejects_duplicate_durable_evidence_keys() -> None:
     candidate = shadow_candidate()
     profile = RolloutEvidenceProfile((SurfaceEvidenceRequirement("backend-tests", 2, 60, 300),))
+    records = tuple(
+        evidence(candidate, NOW - timedelta(seconds=age), profile_id=profile.profile_id)
+        for age in (70, 10)
+    )
 
     with pytest.raises(ValueError, match="must not repeat a durable key"):
-        evaluate_rollout_evidence(
-            profile,
-            (
-                evidence(
-                    candidate,
-                    NOW - timedelta(seconds=70),
-                    profile_id=profile.profile_id,
-                ),
-                evidence(
-                    candidate,
-                    NOW - timedelta(seconds=10),
-                    profile_id=profile.profile_id,
-                ),
-            ),
-            now=NOW,
-        )
+        RepositoryShadowEvidence(REPOSITORY_ID, records)
+
+
+@pytest.mark.parametrize("repository_id", [0, -1, True, "202", 9_007_199_254_740_992])
+def test_rollout_evidence_requires_an_exact_repository_identity(repository_id: object) -> None:
+    with pytest.raises(ValueError, match="repository id must be a positive"):
+        RepositoryShadowEvidence(repository_id, ())  # type: ignore[arg-type]
+
+
+def test_rollout_assessment_covers_exactly_one_named_repository() -> None:
+    profile = RolloutEvidenceProfile((SurfaceEvidenceRequirement("backend-tests", 1, 1, 60),))
+    record = evidence(shadow_candidate(), NOW, profile_id=profile.profile_id)
+
+    other = evaluate_rollout_evidence(
+        profile, RepositoryShadowEvidence(REPOSITORY_ID + 1, ()), now=NOW
+    )
+
+    assert other.repository_id == REPOSITORY_ID + 1
+    assert other.satisfied is False
+    assert other.surfaces[0].state is RolloutEvidenceState.MISSING
+    with pytest.raises(TypeError, match="requires the evidence of one repository"):
+        evaluate_rollout_evidence(profile, (record,), now=NOW)  # type: ignore[arg-type]
 
 
 def test_shadow_comparison_rejects_forged_safe_classification() -> None:
@@ -420,12 +447,14 @@ def test_rollout_profile_rejects_blocked_or_stale_evidence_even_after_safe_sampl
     profile = RolloutEvidenceProfile((SurfaceEvidenceRequirement("backend-tests", 1, 1, 60),))
     stale = evaluate_rollout_evidence(
         profile,
-        (
-            evidence(
-                candidate,
-                NOW - timedelta(seconds=61),
-                profile_id=profile.profile_id,
-            ),
+        _of(
+            (
+                evidence(
+                    candidate,
+                    NOW - timedelta(seconds=61),
+                    profile_id=profile.profile_id,
+                ),
+            )
         ),
         now=NOW,
     )
@@ -436,17 +465,19 @@ def test_rollout_profile_rejects_blocked_or_stale_evidence_even_after_safe_sampl
     )
     blocked = evaluate_rollout_evidence(
         profile,
-        (
-            evidence(
-                candidate,
-                NOW - timedelta(seconds=10),
-                profile_id=profile.profile_id,
-            ),
-            evidence(
-                unsafe,
-                NOW - timedelta(seconds=1),
-                profile_id=profile.profile_id,
-            ),
+        _of(
+            (
+                evidence(
+                    candidate,
+                    NOW - timedelta(seconds=10),
+                    profile_id=profile.profile_id,
+                ),
+                evidence(
+                    unsafe,
+                    NOW - timedelta(seconds=1),
+                    profile_id=profile.profile_id,
+                ),
+            )
         ),
         now=NOW,
     )
@@ -455,6 +486,65 @@ def test_rollout_profile_rejects_blocked_or_stale_evidence_even_after_safe_sampl
     assert stale.surfaces[0].state is RolloutEvidenceState.STALE
     assert blocked.satisfied is False
     assert blocked.surfaces[0].state is RolloutEvidenceState.BLOCKED
+
+
+@pytest.mark.parametrize(
+    ("changed", "count", "duration", "state"),
+    [
+        ({}, 1, 0, RolloutEvidenceState.INSUFFICIENT_COUNT),
+        ({"head_sha": "head-2"}, 2, 60, RolloutEvidenceState.SATISFIED),
+        ({"base_sha": "base-2"}, 2, 60, RolloutEvidenceState.SATISFIED),
+        ({"candidate_plan": "candidate-plan-2"}, 2, 60, RolloutEvidenceState.SATISFIED),
+    ],
+    ids=["re-run", "head", "base", "plan"],
+)
+def test_running_one_decision_again_adds_neither_count_nor_duration(
+    changed: dict[str, object], count: int, duration: int, state: RolloutEvidenceState
+) -> None:
+    profile = RolloutEvidenceProfile((SurfaceEvidenceRequirement("backend-tests", 2, 60, 300),))
+    records = (
+        evidence(
+            shadow_candidate(event="run-2", **changed),
+            NOW - timedelta(seconds=10),
+            profile_id=profile.profile_id,
+        ),
+        evidence(
+            shadow_candidate(event="run-1"),
+            NOW - timedelta(seconds=70),
+            profile_id=profile.profile_id,
+        ),
+    )
+
+    surface = evaluate_rollout_evidence(profile, _of(records), now=NOW).surfaces[0]
+
+    assert (surface.safe_comparison_count, surface.observed_duration_seconds) == (count, duration)
+    assert surface.state is state
+
+
+def test_running_one_decision_again_neither_refreshes_nor_hides_it() -> None:
+    profile = RolloutEvidenceProfile((SurfaceEvidenceRequirement("backend-tests", 1, 1, 60),))
+    first = evidence(
+        shadow_candidate(event="run-1"),
+        NOW - timedelta(seconds=61),
+        profile_id=profile.profile_id,
+    )
+    rerun = evidence(
+        shadow_candidate(event="run-2"), NOW - timedelta(seconds=1), profile_id=profile.profile_id
+    )
+    unsafe_rerun = evidence(
+        shadow_candidate(event="run-3", coverage_relation=CoverageRelation.OMITTED),
+        NOW - timedelta(seconds=1),
+        profile_id=profile.profile_id,
+    )
+
+    refreshed = evaluate_rollout_evidence(profile, _of((first, rerun)), now=NOW).surfaces[0]
+    contradicted = evaluate_rollout_evidence(
+        profile, _of((first, rerun, unsafe_rerun)), now=NOW
+    ).surfaces[0]
+
+    assert refreshed.state is RolloutEvidenceState.STALE
+    assert contradicted.state is RolloutEvidenceState.BLOCKED
+    assert contradicted.blocked_comparison_count == 1
 
 
 def test_rollout_profile_does_not_count_evidence_from_another_profile() -> None:
@@ -467,7 +557,7 @@ def test_rollout_profile_does_not_count_evidence_from_another_profile() -> None:
         comparison=compare_full_ci(candidate, matching_observation(candidate)),
     )
 
-    assessment = evaluate_rollout_evidence(profile, (record,), now=NOW)
+    assessment = evaluate_rollout_evidence(profile, _of((record,)), now=NOW)
 
     assert assessment.satisfied is False
     assert assessment.surfaces[0].state is RolloutEvidenceState.MISSING
@@ -480,6 +570,10 @@ def test_rollout_profile_does_not_count_evidence_from_another_profile() -> None:
 def test_candidate_rejects_missing_required_replay_identity(field_name: str) -> None:
     with pytest.raises(ValueError, match=f"{field_name} must be a non-empty string"):
         shadow_candidate(**{field_name: ""})
+
+
+def _of(records: tuple[ShadowEvidenceRecord, ...]) -> RepositoryShadowEvidence:
+    return RepositoryShadowEvidence(REPOSITORY_ID, records)
 
 
 def shadow_candidate(**overrides: object) -> ShadowCandidate:

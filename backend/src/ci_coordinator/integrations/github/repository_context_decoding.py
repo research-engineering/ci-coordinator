@@ -27,6 +27,7 @@ class PullRequestSnapshot:
     number: int
     base_sha: str
     head_sha: str
+    targets_default_branch: bool
 
 
 def parse_pull_request_snapshot(
@@ -42,9 +43,25 @@ def parse_pull_request_snapshot(
     number = _positive_integer(value.get("number"))
     base_sha = None if base is None else _git_object_id(base.get("sha"))
     head_sha = None if head is None else _git_object_id(head.get("sha"))
-    if number is None or base_sha is None or head_sha is None:
+    base_branch = None if base is None else _string(base.get("ref"))
+    base_repository = None if base is None else _object(base.get("repo"))
+    default_branch = (
+        None if base_repository is None else _string(base_repository.get("default_branch"))
+    )
+    if (
+        number is None
+        or base_sha is None
+        or head_sha is None
+        or not base_branch
+        or not default_branch
+    ):
         return None
-    return PullRequestSnapshot(number=number, base_sha=base_sha, head_sha=head_sha)
+    return PullRequestSnapshot(
+        number=number,
+        base_sha=base_sha,
+        head_sha=head_sha,
+        targets_default_branch=base_branch == default_branch,
+    )
 
 
 def parse_pull_request_files(

@@ -16,6 +16,7 @@ does not read runner capacity.
 ```text
 capture_runner_snapshot(plan_request, capacity_class_selectors) -> RunnerSnapshot | unknown
 build_test_manifest(selected_witnesses, complete_test_inventory) -> TestManifest
+manifest_fits_shard_bounds(manifest) -> bool
 optimize_shards(manifest, snapshot, policy, history) -> ShardPlan
 ```
 
@@ -31,10 +32,21 @@ subject to:
   every selected test is assigned exactly once
   selected validation coverage is unchanged
   n <= policy.max_shards
+  optimized n <= max(minimum shards for policy.max_items_per_shard,
+                     free slots allocated to the profile)
   optimized max_parallel <= trusted positive free-slot evidence
   conservative max_parallel = 1
   expected_setup_overhead is bounded
 ```
+
+The free-slot bound on `n` keeps every optional shard on a runner that was free.
+More shards could pack two lanes slightly better, but the evidence is not a
+reservation, and each extra shard adds setup work and one more required job. Only
+the item bound may force more shards than free slots.
+
+The optimizer runs on the service event loop. It compares candidates by their
+durations and derives shard identities only for the issued plan; a manifest
+derives its identity once, at construction.
 
 ## 4. Runner Snapshot
 
@@ -83,26 +95,48 @@ UnknownCapacity => conservative shard plan
 MissingDurationHistory => conservative shard plan
 InvalidTestManifest => FullCI-compatible execution, not omission
 MissingTestManifest => target authority retained, selected shards unavailable
+TestCount(profile) > maxShards * maxItemsPerShard
+  => target authority retained, selected shards unavailable
+UnexpectedInputException => diagnosed at the application boundary, selected execution withheld
 ```
+
+The GitHub adapter reports provider failures and rejected bytes as missing
+values. It does not catch other exceptions: a defect in the adapter must not
+look like an unconfigured repository or a GitHub outage.
+
+A selection above the shard bounds is ordinary repository growth, not a program
+error. The application checks the bounds before it reads runners and reports
+`capacity_manifest_exceeds_shard_bounds`; FullCI and its shadow evidence continue.
+`optimize_shards` still rejects such a manifest, so no caller can cut tests to fit.
 
 The complete repository test inventory is validated before projection. Tests
 for known unselected witnesses are excluded; unknown witnesses, duplicate test
 identities, and missing selected-witness coverage are invalid.
 
-The GitHub adapter reads the manifest from the exact request `head_sha` through
-the Git commit, tree, and blob APIs. The manifest path must resolve directly to
-a regular `100644` or `100755` blob. Contents API dereferencing, symlinks,
-submodules, special objects, mutable refs, and path substitution are not
-admitted:
+The GitHub adapter reads the manifest from the exact request `execution_sha`
+through the Git commit, tree, and blob APIs. For a pull request this is the
+merge commit that the selected jobs check out. Its manifest may name tests that
+the base branch gained after the head branched; a manifest read at `head_sha`
+would silently leave them out of every shard. The manifest path must resolve
+directly to a regular `100644` or `100755` blob. Contents API dereferencing,
+symlinks, submodules, special objects, mutable refs, and path substitution are
+not admitted:
 
 ```text
-ManifestBytes(headSha, path)
-and RegularBlob(headSha, path)
+ManifestBytes(executionSha, path)
+and RegularBlob(executionSha, path)
   => CapacityEvidenceMayBeParsed
 
-not RegularBlob(headSha, path)
+not RegularBlob(executionSha, path)
   => MissingTestManifest
+
+ManifestPath in ChangedPaths(candidate)
+  => FullCI
 ```
+
+Equality of the head and executed manifests is not required, because a base
+branch changes its manifest with every new test. A candidate that changes the
+manifest itself selects FullCI: it could otherwise shorten its own test list.
 
 This identity check does not prove test adequacy. It prevents a repository
 symlink from moving the admitted inventory outside the diff-policy path that

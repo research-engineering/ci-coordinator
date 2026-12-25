@@ -102,7 +102,9 @@ These authorities are not interchangeable. In particular:
 ## 4. Required Properties
 
 1. The target registry is bounded, strict JSON with exact workflow and profile
-   schemas and canonical identity order.
+   schemas and canonical identity order. Its bytes are the canonical JSON plus
+   one line feed that the target-side controls require; the coordinator admits
+   no other formatting of the same content.
 2. The target-registry profile set equals the configured validation-catalog
    profile set. Every profile has one exact target binding and exactly one
    workflow owner; neither authority source may add a profile absent from the
@@ -154,8 +156,8 @@ These authorities are not interchangeable. In particular:
     FullCI reconciliation. A missing or stale runner snapshot retains exact
     coverage with conservative parallelism.
     On GitHub, a present shard manifest must be a bounded regular Git blob at
-    the exact request head revision; symlink dereferencing is never capacity
-    evidence.
+    the exact request execution revision; symlink dereferencing is never
+    capacity evidence.
 17. Missing target authority produces neither selected execution nor a
     synthetic reconciliation signal.
 18. Provider target projection runs only when production admission or durable
@@ -233,10 +235,11 @@ ShardManifestUnavailable         => FullCI through exact workflow gate
 TargetAuthorityUnavailable       => FullCI without reconciliation registration
 NoExecutionProofConsumer         => FullCI without provider projection
 ProviderOutputBudgetExceeded     => FullCI
+ProcessValueBudgetExceeded       => FullCI
 ResponseBodyLimitExceeded        => FullCI
 TargetRequestTransportFailure    => local FullCI
 RequesterGraphResolutionFailure  => hard provider failure before local fallback
-WorkflowCancelled                => explicit gate failure
+WorkflowCancelled                => stop execution jobs; gate failure while any is unfinished
 ```
 
 ## 6. Implementation Mapping

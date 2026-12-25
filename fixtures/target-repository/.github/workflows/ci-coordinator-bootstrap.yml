@@ -1,7 +1,8 @@
 name: Dynamic CI Bootstrap
 
 on:
-  pull_request: {}
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
   push: {}
   merge_group:
     types: [checks_requested]
@@ -62,6 +63,7 @@ jobs:
       plan_valid: ${{ steps.validate.outputs.plan_valid }}
       fallback: ${{ steps.validate.outputs.fallback }}
       reason: ${{ steps.validate.outputs.reason }}
+      run_attempt: ${{ github.run_attempt }}
       matrices: ${{ steps.validate.outputs.matrices }}
       max_parallel_by_job: ${{ steps.validate.outputs.max_parallel_by_job }}
       selected_jobs: ${{ steps.validate.outputs.selected_jobs }}
@@ -75,6 +77,7 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "24.21.0"
+          package-manager-cache: false
       - name: Consume coordinator response
         env:
           PLAN_PATH: ${{ runner.temp }}/dynamic-ci-plan.json
@@ -157,6 +160,7 @@ jobs:
           POSTGRES_DB: ci_coordinator
           POSTGRES_PASSWORD: ci_coordinator
           POSTGRES_USER: ci_coordinator
+        ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U ci_coordinator -d ci_coordinator"
           --health-interval 5s
@@ -174,7 +178,7 @@ jobs:
       - name: Run selected witness shard
         env:
           CI_COORDINATOR_SHARD_JSON: ${{ matrix.shard_json }}
-          CI_COORDINATOR_TEST_DATABASE_DSN: postgresql+psycopg://ci_coordinator:ci_coordinator@postgres:5432/ci_coordinator
+          CI_COORDINATOR_TEST_DATABASE_DSN: postgresql+psycopg://ci_coordinator:ci_coordinator@127.0.0.1:5432/ci_coordinator
         run: |
           set -euo pipefail
           if [ ! -x .ci-coordinator/run ]; then
@@ -186,7 +190,7 @@ jobs:
   full-ci:
     name: ci/full-ci/ed96dc58121d215d5431
     needs: plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -229,9 +233,12 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "24.21.0"
+          package-manager-cache: false
       - name: Admit exactly one successful execution path
         env:
           CI_PLAN_RESULT: ${{ needs.plan.result }}
+          CI_PLAN_RUN_ATTEMPT: ${{ needs.plan.outputs.run_attempt }}
+          CI_RUN_ATTEMPT: ${{ github.run_attempt }}
           CI_PLAN_VALID: ${{ needs.plan.outputs.plan_valid }}
           CI_FALLBACK: ${{ needs.plan.outputs.fallback }}
           CI_SELECTED_JOBS_JSON: ${{ needs.plan.outputs.selected_jobs }}

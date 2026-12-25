@@ -39,7 +39,7 @@ from ci_coordinator.workflow_discovery import (
     WorkflowDiscoveryOutcome,
     WorkflowDiscoveryUnavailable,
 )
-from ci_coordinator.workflow_discovery.service import WorkflowDiscoveryService
+from ci_coordinator.workflow_discovery.service import analyze_workflow_snapshot
 from ci_coordinator.workflow_discovery.source import (
     RepositoryIdentity,
     RepositoryWorkflowSnapshot,
@@ -497,14 +497,7 @@ jobs:
         revision=revision,
         sources=(source,),
     )
-    service = WorkflowDiscoveryService(authorizer=_Authorizer(True), reader=_Reader(snapshot))
-    result = asyncio.run(
-        service(
-            actor=ACTOR,
-            scope=SCOPE,
-            revision=None if default_branch_head else revision,
-        )
-    )
+    result = analyze_workflow_snapshot(snapshot, default_branch_head)
     assert isinstance(result, WorkflowDiscoveryCompleted)
     assert result.proposal.state == ("reviewable" if default_branch_head else "blocked")
     return result
@@ -521,17 +514,3 @@ def _accept(
             attestation=review_record(completed).attestation,
         )
     )
-
-
-@dataclass
-class _Reader:
-    snapshot: RepositoryWorkflowSnapshot
-
-    async def read(
-        self,
-        *,
-        scope: RepositoryScope,
-        revision: str | None,
-    ) -> RepositoryWorkflowSnapshot:
-        del scope, revision
-        return self.snapshot

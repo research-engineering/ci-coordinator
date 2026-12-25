@@ -9,7 +9,7 @@ from ci_coordinator.kernel import utf16_sort_key
 from ci_coordinator.workflow_discovery._validation import (
     require_canonical_text_tuple,
     require_sha256,
-    require_workflow_path,
+    require_workflow_source_path,
 )
 from ci_coordinator.workflow_discovery.adoption_target import (
     AdoptionTargetProjection,
@@ -56,6 +56,7 @@ _OWNER_INPUTS: Final = tuple(
         key=utf16_sort_key,
     )
 )
+_REGISTRY_INPUTS: Final = ("target registry generated from the current workflows",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +70,7 @@ class AdoptionAssessment:
     non_claims: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        require_workflow_path(self.workflow_path)
+        require_workflow_source_path(self.workflow_path)
         if self.state not in {
             "in_place_job_set",
             "reusable_workflow_set",
@@ -178,6 +179,7 @@ def _assessment(
         )
     recommendation = _structural_recommendation(workflow, target=target)
     blockers: list[str] = []
+    content_blockers: list[str] = []
     if not report.complete:
         blockers.append("inventory_incomplete")
     if not report.local_graph_closed:
@@ -188,14 +190,22 @@ def _assessment(
         blockers.append("target_semantic_projection_absent")
     else:
         blockers.extend(_target_blockers(workflow, target))
-    if blockers:
+        changed = set(projection.changed_workflow_paths)
+        if workflow.path in changed:
+            content_blockers.append("registered_workflow_content_mismatch")
+        if changed - {workflow.path}:
+            content_blockers.append("other_registered_workflow_content_mismatch")
+    if blockers or content_blockers:
         return _create(
             report,
             workflow.path,
             state="full_only",
             recommended_adapter=recommendation,
-            blockers=tuple(blockers),
-            required_owner_inputs=_OWNER_INPUTS,
+            blockers=(*blockers, *content_blockers),
+            required_owner_inputs=(
+                *(_OWNER_INPUTS if blockers else ()),
+                *(_REGISTRY_INPUTS if content_blockers else ()),
+            ),
         )
     if target is not None and target.execution_kind == "witness-shards":
         return _create(
@@ -255,7 +265,9 @@ def _target_blockers(
             blockers.append("registered_fallback_dependencies_mismatch")
     if any(job.job_id not in jobs for job in target.execution_jobs):
         blockers.append("registered_execution_job_absent")
-    elif any(jobs[job.job_id].needs != job.needs for job in target.execution_jobs):
+    if any(
+        job.job_id in jobs and jobs[job.job_id].needs != job.needs for job in target.execution_jobs
+    ):
         blockers.append("registered_execution_dependencies_mismatch")
     gate = jobs.get(target.gate_job_id)
     if gate is None:

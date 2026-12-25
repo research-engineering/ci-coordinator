@@ -29,6 +29,8 @@ from ci_coordinator.shadow_mode import (
 )
 
 _RECORD_SCHEMA_VERSION = "ci-shadow-evidence-record/v2"
+# V3 only adds the unattributed FullCI failure. V2 facts keep their exact V2 bytes.
+_UNATTRIBUTED_RECORD_SCHEMA_VERSION = "ci-shadow-evidence-record/v3"
 
 
 class ShadowEvidenceCodecError(CanonicalRowCodecError):
@@ -91,9 +93,21 @@ def validate_shadow_profile_id(
     return _profile_id(profile_id, profile)
 
 
+def _schema_version(comparison: ShadowComparison) -> str:
+    facts = (comparison.candidate, comparison.observation)
+    return (
+        _UNATTRIBUTED_RECORD_SCHEMA_VERSION
+        if any(
+            fact is not None and fact.actual_full_ci_result is FullCiResult.FAILED_UNATTRIBUTED
+            for fact in facts
+        )
+        else _RECORD_SCHEMA_VERSION
+    )
+
+
 def _record_mapping(record: ShadowEvidenceRecord) -> dict[str, object]:
     return {
-        "schemaVersion": _RECORD_SCHEMA_VERSION,
+        "schemaVersion": _schema_version(record.comparison),
         "profileId": record.profile_id,
         "observedAt": _timestamp(record.observed_at),
         "comparison": _comparison_mapping(record.comparison),
@@ -102,7 +116,7 @@ def _record_mapping(record: ShadowEvidenceRecord) -> dict[str, object]:
 
 def _semantic_mapping(record: ShadowEvidenceRecord) -> dict[str, object]:
     return {
-        "schemaVersion": _RECORD_SCHEMA_VERSION,
+        "schemaVersion": _schema_version(record.comparison),
         "profileId": record.profile_id,
         "comparison": _comparison_mapping(record.comparison),
     }
@@ -112,11 +126,16 @@ def _record_from_mapping(mapping: dict[str, object]) -> ShadowEvidenceRecord:
     require_exact_keys(
         mapping, {"schemaVersion", "profileId", "observedAt", "comparison"}, "record"
     )
-    if mapping["schemaVersion"] != _RECORD_SCHEMA_VERSION:
+    if mapping["schemaVersion"] not in {
+        _RECORD_SCHEMA_VERSION,
+        _UNATTRIBUTED_RECORD_SCHEMA_VERSION,
+    }:
         raise ShadowEvidenceCodecError("stored shadow evidence schema version is unsupported")
     profile_id = _text(mapping["profileId"], "shadow evidence profile id")
     observed_at = _parse_timestamp(mapping["observedAt"])
     comparison = _comparison_from_mapping(mapping["comparison"])
+    if mapping["schemaVersion"] != _schema_version(comparison):
+        raise ShadowEvidenceCodecError("stored shadow evidence exceeds its schema version")
     try:
         return ShadowEvidenceRecord(profile_id, observed_at, comparison)
     except (TypeError, ValueError) as error:

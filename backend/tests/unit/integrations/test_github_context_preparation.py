@@ -49,7 +49,17 @@ def test_warm_request_reuses_equal_facts_but_still_checks_live_identity(event: s
 
 
 @pytest.mark.parametrize(
-    "drift", ["installation", "owner", "name", "repository", "pr_base", "pr_head", "pr_number"]
+    "drift",
+    [
+        "installation",
+        "owner",
+        "name",
+        "repository",
+        "pr_base",
+        "pr_base_branch",
+        "pr_head",
+        "pr_number",
+    ],
 )
 def test_warm_context_never_overrides_current_provider_identity(drift: str) -> None:
     async def scenario() -> None:
@@ -76,6 +86,7 @@ def test_warm_context_never_overrides_current_provider_identity(drift: str) -> N
                         number=8 if drift == "pr_number" else 7,
                         base_sha="c" * 40 if drift == "pr_base" else request.base_sha,
                         head_sha="c" * 40 if drift == "pr_head" else request.head_sha,
+                        base_branch="feature" if drift == "pr_base_branch" else "main",
                     )
                 )
             return _valid_handler()(call)
@@ -87,13 +98,15 @@ def test_warm_context_never_overrides_current_provider_identity(drift: str) -> N
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("late_stage", ["preparation", "repository", "pr"])
+@pytest.mark.parametrize("late_stage", ["preparation", "repository", "pr", "executed_graph"])
 def test_age_is_owned_by_acquisition_and_checked_after_external_await(late_stage: str) -> None:
     async def scenario() -> None:
         clock = PreparationClock()
         transport = _Transport(_valid_handler())
         provider = GitHubRepositoryContextProvider(_Factory(transport), clock=clock)
         request = _request("pull_request")
+        if late_stage == "executed_graph":
+            request = replace(request, execution_sha="e" * 40)
         epoch = (await provider.load(request, _policy())).repo_epoch
         armed = False
 
@@ -105,6 +118,7 @@ def test_age_is_owned_by_acquisition_and_checked_after_external_await(late_stage
                     "preparation": "workflow_catalog.get_content",
                     "repository": "repositories.get_by_id",
                     "pr": "diff.get_pull_request",
+                    "executed_graph": "workflow_catalog.get_content",
                 }[late_stage]
             ):
                 clock.value = 130.0
@@ -117,7 +131,10 @@ def test_age_is_owned_by_acquisition_and_checked_after_external_await(late_stage
         transport.requests.clear()
         result = await provider.load(request, _policy())
         assert not result.planning_input.full_ci_invalidating
-        assert any(r.operation == "workflow_catalog.get_content" for r in transport.requests)
+        assert any(
+            r.operation == "workflow_catalog.get_content" and r.query[0].value == request.head_sha
+            for r in transport.requests
+        )
 
     asyncio.run(scenario())
 

@@ -97,6 +97,8 @@ documentation file can omit the two unaffected utilities without pretending
 that unrelated application dependencies have been exhaustively discovered.
 No import or service dependency edges are inferred: the omission domain is the
 two direct-input utility predicates, while every native family remains selected.
+`repository-quality` owns the committed graph: it is never omittable, and its
+`self_ci_generate --check` rebuilds the graph and fails on any difference.
 External vulnerability feeds
 require fresh checks even when source bytes are unchanged.
 

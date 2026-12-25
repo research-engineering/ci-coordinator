@@ -21,10 +21,6 @@ class CommittedButCleanupFailed(PersistenceError):
     pass
 
 
-class MigrationMismatch(PersistenceError):
-    pass
-
-
 class PersistenceInvariantViolation(PersistenceError):
     pass
 

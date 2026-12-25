@@ -13,6 +13,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 type RuntimeMode = Literal["disabled", "enforcing", "non_enforcing"]
 MAX_PLAN_TTL_SECONDS = 300
+MAX_ENFORCEMENT_SCOPE_COUNT = 81
 _MAX_SECRET_UTF8_BYTES = 65_536
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _GITHUB_OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
@@ -530,7 +531,7 @@ def _require_production_admission_settings(settings: EnforcingRuntimeSettings) -
     if (
         type(scopes) is not frozenset
         or not scopes
-        or len(scopes) > 1_024
+        or len(scopes) > MAX_ENFORCEMENT_SCOPE_COUNT
         or any(not is_repository_scope(value) for value in scopes)
         or not scopes.issubset(settings.control_plane_scope_allowlist)
     ):

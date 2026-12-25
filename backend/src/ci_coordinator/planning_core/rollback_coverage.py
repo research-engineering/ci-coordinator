@@ -9,6 +9,7 @@ from typing import cast
 from ci_coordinator.config_control import RepositoryScope, ValidatedEpochDraft
 from ci_coordinator.config_control.planning_projection import project_dynamic_ci_planning
 from ci_coordinator.config_epochs.rollback import CoverageRelation
+from ci_coordinator.planning_core.omission_proof import catalog_permits_omission
 from ci_coordinator.planning_core.policy import PlanningPolicy
 from ci_coordinator.validation_contract import ValidationObligation, depth_rank
 
@@ -52,7 +53,10 @@ def _compare_retained_epoch_coverage(
 
     active_outer, active_dynamic = _compiled_policy_parts(active.compiled_policy_bytes)
     target_outer, target_dynamic = _compiled_policy_parts(target.compiled_policy_bytes)
-    if active_outer != target_outer or active_dynamic is None or target_dynamic is None:
+    if target_dynamic is None:
+        # A policy without dynamicCi yields no candidate, so every plan is FullCI.
+        return "equal" if active_dynamic is None else "greater"
+    if active_dynamic is None or active_outer != target_outer:
         return "incomparable"
 
     active_projection = project_dynamic_ci_planning(active)
@@ -88,6 +92,12 @@ def _compare_retained_epoch_coverage(
         if relation is None:
             return "incomparable"
         directions.extend(relation)
+    if catalog_permits_omission(target_policy.catalog) and not catalog_permits_omission(
+        active_policy.catalog
+    ):
+        # The obligations alone do not show this: the active policy may allow an omission
+        # that it never makes, because it requires no check of the dependency graph.
+        directions.append(-1)
     return _collapse_directions(directions)
 
 

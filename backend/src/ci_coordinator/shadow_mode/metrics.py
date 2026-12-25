@@ -13,12 +13,19 @@ from ci_coordinator.shadow_mode.comparator import (
 class ShadowMetrics:
     safe: int
     unsafe: int
+    unattributed_failure: int
     unknown: int
     replay_mismatch: int
 
     @property
     def total(self) -> int:
-        return self.safe + self.unsafe + self.unknown + self.replay_mismatch
+        return (
+            self.safe
+            + self.unsafe
+            + self.unattributed_failure
+            + self.unknown
+            + self.replay_mismatch
+        )
 
 
 def derive_metrics(comparisons: Iterable[ShadowComparison]) -> ShadowMetrics:
@@ -28,6 +35,7 @@ def derive_metrics(comparisons: Iterable[ShadowComparison]) -> ShadowMetrics:
     return ShadowMetrics(
         safe=counts[ShadowComparisonClassification.SAFE],
         unsafe=counts[ShadowComparisonClassification.UNSAFE],
+        unattributed_failure=counts[ShadowComparisonClassification.UNATTRIBUTED_FAILURE],
         unknown=counts[ShadowComparisonClassification.UNKNOWN],
         replay_mismatch=counts[ShadowComparisonClassification.REPLAY_MISMATCH],
     )

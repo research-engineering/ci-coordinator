@@ -13,7 +13,7 @@ from target_authority_producers.factories import WORKFLOW_PATH
 
 from ci_coordinator.config_control import RepositoryScope, ValidatedEpochDraft
 from ci_coordinator.config_control.planning_projection import project_dynamic_ci_planning
-from ci_coordinator.production_admission.limits import MAX_PRODUCTION_STAGE_BYTES
+from ci_coordinator.production_admission.limits import MAX_PRODUCTION_EVIDENCE_BYTES
 from ci_coordinator.production_admission.model import ProductionScopeGrant, ProductionScopeSubject
 from ci_coordinator.production_admission.relation import (
     MAX_PRODUCTION_GENERATION,
@@ -167,7 +167,7 @@ def test_staging_rejects_every_independently_resigned_relation_mismatch(
 
 
 @pytest.mark.parametrize(
-    "content", [b"", b" " * (MAX_PRODUCTION_STAGE_BYTES + 1)], ids=("empty", "over-limit")
+    "content", [b"", b" " * (MAX_PRODUCTION_EVIDENCE_BYTES + 1)], ids=("empty", "over-limit")
 )
 def test_staging_rejects_byte_overflow_before_decoding(
     retained: EvidenceFixture, subject: ProductionScopeSubject, content: bytes

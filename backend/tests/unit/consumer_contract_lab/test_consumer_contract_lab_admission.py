@@ -300,8 +300,7 @@ def test_native_capture_acceptance_setup_and_close_keep_owned_drain(
         monkeypatch.setattr(process, "_spawn_error", handler_cut)
     try:
         with bootstrap.lifetime_invocation(("-c", source), timeout_seconds=10) as invocation:
-            lifetime_owner = bootstrap if owner == "image-entry" else cast(ModuleType, owner)
-            received = lifetime_owner._decode_lifetime(invocation.arguments[-1])
+            received = bootstrap._decode_lifetime(invocation.arguments[-1])
             previous = signal.signal(signal.SIGTERM, received.signal)
             try:
                 with bootstrap.borrowed_lifetime(received):
@@ -429,7 +428,6 @@ def test_native_capture_acceptance_setup_and_close_keep_owned_drain(
             child.wait(timeout=2)
 
 
-@pytest.mark.parametrize("owner", [bootstrap, process], ids=["bootstrap", "verified-image"])
 @pytest.mark.parametrize(
     "operand",
     [
@@ -449,7 +447,6 @@ def test_native_capture_acceptance_setup_and_close_keep_owned_drain(
 )
 def test_lifetime_decoders_reject_each_operand_after_a_valid_positive(
     managed_consumer_lifetime: tuple[LifetimeScope, int, int],
-    owner: ModuleType,
     operand: str,
 ) -> None:
     scope, _, descriptor = managed_consumer_lifetime
@@ -466,7 +463,7 @@ def test_lifetime_decoders_reject_each_operand_after_a_valid_positive(
             "stopGrace": 1,
             "leases": [{"fd": descriptor, "device": identity.st_dev, "inode": identity.st_ino}],
         }
-        admitted = owner._decode_lifetime(json.dumps(payload))
+        admitted = bootstrap._decode_lifetime(json.dumps(payload))
         assert admitted.inherited_fds == (descriptor,)
         assert admitted.reader == reader
         assert not admitted.stop_requested()
@@ -497,7 +494,7 @@ def test_lifetime_decoders_reject_each_operand_after_a_valid_positive(
         if operand == "duplicate-field":
             encoded = '{"version":1,' + encoded[1:]
         with pytest.raises(ValueError):
-            owner._decode_lifetime(encoded)
+            bootstrap._decode_lifetime(encoded)
         assert descriptor in scope.inherited_fds
         os.fstat(descriptor)
     finally:
@@ -507,11 +504,9 @@ def test_lifetime_decoders_reject_each_operand_after_a_valid_positive(
             os.close(readonly)
 
 
-@pytest.mark.parametrize("owner", [bootstrap, process], ids=["bootstrap", "verified-image"])
 @pytest.mark.parametrize("cut", ["positive", "partial", "eof", "expired", "repeat"])
 def test_first_stop_frame_is_not_a_renewable_or_multicast_grant(
     managed_consumer_lifetime: tuple[LifetimeScope, int, int],
-    owner: ModuleType,
     cut: str,
 ) -> None:
     _, _, descriptor = managed_consumer_lifetime
@@ -519,7 +514,7 @@ def test_first_stop_frame_is_not_a_renewable_or_multicast_grant(
     try:
         os.set_blocking(reader, False)
         identity = os.fstat(descriptor)
-        admitted = owner._decode_lifetime(
+        admitted = bootstrap._decode_lifetime(
             json.dumps(
                 {
                     "version": 1,
@@ -544,7 +539,8 @@ def test_first_stop_frame_is_not_a_renewable_or_multicast_grant(
             assert admitted.cancellation_deadline == 0
         else:
             assert admitted.cancellation_deadline == force
-            schedule = owner._StopSchedule(admitted, None, admitted.deadline)
+            assert admitted.deadline is not None
+            schedule = bootstrap._StopSchedule(admitted, None, admitted.deadline)
             first = schedule.bounds()
             assert first[0] <= first[1] <= max(force, time.monotonic())
             assert schedule.bounds() == first
@@ -659,6 +655,12 @@ raise SystemExit(status)
     assert terminal["closed"] and all(value is True for value in terminal["closed"])
     assert (b"primary-probe-error" in result.stderr) is (mode in {"exception", "exception-close"})
     assert result.process_group_quiescent is True
+
+
+def test_current_image_declares_the_lifetime_protocol_its_receiver_implements() -> None:
+    bootstrap._require_lifetime_receiver(Path(bootstrap.__file__).parents[1])
+
+    assert process.LAB_LIFETIME_PROTOCOL == bootstrap.LAB_LIFETIME_PROTOCOL
 
 
 @pytest.mark.parametrize("managed", [False, True], ids=["public", "managed"])

@@ -46,6 +46,10 @@ export function WorkflowDiscoveryProposal({
   const { proposal } = report;
   const reviewable = proposal.state === "reviewable";
   const Icon = reviewable ? ShieldCheck : ShieldAlert;
+  const active =
+    proposal.admittedEpochId !== null && expectedActive?.epochId === proposal.admittedEpochId
+      ? expectedActive
+      : undefined;
   return (
     <section className="discovery-proposal" aria-labelledby="discovery-proposal-heading">
       <header>
@@ -63,9 +67,10 @@ export function WorkflowDiscoveryProposal({
           </strong>
           <p>
             {reviewable
-              ? "The source passed existing policy admission. It is not registered or active."
+              ? "The source passed existing policy admission. Discovery does not register or activate this proposal."
               : "No policy bytes were emitted because a required static identity is unproven."}
           </p>
+          {active ? <p>This configuration is active at revision {active.revision}.</p> : null}
           {reviewable ? (
             <p>
               Activation records this policy. Its rules, expected signals and time windows are not

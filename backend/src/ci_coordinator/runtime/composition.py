@@ -104,6 +104,7 @@ from ci_coordinator.integrations.github import (
     GitHubRunnerSnapshotProvider,
     GitHubWorkflowSnapshotReader,
 )
+from ci_coordinator.integrations.github.base_revision import GitHubBaseRevisionVerifier
 from ci_coordinator.integrations.github.ci_economics_provider import (
     GitHubCiEconomicsProvider,
 )
@@ -237,6 +238,7 @@ from ci_coordinator.runtime.reconciliation_service import (
 from ci_coordinator.runtime.resources import RuntimeResources
 from ci_coordinator.runtime.shutdown_budget import partition_shutdown_budget
 from ci_coordinator.runtime.webhook_admission import ProcessWebhookAdmission
+from ci_coordinator.runtime.workflow_analysis import analyze_workflow_snapshot_in_worker
 from ci_coordinator.runtime_settings import (
     EnforcingRuntimeSettings,
     NonEnforcingRuntimeSettings,
@@ -461,6 +463,8 @@ def _compose_connected_dependencies(
             clock=clock,
             convergence_policy=convergence_policy,
             max_claims=settings.reconciliation_scan_limit,
+            startup_bound_seconds=settings.reconciliation_startup_timeout_seconds,
+            monotonic_clock=SystemMonotonicClock(),
             terminal_persistence=round_store,
             shadow_projector=ShadowReconciliationProjector(clock, runtime_metrics),
         )
@@ -582,6 +586,7 @@ def _compose_connected_dependencies(
             contexts,
             runtime_metrics,
             diagnostics,
+            base_revisions=GitHubBaseRevisionVerifier(github),
         )
         dynamic_plans = DynamicPlanService(
             active_epochs=active_epochs,
@@ -646,6 +651,7 @@ def _compose_connected_dependencies(
         workflow_discovery = WorkflowDiscoveryService(
             authorizer=control_plane_authorizer,
             reader=workflow_reader,
+            analysis=analyze_workflow_snapshot_in_worker,
         )
         proposal_review_store = TransactionalProposalReviewStore(proposal_review_uow)
         governance_baseline_store = TransactionalGovernanceBaselineStore(governance_baseline_uow)

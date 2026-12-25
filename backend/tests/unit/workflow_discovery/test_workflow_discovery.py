@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -17,13 +19,18 @@ from ci_coordinator.workflow_discovery import (
 )
 from ci_coordinator.workflow_discovery._syntax_fields import PROPOSAL_EVENT_ACTIONS
 from ci_coordinator.workflow_discovery._yaml_preflight import preflight_yaml_events
+from ci_coordinator.workflow_discovery.evidence import Fact, Unknown
 from ci_coordinator.workflow_discovery.graph import analyze_call_graph
 from ci_coordinator.workflow_discovery.outcomes import (
+    SnapshotAnalysisOutcome,
     WorkflowDiscoveryCompleted,
     WorkflowDiscoveryForbidden,
 )
 from ci_coordinator.workflow_discovery.parser import parse_workflow
-from ci_coordinator.workflow_discovery.service import WorkflowDiscoveryService
+from ci_coordinator.workflow_discovery.service import (
+    WorkflowDiscoveryService,
+    analyze_workflow_snapshot,
+)
 from ci_coordinator.workflow_discovery.source import (
     RepositoryIdentity,
     RepositoryWorkflowSnapshot,
@@ -64,7 +71,7 @@ jobs:
     )
 
     assert isinstance(result, ParsedWorkflow)
-    assert len(result.facts) + len(result.unknowns) == 32
+    assert len(result.facts) + len(result.unknowns) == 35
     assert result.summary.triggers == ("push",)
     assert result.summary.jobs[0].provider_signal_name == "Full CI"
     assert "do-not-return-this-value" not in repr(result)
@@ -94,6 +101,64 @@ def test_parser_rejects_non_json_yaml_features(document: str, code: str) -> None
     assert result.unknown.reason == code
 
 
+@pytest.mark.parametrize(
+    ("document", "code", "line", "column"),
+    [
+        ("%YAML 1.0\n---\njobs: {}\n", "invalid_syntax", 1, 1),
+        ("%YAML 1.1\n---\njobs: {}\n", "invalid_yaml_version", 2, 1),
+        ("%YAML 1.3\n---\njobs: {}\n", "invalid_syntax", 1, 1),
+        (f"%YAML 1.{'9' * 5_000}\n---\njobs: {{}}\n", "invalid_syntax", 1, 1),
+        ("jobs:\n%YAML 1.3\n---\n", "invalid_syntax", 2, 1),
+        ('jobs: {}\nname: "\\U00110000"\n', "invalid_syntax", 2, 5),
+        ('name: "\\ud83d\\ude80 Deploy"\n', "surrogate_escape_forbidden", 1, 7),
+        ('jobs: {}\n"\\ud83d": 1\n', "surrogate_escape_forbidden", 2, 1),
+        ("jobs: [\n", "invalid_syntax", 2, 1),
+    ],
+    ids=(
+        "older-version",
+        "yaml-1.1",
+        "newer-version",
+        "oversized-version",
+        "late-directive",
+        "escape-beyond-unicode",
+        "surrogate-value",
+        "surrogate-key",
+        "unclosed-sequence",
+    ),
+)
+def test_malformed_source_is_an_attributed_unknown_beside_admitted_workflows(
+    document: str,
+    code: str,
+    line: int,
+    column: int,
+) -> None:
+    malformed = _source(document, ".github/workflows/malformed.yml")
+
+    result = _completed(_source(_valid_document()), malformed)
+
+    assert result.report.complete is False
+    assert [workflow.path for workflow in result.report.workflows] == [".github/workflows/ci.yml"]
+    assert [
+        (
+            item.reason,
+            item.provenance.workflow_path,
+            item.provenance.location.line,
+            item.provenance.location.column,
+        )
+        for item in result.report.unknowns
+        if item.field == "workflow.document"
+    ] == [(code, malformed.path, line, column)]
+
+
+def test_admitted_yaml_version_and_scalar_escape_remain_projected() -> None:
+    document = "%YAML 1.2\n---\n" + _valid_document().replace("Full CI", '"\\U0001F600 CI"')
+
+    result = _completed(_source(document))
+
+    assert result.report.complete is True
+    assert result.proposal.selected_job_name == "\U0001f600 CI"
+
+
 def test_event_preflight_enforces_depth_before_node_composition() -> None:
     failure = preflight_yaml_events(
         "value: [[[1]]]",
@@ -119,6 +184,19 @@ def test_event_preflight_enforces_depth_before_node_composition() -> None:
         ("example/shared/.github/workflows/python.yaml@main", "remote", "remote", False),
         ("example/shared/.github/workflows/nested/python.yml@main", "unknown", "invalid", None),
         ("example/shared/.github/workflows/python.yml@", "unknown", "invalid", None),
+        ("example/shared/.github/workflows/python.yml@ main", "unknown", "invalid", None),
+        (
+            f"example/shared/.github/workflows/python.yml@{'b' * 256}",
+            "remote",
+            "remote",
+            False,
+        ),
+        (
+            f"example/shared/.github/workflows/python.yml@{'b' * 257}",
+            "unknown",
+            "invalid",
+            None,
+        ),
         ("/shared/.github/workflows/python.yml@main", "unknown", "invalid", None),
     ],
 )
@@ -136,7 +214,7 @@ def test_remote_workflow_coordinates_use_the_exact_provider_grammar(
     )
     assert isinstance(parsed, ParsedWorkflow)
 
-    edge = analyze_call_graph((parsed,)).edges[0]
+    edge = analyze_call_graph((parsed,), (parsed.summary.path,)).edges[0]
 
     assert (edge.kind, edge.status, edge.remote_ref_immutable) == (
         expected_kind,
@@ -147,7 +225,7 @@ def test_remote_workflow_coordinates_use_the_exact_provider_grammar(
 
 def test_forbidden_scope_performs_no_snapshot_read() -> None:
     reader = _Reader(_snapshot(_source(_valid_document())))
-    service = WorkflowDiscoveryService(authorizer=_Authorizer(False), reader=reader)
+    service = _service(_Authorizer(False), reader)
 
     result = asyncio.run(service(actor="operator", scope=SCOPE, revision=None))
 
@@ -155,18 +233,16 @@ def test_forbidden_scope_performs_no_snapshot_read() -> None:
     assert reader.calls == 0
 
 
-def test_partial_source_failure_is_incomplete_and_blocks_policy_bytes() -> None:
+@pytest.mark.parametrize("filename", ["missing.yml", "windows\\ci.yml"])
+def test_partial_source_failure_is_incomplete_and_blocks_policy_bytes(filename: str) -> None:
     source = _source(_valid_document())
     failure = WorkflowSourceFailure(
-        ".github/workflows/missing.yml",
+        f".github/workflows/{filename}",
         "b" * 40,
         10,
         "not_found",
     )
-    service = WorkflowDiscoveryService(
-        authorizer=_Authorizer(True),
-        reader=_Reader(_snapshot(source, failures=(failure,))),
-    )
+    service = _service(_Authorizer(True), _Reader(_snapshot(source, failures=(failure,))))
 
     result = asyncio.run(service(actor="operator", scope=SCOPE, revision=REVISION))
 
@@ -180,9 +256,83 @@ def test_partial_source_failure_is_incomplete_and_blocks_policy_bytes() -> None:
     assert "inventory_incomplete" in result.proposal.blockers
 
 
+@pytest.mark.parametrize(
+    ("unparsed_filenames", "unread_filenames"),
+    [
+        (("a.yml", "b.yml"), ()),
+        ((), ("a.yml", "b.yml")),
+        (("a.yml",), ("b.yml",)),
+    ],
+    ids=("unparsed", "unread", "mixed"),
+)
+@pytest.mark.parametrize("admitted", [(), (".github/workflows/ci.yml",)])
+def test_every_failed_source_keeps_its_own_unknown(
+    unparsed_filenames: tuple[str, ...],
+    unread_filenames: tuple[str, ...],
+    admitted: tuple[str, ...],
+) -> None:
+    anchored = "on: push\njobs:\n  test: &job {runs-on: ubuntu-latest, steps: []}\n  copy: *job\n"
+    sources = (
+        *(_source(_valid_document(), path) for path in admitted),
+        *(_source(anchored, f".github/workflows/{name}") for name in unparsed_filenames),
+    )
+    failures = tuple(
+        WorkflowSourceFailure(f".github/workflows/{name}", "b" * 40, 10, "unavailable")
+        for name in unread_filenames
+    )
+
+    result = _completed(*sources, failures=failures)
+
+    assert result.report.complete is False
+    assert tuple(workflow.path for workflow in result.report.workflows) == admitted
+    assert sorted(
+        (item.provenance.workflow_path, item.reason)
+        for item in result.report.unknowns
+        if item.field == "workflow.document"
+    ) == sorted(
+        (
+            *((f".github/workflows/{name}", "anchor_forbidden") for name in unparsed_filenames),
+            *((f".github/workflows/{name}", "source_unavailable") for name in unread_filenames),
+        )
+    )
+    assert "inventory_incomplete" in result.proposal.blockers
+
+
+@pytest.mark.parametrize("field", ["workflow.name", "call.target", "workflow.document"])
+def test_second_outcome_for_one_predicate_remains_rejected(field: str) -> None:
+    report = _completed(
+        _source(
+            _call_document("./.github/workflows/target.yml"),
+            ".github/workflows/caller.yml",
+        ),
+        _source(_callable_document(), ".github/workflows/target.yml"),
+        failures=(
+            WorkflowSourceFailure(".github/workflows/unread.yml", "b" * 40, 10, "unavailable"),
+        ),
+    ).report
+    outcomes: tuple[Fact | Unknown, ...] = (*report.facts, *report.unknowns)
+    outcome = next(item for item in outcomes if item.field == field)
+    contradiction = Unknown.create(
+        subject_id=outcome.subject_id,
+        category=outcome.category,
+        field=field,
+        reason="contradicting_outcome",
+        criticality="safety",
+        provenance=outcome.provenance,
+    )
+
+    with pytest.raises(ValueError, match="both asserted and unknown"):
+        replace(
+            report,
+            unknowns=tuple(
+                sorted((*report.unknowns, contradiction), key=lambda item: item.unknown_id)
+            ),
+        )
+
+
 def test_identical_snapshot_produces_identical_admitted_proposal() -> None:
     snapshot = _snapshot(_source(_valid_document()))
-    service = WorkflowDiscoveryService(authorizer=_Authorizer(True), reader=_Reader(snapshot))
+    service = _service(_Authorizer(True), _Reader(snapshot))
 
     first = asyncio.run(service(actor="operator", scope=SCOPE, revision=None))
     second = asyncio.run(service(actor="operator", scope=SCOPE, revision=None))
@@ -287,10 +437,43 @@ def test_existing_sharded_fixture_has_a_distinct_non_authoritative_state() -> No
     assert assessment.required_owner_inputs == ()
 
 
-def test_adoption_rejects_registry_signal_drift() -> None:
+@pytest.mark.parametrize(
+    ("changed_workflow_paths", "blockers"),
+    [
+        ((".github/workflows/ci.yml",), ("registered_workflow_content_mismatch",)),
+        (
+            (".github/workflows/request.yml",),
+            ("other_registered_workflow_content_mismatch",),
+        ),
+        (
+            (".github/workflows/ci.yml", ".github/workflows/request.yml"),
+            (
+                "other_registered_workflow_content_mismatch",
+                "registered_workflow_content_mismatch",
+            ),
+        ),
+    ],
+)
+def test_adoption_rejects_registered_workflow_content_drift(
+    changed_workflow_paths: tuple[str, ...],
+    blockers: tuple[str, ...],
+) -> None:
+    projection = _native_adoption_projection(changed_workflow_paths=changed_workflow_paths)
+
+    result = _completed(_source(_adapted_native_document()), target_projection=projection)
+
+    assessment = result.adoption_assessments[0]
+    assert (assessment.state, assessment.blockers) == ("full_only", blockers)
+    assert assessment.required_owner_inputs == (
+        "target registry generated from the current workflows",
+    )
+
+
+@pytest.mark.parametrize("gate_signal_name", ["Different Gate", "Pull Request Gate "])
+def test_adoption_rejects_registry_signal_drift(gate_signal_name: str) -> None:
     result = _completed(
         _source(_adapted_native_document()),
-        target_projection=_native_adoption_projection(gate_signal_name="Different Gate"),
+        target_projection=_native_adoption_projection(gate_signal_name=gate_signal_name),
     )
     assessment = result.adoption_assessments[0]
 
@@ -344,6 +527,36 @@ def test_adoption_rejects_incomplete_or_unsafe_target_topology(
 
     assert result.adoption_assessments[0].state == "full_only"
     assert blocker in result.adoption_assessments[0].blockers
+
+
+@pytest.mark.parametrize(
+    ("test_needs", "execution_blockers"),
+    [
+        ("[lint, plan]", ["registered_execution_job_absent"]),
+        (
+            "plan",
+            ["registered_execution_dependencies_mismatch", "registered_execution_job_absent"],
+        ),
+    ],
+    ids=("present-job-matches", "present-job-differs"),
+)
+def test_an_absent_execution_job_does_not_hide_another_dependency_mismatch(
+    test_needs: str,
+    execution_blockers: list[str],
+) -> None:
+    document = (
+        _adapted_native_document()
+        .replace("  lint:\n    name: Lint\n", "  format:\n    name: Format\n")
+        .replace("    needs: [lint, plan]\n", f"    needs: {test_needs}\n")
+    )
+
+    result = _completed(_source(document), target_projection=_native_adoption_projection())
+
+    assert [
+        blocker
+        for blocker in result.adoption_assessments[0].blockers
+        if blocker.startswith("registered_execution_")
+    ] == execution_blockers
 
 
 def test_adoption_rejects_an_extra_gate_dependency_even_when_the_job_exists() -> None:
@@ -423,7 +636,7 @@ def test_local_call_graph_resolves_only_same_snapshot_targets_and_detects_cycles
         ".github/workflows/target.yml",
     )
 
-    resolved = _completed(caller, _source(_valid_document(), target.path))
+    resolved = _completed(caller, _source(_callable_document(), target.path))
     cyclic = _completed(caller, target)
 
     assert resolved.report.local_graph_closed is True
@@ -479,6 +692,100 @@ def test_local_call_graph_classifies_cycles_and_only_overlong_paths(local_prefix
     }
 
 
+@pytest.mark.parametrize("local_prefix", ["./", "$/"])
+@pytest.mark.parametrize(
+    ("target", "status", "reasons"),
+    [
+        ("absent", "missing", ["local_call_target_missing"]),
+        ("unparsed", "not_analyzed", ["local_call_target_not_analyzed"]),
+        ("unread", "not_analyzed", ["local_call_target_not_analyzed"]),
+        ("parsed", "resolved", []),
+    ],
+)
+def test_a_local_call_distinguishes_an_absent_target_from_an_unanalyzed_source(
+    local_prefix: str,
+    target: str,
+    status: str,
+    reasons: list[str],
+) -> None:
+    target_path = f".github/workflows/{target}.yml"
+    result = _completed(
+        _source(_call_document(f"{local_prefix}{target_path}"), ".github/workflows/caller.yml"),
+        _source("name: &name Target\non: workflow_call\n", ".github/workflows/unparsed.yml"),
+        _source(_callable_document(), ".github/workflows/parsed.yml"),
+        failures=(
+            WorkflowSourceFailure(".github/workflows/unread.yml", "b" * 40, 10, "unavailable"),
+        ),
+    )
+
+    report = result.report
+    assert [(edge.kind, edge.status, edge.target_path) for edge in report.call_edges] == [
+        ("local", status, target_path)
+    ]
+    assert [item.reason for item in report.unknowns if item.field == "call.target"] == reasons
+    assert (target_path in {source.path for source in report.sources}) is (status != "missing")
+    assert report.local_graph_closed is (status == "resolved")
+    assert ("local_graph_open" in result.proposal.blockers) is (status != "resolved")
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    ["push", "[push, workflow_dispatch]", "{workflow_call: {}, push: {}}", "${{ inputs.on }}"],
+)
+def test_a_call_resolves_only_to_a_target_that_declares_workflow_call(trigger: str) -> None:
+    target = _callable_document().replace("on:\n  workflow_call:\n", f"on: {trigger}\n")
+    result = _completed(
+        _source(_call_document("./.github/workflows/target.yml"), ".github/workflows/caller.yml"),
+        _source(target, ".github/workflows/target.yml"),
+    )
+
+    is_callable = "workflow_call" in trigger
+    edge = result.report.call_edges[0]
+    assert (edge.kind, edge.status, edge.target_path) == (
+        "local",
+        "resolved" if is_callable else "not_callable",
+        ".github/workflows/target.yml",
+    )
+    assert result.report.local_graph_closed is is_callable
+    assert ("local_graph_open" in result.proposal.blockers) is not is_callable
+    assert [item.reason for item in result.report.unknowns if item.field == "call.target"] == (
+        [] if is_callable else ["local_call_target_not_callable"]
+    )
+
+
+@pytest.mark.parametrize(("direct_calls", "within_limit"), [(48, True), (49, False)])
+def test_a_call_tree_counts_unique_local_and_remote_workflows_per_caller(
+    direct_calls: int,
+    within_limit: bool,
+) -> None:
+    calls = "".join(
+        f"  remote-{index}:\n    uses: example/a/.github/workflows/w.yml@v{index % direct_calls}\n"
+        for index in range(direct_calls + 1)
+    )
+    caller = f"on: push\njobs:\n  call:\n    uses: ./.github/workflows/middle.yml\n{calls}"
+    middle = "on: workflow_call\njobs:\n  nested: {uses: ./.github/workflows/leaf.yml}\n"
+
+    result = _completed(
+        _source(caller, ".github/workflows/caller.yml"),
+        _source(middle, ".github/workflows/middle.yml"),
+        _source(_callable_document(), ".github/workflows/leaf.yml"),
+    )
+
+    statuses: dict[str, set[str]] = {}
+    for edge in result.report.call_edges:
+        statuses.setdefault(edge.caller_workflow_path, set()).add(edge.status)
+    assert statuses == {
+        ".github/workflows/caller.yml": (
+            {"remote", "resolved"} if within_limit else {"unique_limit_exceeded"}
+        ),
+        ".github/workflows/middle.yml": {"resolved"},
+    }
+    assert result.report.local_graph_closed is within_limit
+    assert (
+        "unique_called_workflow_limit_exceeded" in {item.reason for item in result.report.unknowns}
+    ) is not within_limit
+
+
 @pytest.mark.parametrize(
     ("reference", "kind", "status"),
     [
@@ -486,6 +793,8 @@ def test_local_call_graph_classifies_cycles_and_only_overlong_paths(local_prefix
         ("$/.github/workflows/target.yml@main", "unknown", "invalid"),
         ("$/.github/workflows/nested/target.yml", "unknown", "invalid"),
         ("$/.github/workflows/../target.yml", "unknown", "invalid"),
+        ("'./.github/workflows/target.yml '", "unknown", "invalid"),
+        ("'example/shared/.github/workflows/target.yml@main '", "unknown", "invalid"),
     ],
 )
 def test_github_same_repository_calls_reject_unavailable_or_invalid_targets(
@@ -498,6 +807,55 @@ def test_github_same_repository_calls_reject_unavailable_or_invalid_targets(
     assert result.proposal.state == "blocked"
 
 
+@pytest.mark.parametrize(
+    ("uses", "blockers"),
+    [
+        ("''", ("local_graph_open",)),
+        (f"./.github/workflows/{'x' * 4_096}.yml", ("local_graph_open",)),
+        ("5", ("local_graph_open",)),
+        ("null", ("local_graph_open",)),
+        ("{path: ./.github/workflows/target.yml}", ("local_graph_open",)),
+        ("example/shared/.github/workflows/target.yml@main", ()),
+    ],
+    ids=("empty", "overlong", "number", "null", "mapping", "retained"),
+)
+@pytest.mark.parametrize("caller_is_selected", [True, False])
+def test_a_declared_call_without_a_retained_target_opens_the_graph(
+    uses: str,
+    blockers: tuple[str, ...],
+    caller_is_selected: bool,
+) -> None:
+    selected = _aggregate_document()
+    called = selected.replace(
+        "    name: Lint\n    runs-on: ubuntu-latest\n    steps: []\n",
+        f"    name: Lint\n    uses: {uses}\n",
+    )
+    other = f"on: push\njobs:\n  call:\n    uses: {uses}\n"
+    sources = (
+        (_source(called),)
+        if caller_is_selected
+        else (_source(selected), _source(other, ".github/workflows/other.yml"))
+    )
+
+    result = _completed(*sources)
+
+    report = result.report
+    assert report.complete is True
+    assert (report.local_graph_closed, result.proposal.blockers) == (not blockers, blockers)
+    unretained = [
+        (item.provenance.workflow_path, item.provenance.location.line)
+        for item in report.unknowns
+        if item.field == "job.uses"
+    ]
+    if blockers:
+        line = (called if caller_is_selected else other).splitlines().index(f"    uses: {uses}") + 1
+        assert (report.call_edges, unretained) == ((), [(sources[-1].path, line)])
+        with pytest.raises(ValueError, match="closure"):
+            replace(report, local_graph_closed=True)
+    else:
+        assert ([edge.status for edge in report.call_edges], unretained) == (["remote"], [])
+
+
 @pytest.mark.parametrize("local_prefix", ["./", "$/"])
 @pytest.mark.parametrize("filename", ["target@release.yml", "target@nightly.yaml"])
 def test_same_repository_call_cannot_admit_ambiguous_ref_suffix_as_a_filename(
@@ -507,7 +865,7 @@ def test_same_repository_call_cannot_admit_ambiguous_ref_suffix_as_a_filename(
     target = f".github/workflows/{filename}"
     result = _completed(
         _source(_call_document(f"{local_prefix}{target}")),
-        _source(_valid_document(), target),
+        _source(_callable_document(), target),
     )
 
     assert [(edge.kind, edge.status) for edge in result.report.call_edges] == [
@@ -550,15 +908,33 @@ def test_proposal_accepts_only_static_manual_fallback_topologies(
         ("no-supported-event", "stable_provider_signal_absent"),
         ("no-manual-fallback", "stable_provider_signal_absent"),
         ("path-filtered", "stable_provider_signal_absent"),
+        ("path-excluded", "stable_provider_signal_absent"),
+        ("tag-filtered", "stable_provider_signal_absent"),
+        ("branch-excluded", "stable_provider_signal_absent"),
+        ("additional-branch", "stable_provider_signal_absent"),
         ("wrong-default-branch", "stable_provider_signal_absent"),
         ("default-pull-request-actions", "stable_provider_signal_absent"),
         ("incomplete-event-types", "stable_provider_signal_absent"),
         ("merge-group-branch-filter", "stable_provider_signal_absent"),
         ("duplicate-provider-signal", "stable_provider_signal_ambiguous"),
+        ("case-variant-provider-signal", "stable_provider_signal_ambiguous"),
+        ("unnamed-job-id-provider-signal", "stable_provider_signal_ambiguous"),
+        ("dynamic-name-in-another-workflow", "stable_provider_signal_ambiguous"),
+        ("blank-name-in-another-workflow", "stable_provider_signal_ambiguous"),
+        ("whitespace-variant-provider-signal", "stable_provider_signal_ambiguous"),
+        ("no-break-space-variant-provider-signal", "stable_provider_signal_ambiguous"),
+        ("ideographic-space-variant-provider-signal", "stable_provider_signal_ambiguous"),
+        ("no-break-space-name-in-another-workflow", "stable_provider_signal_ambiguous"),
+        ("matrix-name-in-another-workflow", "stable_provider_signal_ambiguous"),
+        ("unprojected-matrix-in-another-workflow", "stable_provider_signal_ambiguous"),
+        ("called-name-in-another-workflow", "stable_provider_signal_ambiguous"),
+        ("matrix-call-in-another-workflow", "stable_provider_signal_ambiguous"),
         ("multiple-candidates", "stable_provider_signal_ambiguous"),
         ("disconnected-job", "stable_provider_signal_absent"),
         ("dependency-cycle", "stable_provider_signal_absent"),
         ("missing-dependency", "stable_provider_signal_absent"),
+        ("conditional-sole-job", "stable_provider_signal_absent"),
+        ("dependent-sole-job", "stable_provider_signal_absent"),
         ("conditional-terminal", "stable_provider_signal_absent"),
         ("matrix-terminal", "stable_provider_signal_absent"),
         ("reusable-terminal", "stable_provider_signal_absent"),
@@ -576,6 +952,27 @@ def test_proposal_generation_blocks_every_ambiguous_or_open_inventory(
     assert blocker in result.proposal.blockers
 
 
+@pytest.mark.parametrize(
+    ("signal", "second_job"),
+    [
+        ("test (3.13)", ""),
+        ("test / build", ""),
+        ("tests (3.13)", "    strategy: {matrix: {python: ['3.13']}}\n"),
+        ("test / build", "    strategy: {matrix: {python: ['3.13']}}\n"),
+        ("test (3.13)", "    uses: example/shared/.github/workflows/build.yml@main\n"),
+        ("Full CI", '    name: "Full\\u00a0CI"\n'),
+    ],
+    ids=("native-matrix", "native-call", "other-matrix", "matrix-call", "call-matrix", "inner"),
+)
+def test_names_that_no_other_job_can_display_remain_reviewable(
+    signal: str,
+    second_job: str,
+) -> None:
+    result = _completed(*_sources_with_second_job(signal, second_job))
+
+    assert (result.proposal.state, result.proposal.selected_job_name) == ("reviewable", signal)
+
+
 @dataclass
 class _Authorizer:
     allowed: bool
@@ -588,15 +985,31 @@ class _Authorizer:
 class _Reader:
     snapshot: RepositoryWorkflowSnapshot
     calls: int = 0
+    admission_held: bool = False
 
+    @asynccontextmanager
     async def read(
         self,
         *,
         scope: RepositoryScope,
         revision: str | None,
-    ) -> RepositoryWorkflowSnapshot:
+    ) -> AsyncGenerator[RepositoryWorkflowSnapshot]:
         self.calls += 1
-        return self.snapshot
+        self.admission_held = True
+        try:
+            yield self.snapshot
+        finally:
+            self.admission_held = False
+
+
+def _service(authorizer: _Authorizer, reader: _Reader) -> WorkflowDiscoveryService:
+    async def analyze(
+        snapshot: RepositoryWorkflowSnapshot, default_branch_head: bool
+    ) -> SnapshotAnalysisOutcome:
+        assert reader.admission_held
+        return analyze_workflow_snapshot(snapshot, default_branch_head)
+
+    return WorkflowDiscoveryService(authorizer=authorizer, reader=reader, analysis=analyze)
 
 
 def _snapshot(
@@ -624,18 +1037,12 @@ def _source(
 def _completed(
     *sources: WorkflowSource,
     explicit_revision: bool = False,
+    failures: tuple[WorkflowSourceFailure, ...] = (),
     target_projection: AdoptionTargetProjection | None = None,
 ) -> WorkflowDiscoveryCompleted:
-    service = WorkflowDiscoveryService(
-        authorizer=_Authorizer(True),
-        reader=_Reader(_snapshot(*sources, target_projection=target_projection)),
-    )
-    result = asyncio.run(
-        service(
-            actor="operator",
-            scope=SCOPE,
-            revision=REVISION if explicit_revision else None,
-        )
+    result = analyze_workflow_snapshot(
+        _snapshot(*sources, failures=failures, target_projection=target_projection),
+        not explicit_revision,
     )
     assert isinstance(result, WorkflowDiscoveryCompleted)
     return result
@@ -644,6 +1051,7 @@ def _completed(
 def _native_adoption_projection(
     *,
     gate_signal_name: str = "Pull Request Gate",
+    changed_workflow_paths: tuple[str, ...] = (),
 ) -> AdoptionTargetProjection:
     return AdoptionTargetProjection.available(
         "d" * 64,
@@ -663,6 +1071,7 @@ def _native_adoption_projection(
                 gate_signal_name=gate_signal_name,
             ),
         ),
+        changed_workflow_paths=changed_workflow_paths,
     )
 
 
@@ -690,23 +1099,80 @@ def _sharded_fixture_adoption_projection() -> AdoptionTargetProjection:
                 gate_signal_name=workflow.gate_signal_name,
             ),
         ),
+        changed_workflow_paths=(),
     )
 
 
 def _call_document(target: str) -> str:
-    return f"name: Caller\non: push\njobs:\n  call:\n    uses: {target}\n"
+    return f"name: Caller\non: [push, workflow_call]\njobs:\n  call:\n    uses: {target}\n"
+
+
+def _callable_document() -> str:
+    return _single_job_document(("workflow_call",))
 
 
 def _call_chain(prefix: str, levels: int, local_prefix: str = "./") -> tuple[WorkflowSource, ...]:
     paths = tuple(f".github/workflows/{prefix}-{index:02}.yml" for index in range(levels))
     return tuple(
         _source(
-            _valid_document()
+            _callable_document()
             if index == levels - 1
             else _call_document(f"{local_prefix}{paths[index + 1]}"),
             path,
         )
         for index, path in enumerate(paths)
+    )
+
+
+_PUSH_FILTERS = {
+    "path-excluded": "paths-ignore: ['docs/**']",
+    "tag-filtered": "tags: ['v*']",
+    "branch-excluded": "branches-ignore: [master]",
+    "additional-branch": "branches: [master, release]",
+}
+_SECOND_WORKFLOW_JOB_NAMES = {
+    "case-variant-provider-signal": ("Full CI", "    name: FULL ci\n"),
+    "unnamed-job-id-provider-signal": ("test", ""),
+    "dynamic-name-in-another-workflow": ("Full CI", "    name: ${{ github.ref_name }}\n"),
+    "blank-name-in-another-workflow": ("Full CI", "    name: ''\n"),
+    "whitespace-variant-provider-signal": ("Full CI", "    name: 'full CI '\n"),
+    "no-break-space-variant-provider-signal": ("Full CI", '    name: "Full CI\\u00a0"\n'),
+    "ideographic-space-variant-provider-signal": ("Full CI", '    name: "\\u3000full CI"\n'),
+    "no-break-space-name-in-another-workflow": ("Full CI", '    name: "\\u00a0"\n'),
+    "matrix-name-in-another-workflow": (
+        "Test (3.13)",
+        "    strategy: {matrix: {python: ['3.13', '3.14']}}\n",
+    ),
+    "unprojected-matrix-in-another-workflow": (
+        "Unit tests (3.13, linux)",
+        "    name: unit tests\n    strategy: {matrix: {include: [{python: '3.13'}]}}\n",
+    ),
+    "called-name-in-another-workflow": (
+        "Release / build",
+        "    name: release\n    uses: example/shared/.github/workflows/build.yml@main\n",
+    ),
+    "matrix-call-in-another-workflow": (
+        "test (3.13) / build",
+        "    strategy: {matrix: {python: ['3.13']}}\n"
+        "    uses: example/shared/.github/workflows/build.yml@main\n",
+    ),
+}
+_SOLE_JOB_GUARDS = {
+    "conditional-sole-job": "if: github.actor == 'example'",
+    "dependent-sole-job": "needs: absent",
+}
+
+
+def _sources_with_second_job(signal: str, second_job: str) -> tuple[WorkflowSource, ...]:
+    return (
+        _source(
+            _valid_document().replace("Full CI", signal),
+            ".github/workflows/primary.yml",
+        ),
+        _source(
+            _single_job_document(("workflow_dispatch",)).replace("    name: Full CI\n", second_job),
+            ".github/workflows/secondary.yml",
+        ),
     )
 
 
@@ -721,6 +1187,15 @@ def _proposal_sources(case: str) -> tuple[WorkflowSource, ...]:
                 _aggregate_document().replace(
                     "  pull_request:\n",
                     "  pull_request:\n    paths: [backend/**]\n",
+                )
+            ),
+        )
+    if case in _PUSH_FILTERS:
+        return (
+            _source(
+                _valid_document().replace(
+                    "  push:\n",
+                    f"  push:\n    {_PUSH_FILTERS[case]}\n",
                 )
             ),
         )
@@ -771,6 +1246,8 @@ def _proposal_sources(case: str) -> tuple[WorkflowSource, ...]:
             _source(_valid_document(), ".github/workflows/primary.yml"),
             _source(colliding, ".github/workflows/secondary.yml"),
         )
+    if case in _SECOND_WORKFLOW_JOB_NAMES:
+        return _sources_with_second_job(*_SECOND_WORKFLOW_JOB_NAMES[case])
     if case == "multiple-candidates":
         return (
             _source(_valid_document(), ".github/workflows/first.yml"),
@@ -792,6 +1269,15 @@ def _proposal_sources(case: str) -> tuple[WorkflowSource, ...]:
         )
     if case == "missing-dependency":
         return (_source(_aggregate_document().replace("    needs: test\n", "    needs: absent\n")),)
+    if case in _SOLE_JOB_GUARDS:
+        return (
+            _source(
+                _valid_document().replace(
+                    "    name: Full CI\n",
+                    f"    name: Full CI\n    {_SOLE_JOB_GUARDS[case]}\n",
+                )
+            ),
+        )
     if case == "conditional-terminal":
         return (
             _source(_aggregate_document().replace("    if: always()\n", "    if: success()\n")),

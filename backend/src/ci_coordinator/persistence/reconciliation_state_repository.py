@@ -62,7 +62,7 @@ from ci_coordinator.reconciliation.snapshot import (
     SubjectRegistrationConflict,
 )
 from ci_coordinator.reconciliation.state_store import (
-    append_observation as apply_observation,
+    append_observations as apply_observations,
 )
 from ci_coordinator.reconciliation.state_store import record_result as apply_result
 from ci_coordinator.reconciliation.state_store import register_subject as apply_registration
@@ -178,11 +178,12 @@ class _PostgresReconciliationRepository:
         *,
         worker_id: str,
         policy: ReconciliationConvergencePolicy,
+        due_by: datetime | None = None,
     ) -> ReconciliationAttemptClaim | None:
         _require_claim_inputs(worker_id, policy)
         self._ensure_active()
         try:
-            result = await self._connection.execute(next_reconciliation_claim_statement())
+            result = await self._connection.execute(next_reconciliation_claim_statement(due_by))
             row = result.mappings().one_or_none()
             if row is None:
                 return None
@@ -252,11 +253,11 @@ class _PostgresReconciliationRepository:
             self._mark_rollback_required()
             raise StoreUnavailable("reconciliation snapshot load is unavailable") from error
 
-    async def append_observation(
+    async def append_observations(
         self,
         claim: ReconciliationAttemptClaim,
         expected_revision: int,
-        observation: SignalObservation,
+        observations: tuple[SignalObservation, ...],
     ) -> ObservationPersistenceResult:
         _require_claim(claim)
         self._ensure_active()
@@ -266,18 +267,18 @@ class _PostgresReconciliationRepository:
                 for_update=True,
             )
             _require_claim_contract(snapshot, claim)
-            outcome = apply_observation(snapshot, expected_revision, observation)
+            outcome = apply_observations(snapshot, expected_revision, observations)
             if isinstance(outcome, ObservationAppended):
                 if not reconciliation_claim_is_active(
                     convergence, claim, await self._database_time()
                 ):
                     return ReconciliationClaimLost(claim.subject.subject_id)
-                row = encode_observation_row(
-                    claim.subject,
-                    outcome.snapshot.revision,
-                    observation,
-                    self._profile,
-                )
+                rows = [
+                    encode_observation_row(claim.subject, revision, observation, self._profile)
+                    for revision, observation in enumerate(
+                        outcome.snapshot.observations[snapshot.revision :], snapshot.revision + 1
+                    )
+                ]
                 changed = await self._connection.execute(
                     update(reconciliation_subjects)
                     .where(
@@ -288,7 +289,7 @@ class _PostgresReconciliationRepository:
                 )
                 if changed.rowcount != 1:
                     return ReconciliationClaimLost(claim.subject.subject_id)
-                await self._connection.execute(insert(reconciliation_observations).values(row))
+                await self._connection.execute(insert(reconciliation_observations), rows)
             return outcome
         except asyncio.CancelledError:
             self._mark_rollback_required()

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from ci_coordinator.kernel.canonical_json import JsonResourceLimits
 
-MAX_ANCESTOR_CHAIN_LENGTH = 3
 MAX_BLOB_BYTES = 262_144
 MAX_COMMIT_RESPONSE_BYTES = 1_048_576
 MAX_EVIDENCE_BYTES = 16_777_216

@@ -49,13 +49,20 @@ def evidence(
     )
     blobs = [workflow_blob]
     children = [GitTreeChild(workflow_name, "100644", "blob", blob_id, len(workflow_content))]
+    nested: dict[str, list[GitTreeChild]] = {}
     for path, content in extra_workflows:
-        name_in_tree = path.removeprefix(".github/workflows/")
-        if "/" in name_in_tree:
-            raise ValueError("test evidence helper requires direct workflow paths")
+        directory, _, name_in_tree = path.removeprefix(".github/workflows/").rpartition("/")
+        if "/" in directory:
+            raise ValueError("test evidence helper supports one nested directory level")
         object_id = git_blob_oid(content)
         blobs.append(RetainedBlobObject(path, "100644", object_id, len(content), content))
-        children.append(GitTreeChild(name_in_tree, "100644", "blob", object_id, len(content)))
+        siblings = nested.setdefault(directory, []) if directory else children
+        siblings.append(GitTreeChild(name_in_tree, "100644", "blob", object_id, len(content)))
+    subtrees = []
+    for directory, items in nested.items():
+        subtree = retained_tree(f".github/workflows/{directory}", *items)
+        subtrees.append(subtree)
+        children.append(GitTreeChild(directory, "040000", "tree", subtree.object_id, None))
     workflows = retained_tree(".github/workflows", *children)
     github = retained_tree(
         ".github",
@@ -91,7 +98,7 @@ def evidence(
         source_commit_id=revision,
         root_tree_id=root.object_id,
         commit_response=commit_response,
-        trees=tuple(sorted((root, github, workflows), key=lambda item: item.path)),
+        trees=tuple(sorted((root, github, workflows, *subtrees), key=lambda item: item.path)),
         blobs=tuple(sorted(blobs, key=lambda item: item.path)),
     )
 

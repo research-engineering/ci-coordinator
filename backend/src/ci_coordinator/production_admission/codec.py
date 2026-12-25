@@ -2,27 +2,22 @@
 
 from __future__ import annotations
 
-import base64
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from cryptography.hazmat.primitives.serialization import (
-    Encoding,
-    PublicFormat,
-    load_pem_public_key,
-)
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.kernel import (
     Clock,
     StrictJsonError,
+    admit_ed25519_public_key,
     canonical_json,
     hash_object,
     load_strict_json,
+    verify_canonical_ed25519_signature,
 )
 from ci_coordinator.production_admission._fields import (
     _exact_object,
@@ -35,6 +30,7 @@ from ci_coordinator.production_admission.authority import (
     ProductionAdmissionGrant,
     _issue_production_admission_grant,
 )
+from ci_coordinator.production_admission.limits import MAX_PRODUCTION_ADMISSION_SCOPES
 from ci_coordinator.production_admission.model import (
     EVIDENCE_NAMES,
     PRODUCTION_ADMISSION_ALGORITHM,
@@ -95,8 +91,12 @@ def admit_production_admission(
         return ProductionAdmissionRejection("production_admission_invalid")
     if root["keyId"] != expected_key_id:
         return ProductionAdmissionRejection("production_admission_key_mismatch")
-    public_key = _admitted_public_key(public_key_pem)
-    if public_key is None or not _signature_valid(root, public_key):
+    public_key = admit_ed25519_public_key(public_key_pem)
+    if public_key is None or not verify_canonical_ed25519_signature(
+        public_key,
+        signature=cast(str, root["signature"]),
+        payload=canonical_json(_unsigned_mapping(root)),
+    ):
         return ProductionAdmissionRejection("production_admission_signature_invalid")
     try:
         receipt = _receipt(root["receipt"])
@@ -182,29 +182,6 @@ def _canonical_envelope(content: bytes) -> dict[str, object]:
     return root
 
 
-def _admitted_public_key(public_key_pem: bytes) -> Ed25519PublicKey | None:
-    if type(public_key_pem) is not bytes or not 1 <= len(public_key_pem) <= 16_384:
-        return None
-    try:
-        public_key = load_pem_public_key(public_key_pem)
-        return public_key if isinstance(public_key, Ed25519PublicKey) else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _signature_valid(root: dict[str, object], public_key: Ed25519PublicKey) -> bool:
-    try:
-        signature_text = cast(str, root["signature"])
-        signature = base64.b64decode(signature_text + "==", altchars=b"-_", validate=True)
-        canonical_signature = base64.urlsafe_b64encode(signature).rstrip(b"=").decode("ascii")
-        if len(signature) != 64 or canonical_signature != signature_text:
-            return False
-        public_key.verify(signature, canonical_json(_unsigned_mapping(root)))
-    except (InvalidSignature, TypeError, ValueError):
-        return False
-    return True
-
-
 def _unsigned_mapping(root: dict[str, object]) -> dict[str, object]:
     return {
         "schemaVersion": root["schemaVersion"],
@@ -244,7 +221,7 @@ def _receipt(value: object) -> ProductionAdmissionReceipt:
 
 
 def _scope_grants(value: object) -> tuple[ProductionScopeGrant, ...]:
-    if type(value) is not list or not 1 <= len(value) <= 1_024:
+    if type(value) is not list or not 1 <= len(value) <= MAX_PRODUCTION_ADMISSION_SCOPES:
         raise ValueError("production admission scope grant count is invalid")
     return tuple(_scope_grant(item) for item in value)
 

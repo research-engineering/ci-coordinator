@@ -159,7 +159,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "c677dc8fa9563c7308659d38238b4a3f531f1d04ab91a02c7dba0e28766b23ea"
+          "sourceSha256": "aeefabae194b4b2a22432e891fa09c7586e9a5de6a36f86e110a357091c985fd"
         }
       ]
     },
@@ -217,7 +217,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "9e31ad83768495c544bdbf2ba1497d1156c57de9840372f8483596b13400294b"
+          "sourceSha256": "8304d1d6ed89ef62f9de4985d5e50e13ff7b8e511208a02b7f95240085dbc39f"
         },
         {
           "requirementId": "REQ-CI-CORE-002",
@@ -537,7 +537,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "f19ca1ee677c65a8a1ec54c8d2aca5bcbd01bac5d7b717b27d1f5038d3364055"
+          "sourceSha256": "e34e01a59252c3094cbba4bff50563c3813d93066f387086926d8c66948763a2"
         },
         {
           "requirementId": "REQ-CI-RUNTIME-036",
@@ -553,7 +553,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "f19ca1ee677c65a8a1ec54c8d2aca5bcbd01bac5d7b717b27d1f5038d3364055"
+          "sourceSha256": "e34e01a59252c3094cbba4bff50563c3813d93066f387086926d8c66948763a2"
         }
       ]
     },
@@ -2239,13 +2239,13 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "7cf57aa2cbe6fb41ecbd3986c6936627c1d98c7120984b3c64a9b43451ed9bf2"
+          "sourceSha256": "aa488264add29ede1a1294b1b9627d9d10e60d70b99c70d1135d85464024807c"
         },
         {
           "requirementId": "REQ-CI-RUNTIME-005",
           "witnessPath": "backend/tests/unit/integrations/test_github_self_ci_inventory.py",
           "assertion": "test_provider_inventory_failure_forces_full_selection_before_omission",
-          "sourceSha256": "e7e140b0ea2533e188b43350840d47c580bf9f3698b2b4c7de667247d33bd4d4",
+          "sourceSha256": "871b3802c090cc4bfd3c1cd2acbb004300ac655c016cec52dafa0db5e810ae3a",
           "commandIds": [
             "python.test"
           ],
@@ -2284,7 +2284,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "c677dc8fa9563c7308659d38238b4a3f531f1d04ab91a02c7dba0e28766b23ea"
+          "sourceSha256": "aeefabae194b4b2a22432e891fa09c7586e9a5de6a36f86e110a357091c985fd"
         }
       ]
     },
@@ -2313,7 +2313,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "c677dc8fa9563c7308659d38238b4a3f531f1d04ab91a02c7dba0e28766b23ea"
+          "sourceSha256": "aeefabae194b4b2a22432e891fa09c7586e9a5de6a36f86e110a357091c985fd"
         }
       ]
     },
@@ -2342,7 +2342,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "4c7a8ddc7c6d0c81e4a4f292d486df8045ff0dbe4afbaba3ed0d891636dd6f70"
+          "sourceSha256": "fdf6830cc93df30654c68b8ad50cd3bee9ee3b64172523b143e58b1cc19448ea"
         }
       ]
     },
@@ -2371,7 +2371,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "4c7a8ddc7c6d0c81e4a4f292d486df8045ff0dbe4afbaba3ed0d891636dd6f70"
+          "sourceSha256": "fdf6830cc93df30654c68b8ad50cd3bee9ee3b64172523b143e58b1cc19448ea"
         }
       ]
     },
@@ -2400,7 +2400,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "fce12b75192217ae901b42581dc5ef8775d3caa686985f22398b5c3d806812e4"
+          "sourceSha256": "7b5f7ef0d30f70420cdff7402df2bd3a0b1e0a3050547d5d705bcd26202301dc"
         }
       ]
     },
@@ -2516,7 +2516,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "b615616869847a90f68949ce614523d638f350deccbce491d2fbddab8cff1475"
+          "sourceSha256": "9aeb41c4bfa7d73975d7b89c5c227e5b1e14f5addda9c845ac3efa43604e1a46"
         }
       ]
     },
@@ -2574,7 +2574,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "bb2cefd09e80d93cfb7450f6abede73181b32348c05c3dc9a9b8566da81d3e72"
+          "sourceSha256": "a6e3b44937966a9ff92cd4ac9bce14634e8b5c1f3910bece204cc00737a99440"
         }
       ]
     },
@@ -2690,7 +2690,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "613f9e77a413554b9e18972cc07f6f7149fa9ff9e0e5840fded887418861e860"
+          "sourceSha256": "76e3594646b806a6f7cca4bea82a0d9569b2e9f148a8bd138ccb04f0d7baae3d"
         }
       ]
     },
@@ -2719,7 +2719,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "346cde20778f6975590832f8523aa57f39519641f472ac59769327dc58e5e758"
+          "sourceSha256": "8485d3102a5626b0947303fea32f05a872c5ba7fa8a69a700a3d652953e2a159"
         }
       ]
     },
@@ -2748,7 +2748,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "7956c89e1f8b11d7c0ebf139be53102058a2c3fc53c5a1584cf9b7002b5bd015"
+          "sourceSha256": "3487f6e495562b826547e06f518179ab05aed0715e3e596b88d4f03e6531ce15"
         },
         {
           "requirementId": "REQ-CI-RUNTIME-006",
@@ -2764,7 +2764,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "992e7a588ab08098863e31a66c552ed7d1be38eaf8d36877621529e196fad43e"
+          "sourceSha256": "6019503e79ad2a20fa0f734d9dd0bf9aed3ba478e5bbca430ee19831360c5ba1"
         },
         {
           "requirementId": "REQ-CI-RUNTIME-006",
@@ -2780,7 +2780,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "992e7a588ab08098863e31a66c552ed7d1be38eaf8d36877621529e196fad43e"
+          "sourceSha256": "6019503e79ad2a20fa0f734d9dd0bf9aed3ba478e5bbca430ee19831360c5ba1"
         }
       ]
     },
@@ -2986,7 +2986,7 @@
           ],
           "nativeWorkflowPath": ".github/workflows/python-persistence.yml",
           "evidenceState": "configured-not-executed",
-          "sourceSha256": "f19ca1ee677c65a8a1ec54c8d2aca5bcbd01bac5d7b717b27d1f5038d3364055"
+          "sourceSha256": "e34e01a59252c3094cbba4bff50563c3813d93066f387086926d8c66948763a2"
         },
         {
           "requirementId": "REQ-CI-RELEASE-001",

@@ -21,11 +21,11 @@ from ci_coordinator.workflow_discovery.evidence import (
     Unknown,
     require_canonical_evidence,
 )
-from ci_coordinator.workflow_discovery.graph_model import CallEdge
+from ci_coordinator.workflow_discovery.graph_model import CallEdge, call_graph_is_closed
 from ci_coordinator.workflow_discovery.source import RepositoryIdentity, WorkflowSourceIdentity
 from ci_coordinator.workflow_discovery.summary import WorkflowSummary, require_predicate_closure
 
-PARSER_VERSION: Final = "github-actions-static/v3"
+PARSER_VERSION: Final = "github-actions-static/v6"
 DISCOVERY_NON_CLAIMS: Final = tuple(
     sorted(
         (
@@ -209,12 +209,8 @@ def _require_call_edge_closure(report: DiscoveryReport) -> None:
         edge = actual[coordinate]
         if edge.uses != job.uses or job.uses_dynamic != (edge.kind == "dynamic"):
             raise ValueError("call edge must preserve its job uses syntax and dynamism")
-    expected_closed = all(
-        edge.kind == "remote" or (edge.kind == "local" and edge.status == "resolved")
-        for edge in report.call_edges
-    )
-    if report.local_graph_closed != expected_closed:
-        raise ValueError("report local graph closure must be derived from its call edges")
+    if report.local_graph_closed != call_graph_is_closed(report.call_edges, report.unknowns):
+        raise ValueError("report local graph closure must be derived from its declared calls")
 
 
 def _report_projection_from_report(report: DiscoveryReport) -> dict[str, object]:

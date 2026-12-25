@@ -96,6 +96,13 @@ The following counters must never increase:
 Any increase blocks rollout expansion and requires evidence review. No
 counter alone proves user impact; each proves that a safety assumption failed.
 
+`ci_coordinator_shadow_unsafe_omissions_total` counts only omissions whose own
+FullCI job failed. An ordinary red run whose failed job the candidate plan would
+have executed does not change it. When a red run cannot be attributed to a job, the
+comparison is counted as
+`ci_coordinator_shadow_comparisons_total{result="unattributed_failure"}`. That
+outcome also blocks the rollout profile, but it does not prove an unsafe omission.
+
 ## 5. Operational Alerts
 
 The executable rules use paired short and long windows so one isolated sample

@@ -10,6 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ci_coordinator.app.shadow_reconciliation import ShadowReconciliationProjector
+from ci_coordinator.execution_orchestration import FullCiJobLimits
 from ci_coordinator.kernel import FixedClock
 from ci_coordinator.persistence import (
     PersistenceInvariantViolation,
@@ -29,6 +30,8 @@ from ci_coordinator.reconciliation import (
     CandidateEvidenceContext,
     ObservationAppended,
     OmittedSignal,
+    OmittedSignalJobs,
+    ProviderJobOutcome,
     ReconciliationAttemptClaim,
     ReconciliationClaimLost,
     ReconciliationConvergenceState,
@@ -80,6 +83,8 @@ async def _fixture_claim(
             baseline_plan_id="full-ci-1",
             candidate_plan_id="candidate-1",
             omitted_signals=(OmittedSignal("backend-tests", "Backend tests"),),
+            omitted_signal_jobs=(OmittedSignalJobs("backend-tests", ("Backend tests",), True),),
+            job_limits=FullCiJobLimits((("Backend tests", 30),), None),
         ),
     )
     deadline = now + timedelta(seconds=-10 if deadline_passed else 10)
@@ -137,11 +142,12 @@ async def _terminal(
             projector.project(
                 required.claim,
                 ReconciliationResult(required.claim.subject.subject_id, "success", ()),
+                (ProviderJobOutcome("Backend tests", "success"),),
             )
         )
         == 1
     )
-    evidence = projector.project(required.claim, result)
+    evidence = projector.project(required.claim, result, ())
     assert evidence == ()
     return await store.record_result_with_evidence(
         required.claim, required.snapshot_revision, result, evidence
@@ -163,7 +169,7 @@ def test_defer_uses_locked_revision_and_preserves_the_before_deadline_control(
             progress = replace(
                 observation(acquired.subject, "progress"), status="in_progress", conclusion=None
             )
-            appended = await store.append_observation(acquired, 0, progress)
+            appended = await store.append_observations(acquired, 0, (progress,))
             assert isinstance(appended, ObservationAppended)
             assert appended.snapshot.revision == 1 and acquired.revision == 0
             before_state, before_counts = await _retained(engine)
@@ -314,8 +320,8 @@ def test_terminal_requirement_rechecks_revision_and_each_lease_authority_stage(
             required = await store.defer_claim(acquired)
             assert isinstance(required, ReconciliationTerminalRequired)
             if change == "revision":
-                appended = await store.append_observation(
-                    acquired, required.snapshot_revision, observation(acquired.subject, "late")
+                appended = await store.append_observations(
+                    acquired, required.snapshot_revision, (observation(acquired.subject, "late"),)
                 )
                 assert isinstance(appended, ObservationAppended)
             else:

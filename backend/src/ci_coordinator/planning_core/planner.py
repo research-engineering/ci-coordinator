@@ -19,6 +19,7 @@ from ci_coordinator.planning_core.policy import (
     planner_rejection_reasons,
 )
 from ci_coordinator.repo_context import PlanningInput
+from ci_coordinator.repo_context.freshness import PathMatchLimitExceeded, PathPatternMatcher
 from ci_coordinator.validation_contract import ValidationCatalog, depth_rank
 
 
@@ -29,7 +30,15 @@ def plan(input: PlanningInput, policy: PlanningPolicy) -> PlanningResult:
     admission_reasons = planner_admission_reasons(input, policy)
     if admission_reasons:
         return _full_ci_plan(input, policy, "; ".join(admission_reasons))
-    impact = analyze_impact(input)
+    try:
+        return _selective_plan(input, policy)
+    except PathMatchLimitExceeded:
+        return _full_ci_plan(input, policy, "path_match_limit_exceeded")
+
+
+def _selective_plan(input: PlanningInput, policy: PlanningPolicy) -> DeterministicPlan:
+    matcher = PathPatternMatcher()
+    impact = analyze_impact(input, matcher)
     if impact.unknown_paths:
         return _full_ci_plan(
             input,
@@ -41,7 +50,7 @@ def plan(input: PlanningInput, policy: PlanningPolicy) -> PlanningResult:
     omitted: list[OmittedObligation] = []
     evidence: list[PlanEvidence] = []
     for obligation in policy.catalog.obligations:
-        decision = build_omission_proof(input, policy, obligation, impact)
+        decision = build_omission_proof(input, policy, obligation, impact, matcher)
         if isinstance(decision, NotOmittable):
             selected.append(
                 SelectedObligation(
@@ -167,7 +176,7 @@ def _finalize_plan(
     )
     identity = {
         "schemaVersion": "deterministic-plan/v1",
-        "plannerVersion": "planning-core/v1",
+        "plannerVersion": "planning-core/v2",
         "configEpochId": input.policy.epoch_id,
         "repoEpochHash": hash_object(input.repo_epoch.to_identity_mapping()),
         "inputHash": input.input_hash,
@@ -185,7 +194,7 @@ def _finalize_plan(
     return DeterministicPlan(
         plan_id="dynamic_ci_plan_" + hash_object(identity)[:32],
         schema_version="deterministic-plan/v1",
-        planner_version="planning-core/v1",
+        planner_version="planning-core/v2",
         config_epoch_id=input.policy.epoch_id,
         repo_epoch_hash=hash_object(input.repo_epoch.to_identity_mapping()),
         input_hash=input.input_hash,

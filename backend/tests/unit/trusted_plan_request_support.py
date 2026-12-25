@@ -114,6 +114,12 @@ const evidence = {
   oidcAudiences: [],
   outputs: {},
   secrets: [],
+  timeouts: [],
+};
+const createTimeout = AbortSignal.timeout.bind(AbortSignal);
+AbortSignal.timeout = (milliseconds) => {
+  evidence.timeouts.push(milliseconds);
+  return createTimeout(scenario.kind === "hang" ? 1 : milliseconds);
 };
 const core = {
   getIDToken: async (audience) => {
@@ -142,6 +148,19 @@ global.fetch = async (url, options = {}) => {
   });
   if (scenario.kind === "throw") {
     throw new Error("injected transport failure");
+  }
+  if (scenario.kind === "hang") {
+    return new Promise((_resolve, reject) => {
+      const { signal } = options;
+      if (signal === undefined) {
+        throw new Error("plan request has no deadline");
+      }
+      const keepAlive = setTimeout(() => {}, 5_000);
+      signal.addEventListener("abort", () => {
+        clearTimeout(keepAlive);
+        reject(signal.reason);
+      });
+    });
   }
   const body =
     scenario.bodyBytes === undefined

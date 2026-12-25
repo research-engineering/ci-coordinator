@@ -185,6 +185,45 @@ def test_yaml_version_empty_stream_and_surrogate_projection_are_exact() -> None:
 @pytest.mark.parametrize(
     ("source", "line", "column"),
     [
+        (b"%YAML 1.0\n---\na: 1\n", 1, 1),
+        (b"%YAML 1.3\n---\na: 1\n", 1, 1),
+        (b"%YAML 1." + b"9" * 5_000 + b"\n---\na: 1\n", 1, 1),
+        (b"a:\n%YAML 1.3\n---\n", 2, 1),
+        (b"a: 1\n...\n%YAML 1.3\n---\nb: 1\n", 2, 4),
+        (b'a: 1\nb: "\\U00110000"\n', 2, 2),
+    ],
+    ids=(
+        "older-version",
+        "newer-version",
+        "oversized-version",
+        "late-directive",
+        "second-document-directive",
+        "escape-beyond-unicode",
+    ),
+)
+def test_yaml_input_rejected_outside_the_library_error_algebra_is_typed(
+    source: bytes,
+    line: int,
+    column: int,
+) -> None:
+    assert_failure(
+        policy_failure(source, "yaml-1.2"),
+        "parse.invalid_syntax",
+        parameters={"format": "yaml-1.2", "line": line, "column": column},
+    )
+
+
+def test_yaml_explicit_admitted_version_and_highest_scalar_escape_are_accepted() -> None:
+    source = b'%YAML 1.2\n---\na: "\\U0001F600"\nb: "\\U0010FFFF"\n'
+    assert parsed_value(parse_policy_document(source, "yaml-1.2")) == {
+        "a": "\U0001f600",
+        "b": "\U0010ffff",
+    }
+
+
+@pytest.mark.parametrize(
+    ("source", "line", "column"),
+    [
         ('["\U0001f600" x]'.encode(), 1, 6),
         (b"a:\r  b: ]", 2, 6),
         (b"a:\r\n  b: ]", 2, 6),

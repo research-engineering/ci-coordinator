@@ -27,6 +27,7 @@ from ci_coordinator.consumer_contract_lab.composition_adapters import (
     ExecutionInputs,
     NoRunnerSnapshot,
     RegistrationStore,
+    VerifiedBaseRevision,
 )
 from ci_coordinator.consumer_contract_lab.lab_authority import (
     SyntheticLabAuthority,
@@ -173,7 +174,9 @@ def issue_scenario(
     )
     service = DynamicPlanService(
         active_epochs=ActiveEpochs(active),
-        candidates=DeterministicCandidatePlanner(Contexts(planning_input)),
+        candidates=DeterministicCandidatePlanner(
+            Contexts(planning_input), base_revisions=VerifiedBaseRevision()
+        ),
         issuer=SignedPlanIssuer(store=InMemoryIssuanceStore(), signer=signer),
         reconciliation=reconciliation,
         capacity=CapacityPlanningService(
@@ -260,6 +263,7 @@ def _active_epoch(contract: PreparedConsumerContract) -> ActiveConfigEpochSnapsh
     return ActiveConfigEpochSnapshot(
         active=ActiveConfigEpoch(admitted.scope, admitted.epoch_id, 1),
         draft=admitted,
+        activated_at=_FIXED_TIME,
     )
 
 

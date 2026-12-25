@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final, Literal, NoReturn, cast
 
 from ci_coordinator.audit_replay import AuditEventInput, PreparedAuditEvent, prepare_audit_event
@@ -43,8 +44,11 @@ class ActiveConfigEpoch:
 class ActiveConfigEpochSnapshot:
     active: ActiveConfigEpoch
     draft: ValidatedEpochDraft
+    activated_at: datetime | None = None
 
     def __post_init__(self) -> None:
+        if self.activated_at is not None and self.activated_at.tzinfo is None:
+            raise ValueError("active config epoch activation time must be timezone-aware")
         if type(self.draft) is not ValidatedEpochDraft:
             raise ValueError("active config epoch snapshot requires an exact epoch draft")
         if self.draft.scope != self.active.scope or self.draft.epoch_id != self.active.epoch_id:

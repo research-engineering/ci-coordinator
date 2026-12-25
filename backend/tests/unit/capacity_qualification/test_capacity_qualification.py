@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -32,6 +33,10 @@ from ._support import (
     sign_capacity_receipt,
 )
 
+MAXIMUM_LIFETIME = timedelta(
+    seconds=CAPACITY_QUALIFICATION_PROFILE.limits.maximum_receipt_lifetime_seconds
+)
+MAXIMUM_SKEW = timedelta(seconds=CAPACITY_QUALIFICATION_PROFILE.limits.maximum_clock_skew_seconds)
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 _PERCENTILE_METRICS = tuple(
     metric_id for metric_id in CAPACITY_QUALIFICATION_PROFILE.metric_ids if "-p999-" in metric_id
@@ -413,3 +418,83 @@ def test_capacity_qualified_cannot_be_constructed_by_a_caller() -> None:
             evidence_valid_through=NOW + timedelta(hours=1),
             measurements=make_capacity_measurements(),
         )
+
+
+@pytest.mark.parametrize("field", ["identity", "budget_set_digest"])
+def test_capacity_receipt_must_match_every_independent_expectation(field: str) -> None:
+    receipt = make_capacity_receipt()
+    foreign: dict[str, Any] = {
+        "identity": make_capacity_identity(source_commit="0" * 40),
+        "budget_set_digest": "0" * 64,
+    }
+    expectation = replace(capacity_expectation(receipt), **{field: foreign[field]})
+
+    result = admit_capacity_receipt(
+        sign_capacity_receipt(receipt),
+        public_key_pem=CAPACITY_PUBLIC_KEY_PEM,
+        expected_key_id=CAPACITY_KEY_ID,
+        expectation=expectation,
+        clock=FixedClock(NOW),
+    )
+
+    assert result == CapacityNotQualified("capacity_evidence_foreign")
+
+
+@pytest.mark.parametrize(
+    ("receipt", "expected_code"),
+    [
+        (
+            replace(make_capacity_receipt(), capacity_profile_digest="0" * 64),
+            "capacity_evidence_foreign",
+        ),
+        (
+            make_capacity_receipt(
+                valid_from=NOW,
+                valid_until=NOW + MAXIMUM_LIFETIME + timedelta(milliseconds=1),
+            ),
+            "capacity_evidence_invalid",
+        ),
+        (
+            make_capacity_receipt(
+                observed_at=NOW - timedelta(minutes=5),
+                issued_at=NOW + MAXIMUM_SKEW + timedelta(milliseconds=1),
+                valid_from=NOW - timedelta(minutes=1),
+                valid_until=NOW + timedelta(hours=1),
+            ),
+            "capacity_evidence_not_yet_valid",
+        ),
+    ],
+    ids=["profile", "lifetime", "issuance-skew"],
+)
+def test_capacity_receipt_rejects_a_foreign_profile_and_unbounded_validity(
+    receipt: CapacityReceipt,
+    expected_code: str,
+) -> None:
+    result = admit_capacity_receipt(
+        sign_capacity_receipt(receipt),
+        public_key_pem=CAPACITY_PUBLIC_KEY_PEM,
+        expected_key_id=CAPACITY_KEY_ID,
+        expectation=capacity_expectation(receipt),
+        clock=FixedClock(NOW),
+    )
+
+    assert result == CapacityNotQualified(expected_code)  # type: ignore[arg-type]
+
+
+def test_capacity_receipt_admits_its_exact_maximum_lifetime() -> None:
+    receipt = make_capacity_receipt(valid_from=NOW, valid_until=NOW + MAXIMUM_LIFETIME)
+
+    result = admit_capacity_receipt(
+        sign_capacity_receipt(receipt),
+        public_key_pem=CAPACITY_PUBLIC_KEY_PEM,
+        expected_key_id=CAPACITY_KEY_ID,
+        expectation=capacity_expectation(receipt),
+        clock=FixedClock(NOW),
+    )
+
+    assert isinstance(result, CapacityQualified)
+
+
+def test_capacity_receipt_digest_binds_its_actual_budgets() -> None:
+    with pytest.raises(ValueError, match="budget-set digest"):
+        replace(make_capacity_receipt(), budget_set_digest="0" * 64)

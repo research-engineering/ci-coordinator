@@ -14,7 +14,8 @@ export function ConfigurationNotice({ failure }: { readonly failure: LifecycleFa
     invalid_config: "Source or request rejected.",
     conflict: "Operation identity conflicts with retained evidence. Refresh and review again.",
     revision_conflict: "Active configuration changed. Refresh and review the new revision.",
-    target_unavailable: "The selected epoch is no longer available.",
+    target_unavailable:
+      "The selected epoch is not available. Rollback restores only an epoch that was active here before.",
     attestation_invalid: "Repository attestation is missing or expired.",
     legacy_new_operation_unsupported: "This command uses a retired contract. Start a new command.",
     coverage_reducing: "Rollback rejected: required validation coverage would be reduced.",

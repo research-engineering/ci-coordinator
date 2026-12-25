@@ -652,15 +652,6 @@ def invoke_planner(
     )
 
 
-def selective_plan_input(
-    args: Sequence[str], *, repo_root: Path, env: Mapping[str, str]
-) -> JsonObject:
-    context = selective_plan_context(args, repo_root=repo_root, env=env)
-    return selective_gate_plan_input(
-        base_ref=context.base_ref, paths=context.paths, repo_root=repo_root
-    )
-
-
 def selective_plan_context(
     args: Sequence[str], *, repo_root: Path, env: Mapping[str, str]
 ) -> ChangedPathContext:

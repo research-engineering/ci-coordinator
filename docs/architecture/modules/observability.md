@@ -146,7 +146,14 @@ models.
 
 - plan requests by terminal result;
 - FullCI fallback by bounded reason;
-- verifier rejection and signed-envelope outcomes;
+- planner FullCI decisions that the verifier admitted, by bounded reason;
+- verifier rejections of a planner candidate by bounded reason, never including an
+  admitted FullCI decision of the planner;
+- omitted checks of an admitted candidate by the state of their responsibility
+  paths: `paths_matched` when each has a graph node, `path_unmatched` when one has
+  none, and `not_compared` above the path-matching work limit. Patterns for future
+  files are legal, so `path_unmatched` is a reason to review, not a failure;
+- signed-envelope outcomes;
 - invalid OIDC by bounded reason;
 - configuration activation and compare-and-set conflict outcomes;
 - unsafe omission and replay mismatch counters;

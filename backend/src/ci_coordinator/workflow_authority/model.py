@@ -295,7 +295,7 @@ class WorkflowAuthorityManifest:
         paths = tuple(entry.path for entry in self.entries)
         if paths != tuple(sorted(set(paths), key=utf16_sort_key)):
             raise ValueError("workflow manifest paths must be canonical and unique")
-        _require_manifest_parent_closure(self.entries)
+        _require_manifest_tree_closure(self.workflows_tree_id, self.entries)
         _ = self.canonical_bytes
 
     @property
@@ -390,10 +390,23 @@ class WorkflowSourceBinding:
         }
 
 
-def _require_manifest_parent_closure(entries: tuple[WorkflowManifestEntry, ...]) -> None:
-    tree_paths = {entry.path for entry in entries if entry.object_type == "tree"}
+def _require_manifest_tree_closure(
+    workflows_tree_id: str,
+    entries: tuple[WorkflowManifestEntry, ...],
+) -> None:
+    tree_ids = {_WORKFLOWS_ROOT: workflows_tree_id} | {
+        entry.path: entry.object_id for entry in entries if entry.object_type == "tree"
+    }
+    children: dict[str, list[GitTreeChild]] = {path: [] for path in tree_ids}
     for entry in entries:
-        relative = entry.path.removeprefix(f"{_WORKFLOWS_ROOT}/")
-        parent, separator, _ = relative.rpartition("/")
-        if separator and f"{_WORKFLOWS_ROOT}/{parent}" not in tree_paths:
+        parent, _, name = entry.path.rpartition("/")
+        if parent not in children:
             raise ValueError("workflow manifest entry lacks its direct parent tree row")
+        children[parent].append(
+            GitTreeChild(name, entry.mode, entry.object_type, entry.object_id, entry.declared_size)
+        )
+    if any(git_tree_oid(children[path]) != object_id for path, object_id in tree_ids.items()):
+        raise WorkflowAuthorityError(
+            "tree_object_mismatch",
+            "workflow manifest rows do not reproduce their declared Git tree ids",
+        )

@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
-from typing import Literal, TypeGuard
+from typing import Final, Literal, TypeGuard
 
+# Bounds one synchronous pass to about a second even for the costliest admitted patterns.
+MAX_PATH_MATCH_STEPS: Final = 4_000_000
+_SEARCHED_CHARACTERS_PER_STEP: Final = 64
+_COMPARED_CHARACTERS_PER_STEP: Final = 256
 _MAX_PATH_PATTERN_CHARACTERS = 512
 _MAX_REPOSITORY_PATH_CHARACTERS = 4_096
 type _TokenKind = Literal["literal", "single", "segment", "recursive", "recursive_directories"]
@@ -60,15 +65,103 @@ def validate_path_pattern(pattern: object) -> str | None:
 
 
 def matches_path_pattern(pattern: str, path: str) -> bool:
-    if (
-        validate_path_pattern(pattern) is not None
-        or type(path) is not str
-        or len(path) > _MAX_REPOSITORY_PATH_CHARACTERS
-        or not is_safe_relative_path(path)
-    ):
-        return False
+    return (
+        validate_path_pattern(pattern) is None
+        and _is_matchable_path(path)
+        and _tokens_reach_end(_tokenize(pattern), path)
+    )
+
+
+class PathMatchLimitExceeded(Exception):
+    """The requested matching needs more work than one pass may spend."""
+
+
+class PathPatternMatcher:
+    """Match many patterns against many paths within one deterministic work limit.
+
+    Each distinct pattern is parsed once and each distinct path is checked once. Work
+    is counted in steps instead of time, so equal input has the same outcome everywhere.
+    """
+
+    __slots__ = ("_path_admission", "_remaining_steps", "_tokens")
+
+    def __init__(self, max_steps: int = MAX_PATH_MATCH_STEPS) -> None:
+        self._remaining_steps = max_steps
+        self._tokens: dict[str, tuple[_PatternToken, ...] | None] = {}
+        self._path_admission: dict[str, bool] = {}
+
+    def matches(self, pattern: str, paths: Collection[str]) -> Iterator[str]:
+        """Yield matching paths in their order, or raise PathMatchLimitExceeded."""
+
+        if pattern not in self._tokens:
+            self._tokens[pattern] = (
+                _tokenize(pattern) if validate_path_pattern(pattern) is None else None
+            )
+        tokens = self._tokens[pattern]
+        if tokens is None:
+            return
+        candidates = paths
+        if tokens[0].kind == "literal":
+            prefixes = tokens[0].alternatives
+            self._spend_on_end_tests(prefixes, candidates)
+            candidates = [path for path in candidates if path.startswith(prefixes)]
+        if tokens[-1].kind == "literal":
+            suffixes = tokens[-1].alternatives
+            self._spend_on_end_tests(suffixes, candidates)
+            candidates = [path for path in candidates if path.endswith(suffixes)]
+        for token in tokens[1:-1]:
+            if token.kind == "literal":
+                self._spend_on_searches(token.alternatives, candidates)
+                candidates = _containing_any(token.alternatives, candidates)
+        positions = sum(max(1, len(token.alternatives)) for token in tokens)
+        for path in candidates:
+            self._spend(positions * (len(path) + 1))
+            if self._is_admitted(path) and _tokens_reach_end(tokens, path):
+                yield path
+
+    def _is_admitted(self, path: str) -> bool:
+        if path not in self._path_admission:
+            self._path_admission[path] = _is_matchable_path(path)
+        return self._path_admission[path]
+
+    def _spend_on_end_tests(self, texts: tuple[str, ...], paths: Collection[str]) -> None:
+        for text in texts:
+            self._spend(len(paths) + len(paths) * len(text) // _COMPARED_CHARACTERS_PER_STEP)
+
+    def _spend_on_searches(self, texts: tuple[str, ...], paths: Collection[str]) -> None:
+        characters = sum(map(len, paths))
+        for text in texts:
+            self._spend(len(paths) + characters // _SEARCHED_CHARACTERS_PER_STEP)
+            # Substring search tests the last character of the literal first, and may
+            # compare the whole literal again wherever that character occurs.
+            last_character = text[-1]
+            occurrences = sum(path.count(last_character) for path in paths)
+            self._spend(occurrences * len(text) // _COMPARED_CHARACTERS_PER_STEP)
+
+    def _spend(self, steps: int) -> None:
+        self._remaining_steps -= steps
+        if self._remaining_steps < 0:
+            raise PathMatchLimitExceeded("path matching exceeds the admitted work limit")
+
+
+def _containing_any(alternatives: tuple[str, ...], paths: Collection[str]) -> list[str]:
+    if len(alternatives) == 1:
+        text = alternatives[0]
+        return [path for path in paths if text in path]
+    return [path for path in paths if any(text in path for text in alternatives)]
+
+
+def _is_matchable_path(path: object) -> TypeGuard[str]:
+    return (
+        type(path) is str
+        and len(path) <= _MAX_REPOSITORY_PATH_CHARACTERS
+        and is_safe_relative_path(path)
+    )
+
+
+def _tokens_reach_end(tokens: tuple[_PatternToken, ...], path: str) -> bool:
     reachable = frozenset({0})
-    for token in _tokenize(pattern):
+    for token in tokens:
         reachable = _advance(token, path, reachable)
         if not reachable:
             return False

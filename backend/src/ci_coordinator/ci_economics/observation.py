@@ -11,7 +11,6 @@ from ci_coordinator.kernel import hash_object
 MAX_OBSERVATION_REPOSITORIES: Final = 256
 MAX_OBSERVATION_WORKFLOW_IDS: Final = 32
 MAX_OBSERVATION_BACKFILL_DAYS: Final = 6
-DEFAULT_OBSERVATION_BACKFILL_DAYS: Final = 1
 
 
 @dataclass(frozen=True, slots=True)

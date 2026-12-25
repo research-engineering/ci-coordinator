@@ -197,6 +197,9 @@ def _provider_repository_candidate(governance: GovernanceState) -> ObservedCandi
             "provider_repository",
             {
                 "apiVersion": present(governance.api_version),
+                "classicBranchProtection": unknown(
+                    "effective branch rules do not disclose classic branch protection"
+                ),
                 "defaultBranch": present(repository.default_branch),
                 "repositoryIdentity": present(
                     {

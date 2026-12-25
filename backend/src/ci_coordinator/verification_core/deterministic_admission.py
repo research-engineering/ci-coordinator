@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -15,8 +15,8 @@ from ci_coordinator.planning_core.model import (
     SelectedObligation,
 )
 from ci_coordinator.planning_core.policy import PlanningPolicy
-from ci_coordinator.repo_context import PlanningInput
-from ci_coordinator.repo_context.freshness import matches_path_pattern
+from ci_coordinator.repo_context import DEPENDENCY_GRAPH_PATH, PlanningInput
+from ci_coordinator.repo_context.freshness import PathMatchLimitExceeded, PathPatternMatcher
 from ci_coordinator.validation_contract import (
     ValidationCatalog,
     ValidationObligation,
@@ -25,13 +25,16 @@ from ci_coordinator.verification_core.witnesses import close_selected_witnesses
 
 type DeterministicPlanRejectionReason = Literal[
     "deterministic_plan_mismatch",
+    "global_risk_changed",
     "omission_proof_mismatch",
 ]
 
 _OMISSION_ASSUMPTIONS = tuple(
     sorted(
         {
+            "base revision is admitted for the triggering event",
             "dependency graph includes all known dependents for changed paths",
+            "required graph check rebuilds the dependency graph of the executed tree",
             "validation catalog is closed over obligation and witness identities",
         },
         key=utf16_sort_key,
@@ -57,6 +60,8 @@ class _ImpactFacts:
     impacted_risk_classes: frozenset[str]
     unknown_paths: frozenset[str]
     global_risk_paths: frozenset[str]
+    graph_paths: tuple[str, ...]
+    graph_risk_classes: frozenset[str]
 
 
 def admit_deterministic_plan(
@@ -78,17 +83,7 @@ def admit_deterministic_plan(
     ):
         return "deterministic_plan_mismatch"
 
-    impact = _derive_impact(input)
-    if impact.unknown_paths or impact.global_risk_paths:
-        return "omission_proof_mismatch"
-    if not _omissions_are_valid(
-        input,
-        policy,
-        candidate.omitted_obligations,
-        impact,
-    ):
-        return "omission_proof_mismatch"
-    return None
+    return _omission_rejection(input, policy, candidate.omitted_obligations)
 
 
 def validate_omission_proof(
@@ -96,23 +91,10 @@ def validate_omission_proof(
     policy: PlanningPolicy,
     omitted: OmittedObligation,
 ) -> bool:
-    if not _input_coordinates_are_current(input, policy) or not _selective_context_is_admitted(
-        input
-    ):
-        return False
-    impact = _derive_impact(input)
-    obligations = {item.obligation_id: item for item in policy.catalog.obligations}
     return (
-        not impact.unknown_paths
-        and not impact.global_risk_paths
-        and _omission_is_valid(
-            input,
-            policy,
-            omitted,
-            impact,
-            obligations=obligations,
-            repo_epoch_hash=hash_object(input.repo_epoch.to_identity_mapping()),
-        )
+        _input_coordinates_are_current(input, policy)
+        and _selective_context_is_admitted(input)
+        and _omission_rejection(input, policy, (omitted,)) is None
     )
 
 
@@ -174,7 +156,13 @@ def _selective_context_is_admitted(input: PlanningInput) -> bool:
         and graph.admitted_config_epoch_id == input.policy.epoch_id
         and graph.admitted_policy_hash == input.policy.policy_hash
         and graph.admitted_compiled_policy_hash == input.policy.compiled_policy_hash
+        and _graph_risk_classes_are_declared(input)
     )
+
+
+def _graph_risk_classes_are_declared(input: PlanningInput) -> bool:
+    declared = set(input.policy.risk_classes)
+    return all(declared.issuperset(node.risk_classes) for node in input.dependency_graph.nodes)
 
 
 def _policy_context_is_current(
@@ -259,7 +247,7 @@ def _expected_selected(
     )
 
 
-def _derive_impact(input: PlanningInput) -> _ImpactFacts:
+def _derive_impact(input: PlanningInput, matcher: PathPatternMatcher) -> _ImpactFacts:
     nodes = {node.path: node for node in input.dependency_graph.nodes}
     changed_paths = set(input.diff.changed_paths)
     impacted_paths = set(changed_paths)
@@ -278,17 +266,25 @@ def _derive_impact(input: PlanningInput) -> _ImpactFacts:
                 pending.append(dependent)
     global_risk_paths = {
         path
-        for path in changed_paths
-        if any(
-            matches_path_pattern(pattern, path)
-            for pattern in input.dependency_graph.global_risk_paths
-        )
+        for pattern in input.dependency_graph.global_risk_paths
+        for path in matcher.matches(pattern, changed_paths)
     }
     return _ImpactFacts(
         impacted_paths=frozenset(impacted_paths),
         impacted_risk_classes=frozenset(impacted_risk_classes),
         unknown_paths=frozenset(unknown_paths),
         global_risk_paths=frozenset(global_risk_paths),
+        graph_paths=tuple(nodes),
+        graph_risk_classes=frozenset(
+            risk_class for node in nodes.values() for risk_class in node.risk_classes
+        ),
+    )
+
+
+def _has_required_graph_check(obligations: Mapping[str, ValidationObligation]) -> bool:
+    return any(
+        DEPENDENCY_GRAPH_PATH in item.responsibility_paths and not item.omit_allowed
+        for item in obligations.values()
     )
 
 
@@ -297,6 +293,7 @@ def _omission_is_valid(
     policy: PlanningPolicy,
     omitted: OmittedObligation,
     impact: _ImpactFacts,
+    matcher: PathPatternMatcher,
     *,
     obligations: Mapping[str, ValidationObligation],
     repo_epoch_hash: str,
@@ -305,6 +302,7 @@ def _omission_is_valid(
     if (
         obligation is None
         or not obligation.omit_allowed
+        or not _has_required_graph_check(obligations)
         or omitted.required_witness_ids != obligation.required_witness_ids
     ):
         return False
@@ -322,33 +320,61 @@ def _omission_is_valid(
         or proof.invalidates_when != _OMISSION_INVALIDATORS
     ):
         return False
+    if not _surface_is_known(obligation, impact, matcher):
+        return False
     if obligation.responsibility_risk_classes and (
         set(obligation.responsibility_risk_classes) & impact.impacted_risk_classes
     ):
         return False
-    return not any(
-        matches_path_pattern(pattern, path)
-        for pattern in obligation.responsibility_paths
-        for path in impact.impacted_paths
-    )
+    return not _matches_any(matcher, obligation.responsibility_paths, impact.impacted_paths)
 
 
-def _omissions_are_valid(
+def _surface_is_known(
+    obligation: ValidationObligation,
+    impact: _ImpactFacts,
+    matcher: PathPatternMatcher,
+) -> bool:
+    return not impact.graph_risk_classes.isdisjoint(
+        obligation.responsibility_risk_classes
+    ) or _matches_any(matcher, obligation.responsibility_paths, impact.graph_paths)
+
+
+def _matches_any(
+    matcher: PathPatternMatcher,
+    patterns: tuple[str, ...],
+    paths: Collection[str],
+) -> bool:
+    return any(next(matcher.matches(pattern, paths), None) is not None for pattern in patterns)
+
+
+def _omission_rejection(
     input: PlanningInput,
     policy: PlanningPolicy,
     omitted_obligations: tuple[OmittedObligation, ...],
-    impact: _ImpactFacts,
-) -> bool:
+) -> DeterministicPlanRejectionReason | None:
+    matcher = PathPatternMatcher()
     obligations = {item.obligation_id: item for item in policy.catalog.obligations}
     repo_epoch_hash = hash_object(input.repo_epoch.to_identity_mapping())
-    return all(
-        _omission_is_valid(
-            input,
-            policy,
-            omitted,
-            impact,
-            obligations=obligations,
-            repo_epoch_hash=repo_epoch_hash,
-        )
-        for omitted in omitted_obligations
-    )
+    try:
+        impact = _derive_impact(input, matcher)
+        if impact.unknown_paths:
+            return "omission_proof_mismatch"
+        if impact.global_risk_paths:
+            # A correct planner omits nothing here, but selects default depths only.
+            return "omission_proof_mismatch" if omitted_obligations else "global_risk_changed"
+        if all(
+            _omission_is_valid(
+                input,
+                policy,
+                omitted,
+                impact,
+                matcher,
+                obligations=obligations,
+                repo_epoch_hash=repo_epoch_hash,
+            )
+            for omitted in omitted_obligations
+        ):
+            return None
+    except PathMatchLimitExceeded:
+        pass
+    return "omission_proof_mismatch"

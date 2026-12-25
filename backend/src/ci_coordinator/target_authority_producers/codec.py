@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Protocol, cast
 
 from ci_coordinator.config_control.contracts import RepositoryScope
-from ci_coordinator.kernel.canonical_json import bounded_canonical_json
 from ci_coordinator.kernel.strict_json import StrictJsonError, load_strict_json
 from ci_coordinator.target_authority_relation import (
     AuthorityField,
@@ -32,6 +31,7 @@ from .model import (
     ProjectionRule,
     RegistrationCandidateSet,
     TargetAuthorityProducerError,
+    document_digest,
 )
 
 
@@ -40,7 +40,7 @@ def encode_observation_candidates(value: ObservationCandidateSet) -> bytes:
 
 
 def decode_observation_candidates(content: bytes) -> ObservationCandidateSet:
-    mapping = _canonical_mapping(content, OBSERVATION_CANDIDATE_SET_SCHEMA)
+    mapping = _document_mapping(content, OBSERVATION_CANDIDATE_SET_SCHEMA)
     _exact_keys(
         mapping,
         {
@@ -99,7 +99,8 @@ def decode_observation_candidates(content: bytes) -> ObservationCandidateSet:
         )
     except (TypeError, ValueError) as error:
         raise _codec_error("observation candidate values are invalid") from error
-    return _require_round_trip(value, content)
+    _require_round_trip(value.candidate_set_digest, OBSERVATION_CANDIDATE_SET_SCHEMA, content)
+    return value
 
 
 def encode_registration_candidates(value: RegistrationCandidateSet) -> bytes:
@@ -107,7 +108,7 @@ def encode_registration_candidates(value: RegistrationCandidateSet) -> bytes:
 
 
 def decode_registration_candidates(content: bytes) -> RegistrationCandidateSet:
-    mapping = _canonical_mapping(content, REGISTRATION_CANDIDATE_SET_SCHEMA)
+    mapping = _document_mapping(content, REGISTRATION_CANDIDATE_SET_SCHEMA)
     _exact_keys(
         mapping,
         {
@@ -144,7 +145,8 @@ def decode_registration_candidates(content: bytes) -> RegistrationCandidateSet:
         )
     except (TypeError, ValueError) as error:
         raise _codec_error("registration candidate values are invalid") from error
-    return _require_round_trip(value, content)
+    _require_round_trip(value.candidate_set_digest, REGISTRATION_CANDIDATE_SET_SCHEMA, content)
+    return value
 
 
 def encode_owner_projection_policy(value: OwnerProjectionPolicy) -> bytes:
@@ -152,7 +154,7 @@ def encode_owner_projection_policy(value: OwnerProjectionPolicy) -> bytes:
 
 
 def decode_owner_projection_policy(content: bytes) -> OwnerProjectionPolicy:
-    mapping = _canonical_mapping(content, OWNER_PROJECTION_POLICY_SCHEMA)
+    mapping = _document_mapping(content, OWNER_PROJECTION_POLICY_SCHEMA)
     _exact_keys(
         mapping,
         {
@@ -189,7 +191,8 @@ def decode_owner_projection_policy(content: bytes) -> OwnerProjectionPolicy:
         )
     except (TypeError, ValueError) as error:
         raise _codec_error("owner projection policy values are invalid") from error
-    return _require_round_trip(value, content)
+    _require_round_trip(value.policy_digest, OWNER_PROJECTION_POLICY_SCHEMA, content)
+    return value
 
 
 class _CanonicalDocument(Protocol):
@@ -203,7 +206,7 @@ def _encode_exact(value: object, expected_type: type[object]) -> bytes:
     return cast(_CanonicalDocument, value).canonical_bytes
 
 
-def _canonical_mapping(content: bytes, schema: str) -> dict[str, object]:
+def _document_mapping(content: bytes, schema: str) -> dict[str, object]:
     if type(content) is not bytes:
         raise TypeError("producer codec requires exact bytes")
     try:
@@ -213,17 +216,10 @@ def _canonical_mapping(content: bytes, schema: str) -> dict[str, object]:
             resource_limits=_CANDIDATE_JSON_LIMITS,
         )
         mapping = _object(value, "producer document")
-        canonical = bounded_canonical_json(
-            mapping,
-            max_bytes=_MAX_CANDIDATE_DOCUMENT_BYTES,
-            resource_limits=_CANDIDATE_JSON_LIMITS,
-        )
     except (StrictJsonError, TypeError, ValueError) as error:
         raise _codec_error("producer document is not admitted JSON") from error
     if mapping.get("schemaVersion") != schema:
         raise _codec_error("producer document schema is not admitted")
-    if canonical != content:
-        raise _codec_error("producer document must already be canonical")
     return mapping
 
 
@@ -333,10 +329,10 @@ def _row_key(value: object) -> TargetAuthorityKey:
     )
 
 
-def _require_round_trip[T: _CanonicalDocument](value: T, content: bytes) -> T:
-    if value.canonical_bytes != content:
-        raise _codec_error("producer document failed its exact round trip")
-    return value
+def _require_round_trip(value_digest: str, schema: str, content: bytes) -> None:
+    # The value digested its own canonical encoding, so equality proves an exact round trip.
+    if value_digest != document_digest(schema, content):
+        raise _codec_error("producer document must already be canonical")
 
 
 def _object(value: object, name: str) -> dict[str, object]:

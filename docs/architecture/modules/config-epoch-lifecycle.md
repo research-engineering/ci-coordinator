@@ -78,8 +78,28 @@ adds one mandatory policy relation:
 ```text
 RollbackAllowed(active, target) iff
   TargetRetained(target)
+  and PreviouslyActive(scope, target)
   and CoverageRelation(target, active) in {equal, greater}
 ```
+
+`PreviouslyActive` requires a retained activation record of the same repository.
+It is checked under the repository scope lock in the activation transaction, and
+its absence returns `TargetUnavailable`. Rollback has no review of its own, so a
+policy that was only registered cannot become active through it.
+
+The comparison covers validation coverage, not every document field:
+
+```text
+dynamicCi(target) = null and dynamicCi(active) = null  => equal
+dynamicCi(target) = null and dynamicCi(active) != null => greater
+dynamicCi(target) != null and dynamicCi(active) = null => incomparable
+```
+
+Without `dynamicCi` the planner returns no candidate and every plan is FullCI,
+whatever the rules, the workflow names or the default branch say. This relation
+must be narrowed before any runtime consumer starts to evaluate those rules. Two
+policies with `dynamicCi` keep the field-wise comparison, where any other
+difference is `incomparable`.
 
 `less`, `incomparable`, unknown, or unavailable comparison is fail-closed and
 cannot mutate the active pointer.
@@ -243,6 +263,8 @@ as `ExactDuplicate` or no effect; it never creates a second transition.
 - a runtime principal missing exact epoch-table privileges is unavailable;
 - a retained but coverage-reducing, incomparable, or unproven epoch cannot be
   activated through rollback;
+- a registered epoch that was never active in the repository cannot be activated
+  through rollback;
 - an exact retry with a later server clock value returns the retained duplicate.
 - a second concurrent policy admission is not queued or submitted;
 - request cancellation releases local admission capacity and cannot publish a

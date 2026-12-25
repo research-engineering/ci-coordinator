@@ -7,7 +7,6 @@ from typing import cast
 from ci_coordinator.config_control.contracts import RepositoryScope
 from ci_coordinator.kernel.strict_json import StrictJsonError, load_strict_json
 
-from ._canonical import encode_mapping
 from .limits import MAX_RELATION_DOCUMENT_BYTES
 from .model import (
     TARGET_AUTHORITY_EPOCH_SCHEMA,
@@ -37,8 +36,6 @@ def admit_document(body: bytes, schema: str) -> dict[str, object]:
     mapping = exact_object(value, "document")
     if mapping.get("schemaVersion") != schema:
         raise ValueError("target-authority document schema is not admitted")
-    if encode_mapping(mapping) != body:
-        raise ValueError("target-authority document must already be canonical")
     return mapping
 
 

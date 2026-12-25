@@ -107,6 +107,7 @@ SourceClosed(G, I, T, P, S, A) :=
     NodeRuntimeVersion(p) = 24.18.1
   and PlanningBytes = GeneratedControlBytes = SealedTargetBytes
   and TargetManifestAtClosure = TargetManifestAtPostRunObservation
+  and P.eventSurface subset Triggers(P.workflowPath)
 
 ScenarioAdmitted(s, P, S) :=
   s in S
@@ -180,7 +181,8 @@ The profile schema is `ci-coordinator-consumer-lab-profile/v1`. It contains:
 - one exact 40-character coordinator commit;
 - repository identity and default branch;
 - one workflow path;
-- a non-empty subset of `pull_request`, `push`, and `merge_group`;
+- a non-empty subset of `pull_request`, `push`, and `merge_group`, each of
+  which the workflow declares as a trigger;
 - one scenario-corpus path and SHA-256 digest;
 - canonical target-owned opaque regular-file bindings and SHA-256 digests.
 
@@ -333,7 +335,8 @@ The implementation must reject at least:
    opaque regular files;
 5. a corpus digest, profile identity, event surface, or workflow mismatch;
 6. a missing selected or fallback scenario;
-7. a scenario event outside the declared event surface;
+7. a scenario event outside the declared event surface, or a profile event that
+   does not trigger the profile workflow;
 8. incomplete, duplicate, unsafe, or excessive diff evidence;
 9. an invalid admitted configuration projection;
 10. bypass of `DynamicPlanService`, signing, bounded transport projection, plan

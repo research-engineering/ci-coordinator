@@ -206,15 +206,39 @@ def _signal_identity_is_unique(
     selected_job: JobSummary,
     selected_name: str,
 ) -> bool:
-    selected_key = _ascii_lower(selected_name)
+    selected_key = _collision_key(selected_name)
     for workflow in report.workflows:
         for job in workflow.jobs:
             if workflow is selected_workflow and job is selected_job:
                 continue
             display_name = _effective_job_display_name(facts, job)
-            if display_name is None or _ascii_lower(display_name) == selected_key:
+            if display_name is None or _may_publish(facts, job, display_name, selected_key):
                 return False
     return True
+
+
+def _may_publish(
+    facts: _FactIndex,
+    job: JobSummary,
+    display_name: str,
+    selected_key: str,
+) -> bool:
+    """Whether the provider can display the job under the selected name.
+
+    A matrix job is displayed as `name (values)` and a called job as `caller / job`.
+    """
+    key = _collision_key(display_name)
+    return (
+        key in {"", selected_key}
+        or (
+            _proven_value(facts, job.subject_id, "job.matrix") != ()
+            and selected_key.startswith(f"{key} (")
+        )
+        or (
+            _proven_value(facts, job.subject_id, "job.uses") is not None
+            and selected_key.startswith(f"{key} / ")
+        )
+    )
 
 
 def _effective_job_display_name(facts: _FactIndex, job: JobSummary) -> str | None:
@@ -224,9 +248,11 @@ def _effective_job_display_name(facts: _FactIndex, job: JobSummary) -> str | Non
     return job.job_id if job.name is None else job.name
 
 
-def _ascii_lower(value: str) -> str:
+def _collision_key(value: str) -> str:
+    """Trim outer Unicode whitespace and fold ASCII letters; the browser proof uses the same key."""
     return "".join(
-        chr(ord(character) + 32) if "A" <= character <= "Z" else character for character in value
+        chr(ord(character) + 32) if "A" <= character <= "Z" else character
+        for character in value.strip()
     )
 
 

@@ -9,6 +9,8 @@ from typing import Final
 
 from ci_coordinator.execution_orchestration import (
     ExecutionKind,
+    FullCiJobLimits,
+    ProviderSignal,
     TargetExecutionRegistry,
     TrustedExecutionTarget,
 )
@@ -79,13 +81,23 @@ class CapacityClassSelector:
 
 @dataclass(frozen=True, slots=True)
 class TrustedExecutionInputs:
+    """Exact-revision target facts.
+
+    ``native_jobs`` lists only jobs with a static name; ``full_ci_job_limits`` covers
+    every job a FullCI run of a workflow executes.
+    """
+
     target_registry: TargetExecutionRegistry
     capacity_manifest: TrustedCapacityManifest | None
     capacity_selectors: tuple[CapacityClassSelector, ...] = ()
+    native_jobs: tuple[ProviderSignal, ...] = ()
+    full_ci_job_limits: tuple[tuple[str, FullCiJobLimits], ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.target_registry) is not TargetExecutionRegistry:
             raise TypeError("execution inputs require an exact target execution registry")
+        _require_native_jobs(self.native_jobs, self.target_registry)
+        _require_job_limits(self.full_ci_job_limits, self.target_registry)
         if (
             self.capacity_manifest is not None
             and type(self.capacity_manifest) is not TrustedCapacityManifest
@@ -154,6 +166,30 @@ class TrustedExecutionProjection:
     @property
     def target_registry_hash(self) -> str:
         return self.target.target_registry_hash
+
+
+def _require_native_jobs(value: object, registry: TargetExecutionRegistry) -> None:
+    if type(value) is not tuple or any(type(item) is not ProviderSignal for item in value):
+        raise TypeError("native execution jobs must be exact provider signals")
+    admitted = {
+        (item.workflow_path, item.job_id)
+        for item in registry.profiles
+        if item.execution_kind == "native-job-set"
+    }
+    identities = tuple((item.workflow_path, item.job_id) for item in value)
+    if len(identities) != len(set(identities)) or not admitted.issuperset(identities):
+        raise ValueError("native execution jobs must uniquely belong to the target registry")
+
+
+def _require_job_limits(value: object, registry: TargetExecutionRegistry) -> None:
+    if type(value) is not tuple or any(
+        type(item) is not tuple or len(item) != 2 or type(item[1]) is not FullCiJobLimits
+        for item in value
+    ):
+        raise TypeError("FullCI job limits must be exact workflow pairs")
+    paths = tuple(path for path, _ in value)
+    if len(paths) != len(set(paths)) or any(registry.workflow(path) is None for path in paths):
+        raise ValueError("FullCI job limits must uniquely belong to the target registry")
 
 
 def _positive_finite_number(value: object) -> bool:

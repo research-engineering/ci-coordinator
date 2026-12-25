@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -14,7 +15,7 @@ from ci_coordinator.shadow_mode.comparator import (
 )
 
 _ROLLOUT_EVIDENCE_PROFILE_SCHEMA_VERSION: Final = "ci-shadow-rollout-evidence-profile/v1"
-_ROLLOUT_EVIDENCE_EVALUATOR_VERSION: Final = "ci-shadow-rollout-evidence-evaluator/v1"
+_ROLLOUT_EVIDENCE_EVALUATOR_VERSION: Final = "ci-shadow-rollout-evidence-evaluator/v2"
 
 
 class RolloutEvidenceState(StrEnum):
@@ -144,6 +145,33 @@ class ShadowEvidenceRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class RepositoryShadowEvidence:
+    """The retained records of one repository, selected by its numeric provider identity.
+
+    A record names its repository only by a text that a rename changes and another
+    repository can take over, so the reader binds the records to the stable identity.
+    """
+
+    repository_id: int
+    records: tuple[ShadowEvidenceRecord, ...]
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.repository_id) is not int
+            or self.repository_id < 1
+            or not is_safe_json_integer(self.repository_id)
+        ):
+            raise ValueError("shadow evidence repository id must be a positive JSON-safe integer")
+        if type(self.records) is not tuple or any(
+            type(record) is not ShadowEvidenceRecord for record in self.records
+        ):
+            raise TypeError("shadow evidence records must be an exact tuple")
+        keys = tuple(record.key for record in self.records)
+        if len(keys) != len(set(keys)):
+            raise ValueError("shadow evidence records must not repeat a durable key")
+
+
+@dataclass(frozen=True, slots=True)
 class SurfaceEvidenceAssessment:
     surface: str
     state: RolloutEvidenceState
@@ -155,32 +183,30 @@ class SurfaceEvidenceAssessment:
 @dataclass(frozen=True, slots=True)
 class RolloutEvidenceAssessment:
     profile_id: str
+    repository_id: int
     satisfied: bool
     surfaces: tuple[SurfaceEvidenceAssessment, ...]
 
 
 def evaluate_rollout_evidence(
     profile: RolloutEvidenceProfile,
-    records: tuple[ShadowEvidenceRecord, ...],
+    evidence: RepositoryShadowEvidence,
     *,
     now: datetime,
 ) -> RolloutEvidenceAssessment:
+    """Assess one repository; the evidence of another repository never enters the decision."""
     if type(now) is not datetime or now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("rollout evidence evaluation time must be timezone-aware")
-    if type(records) is not tuple or any(
-        type(record) is not ShadowEvidenceRecord for record in records
-    ):
-        raise TypeError("shadow evidence records must be an exact tuple")
-    keys = tuple(record.key for record in records)
-    if len(keys) != len(set(keys)):
-        raise ValueError("shadow evidence records must not repeat a durable key")
+    if type(evidence) is not RepositoryShadowEvidence:
+        raise TypeError("rollout evidence evaluation requires the evidence of one repository")
 
     assessments = tuple(
-        _assess_surface(requirement, profile.profile_id, records, now)
+        _assess_surface(requirement, profile.profile_id, evidence.records, now)
         for requirement in profile.requirements
     )
     return RolloutEvidenceAssessment(
         profile_id=profile.profile_id,
+        repository_id=evidence.repository_id,
         satisfied=all(
             assessment.state is RolloutEvidenceState.SATISFIED for assessment in assessments
         ),
@@ -199,12 +225,16 @@ def _assess_surface(
         for record in records
         if record.profile_id == profile_id and record.comparison.surface == requirement.surface
     )
-    safe = tuple(
+    safe = _first_per_decision(
         record
         for record in matching
         if record.comparison.classification is ShadowComparisonClassification.SAFE
     )
-    blocked = tuple(record for record in matching if record not in safe)
+    blocked = tuple(
+        record
+        for record in matching
+        if record.comparison.classification is not ShadowComparisonClassification.SAFE
+    )
     duration_seconds = _observed_duration_seconds(safe)
     state = _state_for(requirement, safe, blocked, duration_seconds, now)
     return SurfaceEvidenceAssessment(
@@ -214,6 +244,17 @@ def _assess_surface(
         blocked_comparison_count=len(blocked),
         observed_duration_seconds=duration_seconds,
     )
+
+
+def _first_per_decision(
+    records: Iterable[ShadowEvidenceRecord],
+) -> tuple[ShadowEvidenceRecord, ...]:
+    """Keep the first record of each commit and plan; running them again adds no evidence."""
+    first: dict[tuple[str, str, str], ShadowEvidenceRecord] = {}
+    for record in sorted(records, key=lambda item: item.observed_at):
+        candidate = record.comparison.candidate
+        first.setdefault((candidate.base_sha, candidate.head_sha, candidate.candidate_plan), record)
+    return tuple(first.values())
 
 
 def _state_for(

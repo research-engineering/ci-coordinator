@@ -132,7 +132,7 @@ preserves a correct candidate or uses the conservative fallback.
 All proof predicates are closed over explicit coordinates. Let:
 
 ```text
-K := (repository, event, baseSha, headSha, policyEpoch)
+K := (repository, event, baseSha, headSha, executionSha, policyEpoch)
 D := diff evidence
 G := dependency graph evidence
 C := validation obligation
@@ -150,8 +150,17 @@ KnownDiff(D, K) :=
   and not D.truncated
   and D exactly represents every path changed from K.baseSha to K.headSha
 
+AdmittedBase(K) :=
+  (K.event = pull_request and K.baseSha is on the repository default branch)
+  or (K.event in {push, merge_group}
+      and every run of the same workflow on K.baseSha succeeded
+      and at least one such run belongs to K.policyEpoch)
+
 FreshGraph(G, K, D) :=
   G.repository = K.repository
+  and G is byte-equal to the graph in the tree of K.executionSha
+  and the plan selects a required check that rebuilds G from the tree of K.executionSha
+      and fails on any difference
   and (
     G.epoch = K.headSha
     or (
@@ -172,6 +181,7 @@ Affects(D, G, C, K) :=
 
 CanOmit(K, C, D, G, P, V) :=
   P.epoch = K.policyEpoch
+  and AdmittedBase(K)
   and KnownDiff(D, K)
   and FreshGraph(G, K, D)
   and KnownSurface(C, G, K)

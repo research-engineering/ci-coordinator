@@ -68,6 +68,7 @@ def test_composite_current_sources_require_every_owner_and_exact_request_coordin
                 lookup.repository,
                 revision_sha=lookup.source_commit,
                 required_paths=lookup.provider_paths,
+                include_disabled=True,
             )
 
 

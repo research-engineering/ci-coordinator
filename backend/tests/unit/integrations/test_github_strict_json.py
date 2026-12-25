@@ -90,7 +90,7 @@ def test_strict_json_accepts_exact_utf8_bytes_at_the_bound() -> None:
             lambda value: parse_pull_request_snapshot(value, max_json_bytes=len(value)),
             b'{"number":7,"base":{"sha":"'
             + _BASE_SHA
-            + b'"},"head":{"sha":"'
+            + b'","ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"'
             + _HEAD_SHA
             + b'"},"metadata":NaN}',
             id="repository-context",

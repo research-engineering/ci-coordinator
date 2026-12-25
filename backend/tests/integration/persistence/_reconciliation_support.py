@@ -62,9 +62,12 @@ async def claim(
     worker_id: str,
     *,
     policy: ReconciliationConvergencePolicy = POLICY,
+    due_by: datetime | None = None,
 ) -> ReconciliationAttemptClaim | None:
     async with PostgresShadowReconciliationUnitOfWork(engine) as transaction:
-        outcome = await transaction.reconciliation.claim_next(worker_id=worker_id, policy=policy)
+        outcome = await transaction.reconciliation.claim_next(
+            worker_id=worker_id, policy=policy, due_by=due_by
+        )
         if outcome is not None:
             await transaction.commit()
         return outcome
@@ -129,7 +132,7 @@ def contract(
             deterministic_plan_id="candidate-plan-1",
             verified_plan_id="verified-plan-1",
             verified_plan_hash="9" * 64,
-            planner_version="planning-core/v1",
+            planner_version="planning-core/v2",
             verifier_version="verification-core/v1",
             fallback_reason=None,
         )

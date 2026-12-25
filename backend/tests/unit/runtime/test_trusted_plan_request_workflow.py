@@ -16,6 +16,7 @@ from trusted_plan_request_support import (
 
 _ACTION = "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3"
 _OUTPUTS = {"reason", *(f"plan_chunk_{index}" for index in range(7))}
+_MAX_PLAN_BYTES = 1_048_576
 
 
 def test_trusted_plan_request_workflow_has_one_bounded_oidc_authority() -> None:
@@ -234,3 +235,212 @@ def test_trusted_plan_request_rejects_a_response_that_cannot_fit_job_outputs(
         "reason": "coordinator_plan_transport_too_large",
         **{f"plan_chunk_{index}": "" for index in range(7)},
     }
+
+
+@pytest.mark.parametrize(
+    ("body_bytes", "reason"),
+    [
+        (_MAX_PLAN_BYTES, "signed_plan_available"),
+        (_MAX_PLAN_BYTES + 1, "coordinator_plan_response_invalid"),
+    ],
+    ids=("at-bound", "above-bound"),
+)
+def test_trusted_plan_request_bounds_a_response_without_a_declared_length(
+    tmp_path: Path,
+    body_bytes: int,
+    reason: str,
+) -> None:
+    empty = json.dumps({"payload": ""})
+    body = json.dumps({"payload": "x" * (body_bytes - len(empty))})
+    assert len(body) == body_bytes
+
+    evidence = run_trusted_request_script(
+        tmp_path,
+        valid_request_environment(),
+        fetch_scenario={"status": 200, "body": body},
+    )
+
+    outputs = evidence["outputs"]
+    assert type(outputs) is dict
+    assert outputs["reason"] == reason
+    assert bool(outputs["plan_chunk_0"]) is (reason == "signed_plan_available")
+
+
+def test_trusted_plan_request_abandons_an_unanswered_request_at_its_deadline(
+    tmp_path: Path,
+) -> None:
+    evidence = run_trusted_request_script(
+        tmp_path,
+        valid_request_environment(),
+        fetch_scenario={"kind": "hang"},
+    )
+
+    assert evidence["timeouts"] == [45_000]
+    assert evidence["outputs"] == {
+        "reason": "coordinator_plan_request_failed",
+        **{f"plan_chunk_{index}": "" for index in range(7)},
+    }
+
+
+_MERGE_GROUP = {
+    "CI_EVENT": "merge_group",
+    "CI_MERGE_GROUP_HEAD_REF": "refs/heads/gh-readonly-queue/main/pr-42",
+    "CI_PULL_REQUEST_NUMBER": "",
+    "CI_REF": "refs/heads/gh-readonly-queue/main/pr-42",
+}
+_PUSH = {"CI_EVENT": "push", "CI_PULL_REQUEST_NUMBER": "", "CI_REF": "refs/heads/main"}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "pull_request_number", "merge_group_head_ref"),
+    [
+        ({}, 42, None),
+        (_MERGE_GROUP, None, "refs/heads/gh-readonly-queue/main/pr-42"),
+        (_PUSH, None, None),
+    ],
+    ids=("pull-request", "merge-group", "push"),
+)
+def test_trusted_plan_request_binds_each_supported_event_to_its_ref(
+    tmp_path: Path,
+    overrides: dict[str, str],
+    pull_request_number: int | None,
+    merge_group_head_ref: str | None,
+) -> None:
+    environment = {**valid_request_environment(), **overrides}
+
+    evidence = run_trusted_request_script(tmp_path, environment)
+
+    calls = evidence["fetchCalls"]
+    assert type(calls) is list and len(calls) == 1
+    request = json.loads(calls[0]["body"])
+    assert request["eventName"] == environment["CI_EVENT"]
+    assert request["ref"] == environment["CI_REF"]
+    assert request["pullRequestNumber"] == pull_request_number
+    assert request["mergeGroupHeadRef"] == merge_group_head_ref
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"CI_REF": "refs/pull/43/merge"},
+        {"CI_REF": "refs/heads/main"},
+        {"CI_PULL_REQUEST_NUMBER": ""},
+        {"CI_MERGE_GROUP_HEAD_REF": "refs/heads/queue"},
+        {**_MERGE_GROUP, "CI_PULL_REQUEST_NUMBER": "42"},
+        {**_MERGE_GROUP, "CI_MERGE_GROUP_HEAD_REF": ""},
+        {**_PUSH, "CI_PULL_REQUEST_NUMBER": "42"},
+        {**_PUSH, "CI_MERGE_GROUP_HEAD_REF": "refs/heads/queue"},
+        {"CI_BASE_SHA": "main"},
+        {"CI_HEAD_SHA": ""},
+        {"CI_EXECUTION_SHA": "C" * 40},
+        {"CI_OWNER": ""},
+        {"CI_REPO": "target\n"},
+        {"CI_REPOSITORY_ID": "0200"},
+        {"CI_RUN_ID": "9007199254740993"},
+        {"CI_RUN_ATTEMPT": "0"},
+    ],
+    ids=(
+        "pull-request-other-ref",
+        "pull-request-branch-ref",
+        "pull-request-without-number",
+        "pull-request-with-merge-group",
+        "merge-group-with-pull-request",
+        "merge-group-without-ref",
+        "push-with-pull-request",
+        "push-with-merge-group",
+        "symbolic-base",
+        "missing-head",
+        "noncanonical-execution",
+        "missing-owner",
+        "control-character-repository",
+        "noncanonical-repository-id",
+        "unsafe-run-id",
+        "nonpositive-attempt",
+    ),
+)
+def test_trusted_plan_request_rejects_an_inconsistent_run_identity_before_oidc(
+    tmp_path: Path,
+    overrides: dict[str, str],
+) -> None:
+    evidence = run_trusted_request_script(
+        tmp_path,
+        {**valid_request_environment(), **overrides},
+    )
+
+    assert evidence["oidcAudiences"] == []
+    assert evidence["fetchCalls"] == []
+    assert evidence["outputs"] == {
+        "reason": "plan_identity_unavailable",
+        **{f"plan_chunk_{index}": "" for index in range(7)},
+    }
+
+
+@pytest.mark.parametrize(
+    "plan_url",
+    [
+        "",
+        "https://user@coordinator.example/plan",
+        "https://:secret@coordinator.example/plan",
+        "https://coordinator.example/plan?query=1",
+        "https://coordinator.example/plan#fragment",
+        "https://COORDINATOR.example/plan",
+        "https://coordinator.example/" + "x" * 4_096,
+    ],
+    ids=("missing", "username", "password", "query", "fragment", "noncanonical", "oversized"),
+)
+def test_trusted_plan_request_accepts_only_a_canonical_plan_url(
+    tmp_path: Path,
+    plan_url: str,
+) -> None:
+    evidence = run_trusted_request_script(
+        tmp_path,
+        {**valid_request_environment(), "CI_PLAN_URL": plan_url},
+    )
+
+    outputs = evidence["outputs"]
+    assert type(outputs) is dict
+    assert outputs["reason"] == "plan_url_invalid"
+    assert evidence["oidcAudiences"] == []
+    assert evidence["fetchCalls"] == []
+
+
+@pytest.mark.parametrize(
+    ("token", "reason"),
+    [
+        ("t" * 8_192, "signed_plan_available"),
+        ("t" * 8_193, "oidc_token_response_invalid"),
+        ("token\nheader", "oidc_token_response_invalid"),
+    ],
+    ids=("at-bound", "above-bound", "control-character"),
+)
+def test_trusted_plan_request_bounds_the_oidc_token(
+    tmp_path: Path,
+    token: str,
+    reason: str,
+) -> None:
+    evidence = run_trusted_request_script(
+        tmp_path,
+        valid_request_environment(),
+        oidc_token=token,
+    )
+
+    outputs = evidence["outputs"]
+    assert type(outputs) is dict
+    assert outputs["reason"] == reason
+    assert evidence["secrets"] == ([token] if reason == "signed_plan_available" else [])
+
+
+@pytest.mark.parametrize("body", ["", "null", "not-json"])
+def test_trusted_plan_request_rejects_a_response_that_is_not_a_json_object(
+    tmp_path: Path,
+    body: str,
+) -> None:
+    evidence = run_trusted_request_script(
+        tmp_path,
+        valid_request_environment(),
+        fetch_scenario={"status": 200, "body": body},
+    )
+
+    outputs = evidence["outputs"]
+    assert type(outputs) is dict
+    assert outputs["reason"] == "coordinator_plan_response_invalid"

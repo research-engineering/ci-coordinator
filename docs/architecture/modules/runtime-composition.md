@@ -90,8 +90,9 @@ shaping, reconciliation, shadow evidence, provider inventory, exact-commit
 workflow discovery, readiness, and lifecycle ownership.
 The graph constructs exactly one shared workflow snapshot reader for direct
 discovery and proposal review. Its capability-owned no-queue admission bounds
-provider work across both entry points; route-local admission is only earlier
-load shedding and cannot replace this composition invariant.
+provider work and the following worker-process analysis across both entry points;
+route-local admission is only earlier load shedding and cannot replace this
+composition invariant.
 When the complete control-plane identity block is admitted, the same graph also
 constructs Keycloak human and workload identity, opaque PostgreSQL sessions,
 role admission, one-use GitHub reviewer attestation, and proposal activation.
@@ -132,6 +133,8 @@ returns a redacted rejection; the original failure remains primary.
 The ASGI lifespan yields only after one reconciliation round succeeds within
 the admitted startup timeout. First-round failure, scheduler failure, stop, or
 timeout raises a redacted startup error and drains before any route is served.
+The first round budgets its own share of that timeout and succeeds with runs still
+due; [Reconciliation](reconciliation.md#6-runtime-and-failure-behavior) owns the shares.
 `SIGTERM` or `SIGINT` during the ASGI startup withdraws it: a running
 preparation or first round is cancelled, the owned resources drain within the
 cleanup partition, and no listener opens. This includes a signal that arrives

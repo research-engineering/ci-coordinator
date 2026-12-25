@@ -1,7 +1,8 @@
 name: Full Check
 
 on:
-  pull_request: {}
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
   push: {}
   merge_group:
     types: [checks_requested]
@@ -62,6 +63,7 @@ jobs:
       plan_valid: ${{ steps.validate.outputs.plan_valid }}
       fallback: ${{ steps.validate.outputs.fallback }}
       reason: ${{ steps.validate.outputs.reason }}
+      run_attempt: ${{ github.run_attempt }}
       selected_jobs: ${{ steps.validate.outputs.selected_jobs }}
     steps:
       - name: Check out execution authority
@@ -73,6 +75,7 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "24.21.0"
+          package-manager-cache: false
       - name: Consume coordinator response
         env:
           PLAN_PATH: ${{ runner.temp }}/dynamic-ci-plan.json
@@ -115,7 +118,7 @@ jobs:
   lint:
     name: Lint
     needs: plan
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'lint')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'lint')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -131,7 +134,7 @@ jobs:
   test:
     name: Test
     needs: [lint, plan]
-    if: ${{ always() && needs.lint.result == 'success' && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'test')) }}
+    if: ${{ !cancelled() && needs.lint.result == 'success' && (needs.plan.result != 'success' || needs.plan.outputs.plan_valid != 'true' || needs.plan.outputs.fallback != 'false' || contains(fromJSON(needs.plan.outputs.selected_jobs || '[]'), 'test')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -165,9 +168,12 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "24.21.0"
+          package-manager-cache: false
       - name: Admit exactly one successful execution path
         env:
           CI_PLAN_RESULT: ${{ needs.plan.result }}
+          CI_PLAN_RUN_ATTEMPT: ${{ needs.plan.outputs.run_attempt }}
+          CI_RUN_ATTEMPT: ${{ github.run_attempt }}
           CI_PLAN_VALID: ${{ needs.plan.outputs.plan_valid }}
           CI_FALLBACK: ${{ needs.plan.outputs.fallback }}
           CI_SELECTED_JOBS_JSON: ${{ needs.plan.outputs.selected_jobs }}

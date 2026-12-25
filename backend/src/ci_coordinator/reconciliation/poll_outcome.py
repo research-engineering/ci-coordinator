@@ -6,7 +6,25 @@ from dataclasses import dataclass
 
 from ci_coordinator.execution_orchestration import ProviderSignal
 from ci_coordinator.reconciliation.findings import ReconciliationFinding, ReconciliationResult
-from ci_coordinator.reconciliation.observation import SignalObservation
+from ci_coordinator.reconciliation.observation import ProviderJobOutcome, SignalObservation
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderAttemptObservation:
+    """Durable signal observations plus the in-memory job view they were read from."""
+
+    observations: tuple[SignalObservation, ...]
+    job_outcomes: tuple[ProviderJobOutcome, ...]
+
+    def __post_init__(self) -> None:
+        if type(self.observations) is not tuple or any(
+            type(item) is not SignalObservation for item in self.observations
+        ):
+            raise TypeError("provider attempt observations must be exact")
+        if type(self.job_outcomes) is not tuple or any(
+            type(item) is not ProviderJobOutcome for item in self.job_outcomes
+        ):
+            raise TypeError("provider attempt job outcomes must be exact")
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,7 +43,7 @@ class ProviderSignalAmbiguity:
             raise TypeError("provider signal ambiguity requires an exact signal")
 
 
-type ReconciliationPollOutcome = tuple[SignalObservation, ...] | ProviderSignalAmbiguity
+type ReconciliationPollOutcome = ProviderAttemptObservation | ProviderSignalAmbiguity
 
 
 def provider_signal_ambiguity_failure(

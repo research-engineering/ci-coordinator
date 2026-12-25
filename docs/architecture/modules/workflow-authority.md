@@ -68,6 +68,12 @@ objects, duplicate paths, cycles, excessive depth, symlinks, gitlinks, special
 objects, incoherent mode/type pairs, size mismatch, or object-id mismatch
 rejects the evidence.
 
+The manifest value checks its own rows as well: it recomputes the workflows
+tree id and every nested tree id from the direct child rows. A decoded manifest
+with a dropped or added row, or with a changed name, mode, or object id, is
+therefore rejected without the retained objects. Sizes and SHA-256 values are
+still proved only against the retained bytes.
+
 The provider commit response is retained as bounded authenticated evidence and
 must name the requested commit and root tree. It is not treated as raw Git
 commit bytes and the generic commit object id is not recomputed.

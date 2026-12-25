@@ -26,6 +26,9 @@ kernel.path_patterns.is_unicode_scalar_string(value) -> bool
 kernel.path_patterns.is_safe_relative_path(value) -> bool
 kernel.path_patterns.validate_path_pattern(pattern) -> str | None
 kernel.path_patterns.matches_path_pattern(pattern, path) -> bool
+kernel.path_patterns.PathPatternMatcher(max_steps=4_000_000)
+PathPatternMatcher.matches(pattern, paths) -> Iterator[str] | PathMatchLimitExceeded
+kernel.yaml_core_profile.use_yaml_core_profile(yaml) -> None
 AdmissionLease.release() -> None
 NoQueueAdmission.try_acquire() -> AdmissionLease | None
 WeightedNoQueueAdmission.try_acquire(weight) -> AdmissionLease | None
@@ -37,8 +40,8 @@ GrowingAdmissionLease.release() -> None
 ## 3. Private Boundary
 
 The module owns canonical JSON rules, strict untrusted JSON-byte admission,
-UTF-16 ordering keys, shared bounded path syntax/matching, typed result values,
-and clocks. It must
+UTF-16 ordering keys, shared bounded path syntax/matching, the shared YAML core
+profile, typed result values, and clocks. It must
 not own product policy, GitHub semantics, persistence, or cryptographic key
 management.
 
@@ -52,9 +55,36 @@ only standard-library dependencies and performs no normalization, file lookup,
 hashing, provider action or fallback selection. The config-specific rejection
 of a terminal `/` stays in `config_control`, outside this shared language.
 
+`PathPatternMatcher` serves one pass that compares many patterns with many
+paths. It yields exactly the paths that `matches_path_pattern` accepts, in input
+order, parses each distinct pattern once and checks each distinct path once. The
+two size bounds limit one comparison but not their number, so the matcher also
+owns one total work limit and charges every operation by its worst case before
+doing it:
+
+```text
+prefix or suffix test(literal, paths) = |paths| + |paths| * |literal| / 256
+containment test(literal, paths) = |paths| + characters(paths) / 64
+  + occurrences(last character of literal, paths) * |literal| / 256
+automaton run(pattern, path) = elements(pattern) * (|path| + 1)
+```
+
+`elements(pattern)` counts every wildcard (`?`, `*`, `**` or `**/`), every
+literal run and every alternative of a brace group once, because the automaton
+may try each of them at every position. Each alternative is also a literal of its
+own in the tests above, so a brace group pays for one test per alternative.
+Quotients round down.
+
+A failed substring search may compare most of the literal again wherever its last
+character occurs, which is every position of a repetitive path. A literal at
+either end of a pattern is tested at that end only and has no such cost. Counted
+steps make the outcome equal on every machine; elapsed time would not. Above the
+limit the matcher raises `PathMatchLimitExceeded`, and the consumer owns the
+conservative result.
+
 The lower-cost repair is an exact move of the existing pure implementation,
 not another grammar or a new package. `repo_context.freshness` explicitly
-re-exports its four public functions as the same function objects; existing
+re-exports its public functions as the same function objects; existing
 consumers need no import migration. Kernel package-root exports remain unchanged.
 This removes the forbidden config-to-context dependency without broadening any
 allowlist or importing the context facade into config admission.
@@ -66,6 +96,20 @@ against the base, literal matcher oracles, alias identity, and a fresh-process
 config import with context imports blocked are the independent falsifiers.
 The actual `scripts.python_witness import-boundary` gate must pass after the
 move; its pre-repair failure is not waived by lint or syntax checks.
+
+### Shared YAML Profile
+
+`kernel.yaml_core_profile` selects the YAML 1.2 core schema and YAML separation
+whitespace on a library instance. Workflow discovery and repository-context
+workflow admission read the same provider files, cannot import each other, and
+must agree on every scalar type. The library default differs from the provider
+parser: it types unquoted dates and digit separators and rejects tabs between
+tokens. The module contains only the scalar rules and the methods of the library
+scanner that read whitespace between tokens and after a block scalar header.
+Resource bounds, alias, merge-key and tag refusal, and all GitHub semantics stay
+with each reader. A document that declares another YAML version keeps the library
+rules of that version. Reconsider the module when the library offers a core-schema
+mode.
 
 ## 4. Input Completeness Rules
 

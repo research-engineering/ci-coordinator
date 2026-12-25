@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.config_epochs import ActiveConfigEpochSnapshot
@@ -53,6 +54,16 @@ class Contexts:
         ):
             raise ValueError("scenario planning input does not bind the request")
         return LoadedContext(self._planning_input)
+
+
+class VerifiedBaseRevision:
+    """Grant the scenario premise that its synthetic base revision already passed."""
+
+    async def is_verified(
+        self, request: PlanRequest, *, workflow_path: str, policy_activated_at: datetime
+    ) -> bool:
+        del request, workflow_path, policy_activated_at
+        return True
 
 
 class ExecutionInputs:

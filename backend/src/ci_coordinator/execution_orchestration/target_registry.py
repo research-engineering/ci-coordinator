@@ -511,6 +511,20 @@ class TrustedExecutionTarget:
     def target_registry_hash(self) -> str:
         return self.target_registry.registry_hash
 
+    @property
+    def candidate_native_job_ids(self) -> frozenset[str]:
+        """Whole native jobs the selected plan runs, including their dependencies."""
+        if self.execution_kind != "native-job-set":
+            return frozenset()
+        selected = {
+            item.job_id
+            for item in self.target_registry.profiles
+            if item.profile_id in self.selected_profile_ids
+        }
+        return frozenset(
+            self._workflow.dependency_closure(tuple(sorted(selected, key=utf16_sort_key)))
+        )
+
     def admits_plan_request_identity(
         self,
         *,

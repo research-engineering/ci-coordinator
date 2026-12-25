@@ -86,6 +86,29 @@ def append_observation(
     return ObservationAppended(successor)
 
 
+def append_observations(
+    snapshot: ReconciliationSnapshot,
+    expected_revision: int,
+    observations: tuple[SignalObservation, ...],
+) -> ObservationAppend:
+    """Apply the observations of one poll in order: every new one, or none of them."""
+    _require_snapshot(snapshot)
+    _require_revision(expected_revision)
+    if type(observations) is not tuple or not observations:
+        raise ValueError("reconciliation observations must be a non-empty tuple")
+    current = snapshot
+    for observation in observations:
+        outcome = append_observation(
+            current, expected_revision + current.revision - snapshot.revision, observation
+        )
+        if isinstance(outcome, ObservationConflict):
+            return ObservationConflict(snapshot, outcome.existing)
+        if isinstance(outcome, ObservationRevisionConflict):
+            return ObservationRevisionConflict(snapshot)
+        current = outcome.snapshot
+    return outcome if current is snapshot else ObservationAppended(current)
+
+
 def record_result(
     snapshot: ReconciliationSnapshot,
     expected_revision: int,

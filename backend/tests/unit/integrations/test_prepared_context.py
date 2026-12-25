@@ -15,6 +15,8 @@ from ci_coordinator.repo_context.planning_input import PlanningInput, PolicySnap
 
 from .test_github_repository_context import _Factory, _policy, _request, _Transport, _valid_handler
 
+GRAPH_SHA256 = "4" * 64
+
 
 def _input(index: int = 0) -> PlanningInput:
     provider = GitHubRepositoryContextProvider(_Factory(_Transport(_valid_handler())))
@@ -41,7 +43,7 @@ def test_every_epoch_coordinate_is_part_of_the_cache_key(
 ) -> None:
     context = _input()
     cache = PreparedContextCache(PreparationClock())
-    assert cache.put(context, 10.0)
+    assert cache.put(context, 10.0, graph_sha256=GRAPH_SHA256)
     assert cache.find(context.repo_epoch, context.policy) is not None
     assert cache.find(change(context.repo_epoch), context.policy) is None
 
@@ -63,7 +65,7 @@ def test_every_policy_coordinate_is_part_of_the_cache_key(
 ) -> None:
     context = _input()
     cache = PreparedContextCache(PreparationClock())
-    assert cache.put(context, 10.0)
+    assert cache.put(context, 10.0, graph_sha256=GRAPH_SHA256)
     assert cache.find(context.repo_epoch, change(context.policy)) is None
 
 
@@ -72,24 +74,24 @@ def test_invalid_or_expired_clock_cannot_admit_or_publish(now: float) -> None:
     context = _input()
     clock = PreparationClock()
     cache = PreparedContextCache(clock)
-    assert cache.put(context, 10.0)
+    assert cache.put(context, 10.0, graph_sha256=GRAPH_SHA256)
     entry = cache.find(context.repo_epoch, context.policy)
     assert entry is not None
     clock.value = now
     assert not cache.current(entry)
     assert cache.find(context.repo_epoch, context.policy) is None
-    assert not cache.put(context, 10.0)
+    assert not cache.put(context, 10.0, graph_sha256=GRAPH_SHA256)
 
 
 def test_reads_and_repeated_puts_do_not_renew_the_entry() -> None:
     context = _input()
     clock = PreparationClock()
     cache = PreparedContextCache(clock)
-    assert cache.put(context, 10.0)
+    assert cache.put(context, 10.0, graph_sha256=GRAPH_SHA256)
     first = cache.find(context.repo_epoch, context.policy)
     clock.value = 129
     assert cache.find(context.repo_epoch, context.policy) is first
-    assert cache.put(context, 129)
+    assert cache.put(context, 129, graph_sha256=GRAPH_SHA256)
     clock.value = 130
     assert cache.find(context.repo_epoch, context.policy) is None
 
@@ -99,12 +101,12 @@ def test_count_budget_and_close_reject_late_publication() -> None:
     cache = PreparedContextCache(PreparationClock())
     contexts = [_input(i) for i in range(5)]
     for item in contexts:
-        assert cache.put(item, 10.0)
+        assert cache.put(item, 10.0, graph_sha256=GRAPH_SHA256)
     assert cache.find(contexts[0].repo_epoch, context.policy) is None
     for item in contexts[1:]:
         assert cache.find(item.repo_epoch, context.policy) is not None
     cache.close()
-    assert not cache.put(context, 10.0)
+    assert not cache.put(context, 10.0, graph_sha256=GRAPH_SHA256)
     assert cache.find(contexts[-1].repo_epoch, context.policy) is None
 
 
@@ -115,13 +117,13 @@ def test_aggregate_and_individual_weight_budgets_preserve_complete_entries(
     assert len(context.diff.files) == len(context.dependency_graph.nodes) == 1
     monkeypatch.setattr(prepared_context, "_MAX_UNITS", 3)
     cache = PreparedContextCache(PreparationClock())
-    assert cache.put(context, 10.0)
+    assert cache.put(context, 10.0, graph_sha256=GRAPH_SHA256)
     other = _input(1)
-    assert cache.put(other, 10.0)
+    assert cache.put(other, 10.0, graph_sha256=GRAPH_SHA256)
     assert cache.find(context.repo_epoch, context.policy) is None
     assert cache.find(other.repo_epoch, context.policy) is not None
     monkeypatch.setattr(prepared_context, "_MAX_UNITS", 1)
-    assert not cache.put(context, 10.0)
+    assert not cache.put(context, 10.0, graph_sha256=GRAPH_SHA256)
     assert cache.find(other.repo_epoch, context.policy) is not None
 
 
@@ -129,11 +131,11 @@ def test_aggregate_and_individual_weight_budgets_preserve_complete_entries(
 def test_invalid_acquisition_is_not_retained(acquired_at: float) -> None:
     cache = PreparedContextCache(PreparationClock())
     context = _input()
-    assert not cache.put(context, acquired_at)
+    assert not cache.put(context, acquired_at, graph_sha256=GRAPH_SHA256)
     assert cache.find(context.repo_epoch, context.policy) is None
 
 
 def test_incomplete_input_is_not_retained() -> None:
     context = replace(_input(), fallback_reasons=("incomplete",))
     cache = PreparedContextCache(PreparationClock())
-    assert not cache.put(context, 10.0)
+    assert not cache.put(context, 10.0, graph_sha256=GRAPH_SHA256)

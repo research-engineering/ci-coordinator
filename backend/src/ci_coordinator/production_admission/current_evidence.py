@@ -104,6 +104,11 @@ def admit_current_production_evidence(
 
     repository = provider_sources.repository
     _require_current_sources(scope_grant, workflow_sources, provider_sources)
+    active_paths = {
+        f"{repository.full_name}/{item.path}"
+        for item in provider_sources.workflows.inventory.default_branch_workflows
+        if item.active
+    }
     for ref, sha in coordinates:
         if sha is None:
             raise ValueError("current production workflow SHA is absent")
@@ -112,6 +117,8 @@ def admit_current_production_evidence(
             f"{repository.full_name}/{entry.path}" for entry in sources[sha].manifest.entries
         }:
             raise ValueError("current production reference is outside its complete manifest")
+        if path not in active_paths:
+            raise ValueError("current production workflow is not active on the default branch")
 
     return CurrentProductionEvidence(
         candidate=candidate,

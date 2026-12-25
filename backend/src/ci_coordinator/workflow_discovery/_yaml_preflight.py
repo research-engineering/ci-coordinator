@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from ruamel.yaml import YAML
@@ -9,6 +10,7 @@ from ruamel.yaml.error import MarkedYAMLError, YAMLError
 from ruamel.yaml.events import (
     AliasEvent,
     DocumentStartEvent,
+    Event,
     MappingEndEvent,
     MappingStartEvent,
     ScalarEvent,
@@ -17,6 +19,7 @@ from ruamel.yaml.events import (
 )
 from ruamel.yaml.nodes import ScalarNode
 
+from ci_coordinator.kernel.yaml_core_profile import use_yaml_core_profile
 from ci_coordinator.workflow_discovery._validation import MAX_TEXT_BYTES
 
 _JSON_TAGS = frozenset(
@@ -60,7 +63,7 @@ def preflight_yaml_events(
     nodes = 0
     documents = 0
     try:
-        for event in yaml.parse(text):
+        for event in _parse_events(yaml, text):
             events += 1
             if events > max_events:
                 return _failure("event_limit_exceeded", event)
@@ -91,7 +94,11 @@ def preflight_yaml_events(
             if len(frames) > max_depth:
                 return _failure("depth_limit_exceeded", event)
             if isinstance(event, ScalarEvent):
-                if len(event.value.encode("utf-8")) > max_scalar_bytes:
+                try:
+                    scalar_bytes = len(event.value.encode("utf-8"))
+                except UnicodeEncodeError:
+                    return _failure("surrogate_escape_forbidden", event)
+                if scalar_bytes > max_scalar_bytes:
                     return _failure("scalar_limit_exceeded", event)
                 failure = _admit_scalar(event, tag, frames)
                 if failure is not None:
@@ -112,6 +119,20 @@ def preflight_yaml_events(
     return None
 
 
+def _parse_events(yaml: YAML, text: str) -> Iterator[Event]:
+    """Project builtin exceptions that the library raises for malformed input as YAML errors."""
+    accepted: Event | None = None
+    try:
+        for event in yaml.parse(text):
+            accepted = event
+            yield event
+    except (AssertionError, LookupError, ValueError) as error:
+        raise MarkedYAMLError(
+            problem="YAML library rejected the document",
+            problem_mark=None if accepted is None else accepted.end_mark,
+        ) from error
+
+
 def new_yaml() -> YAML:
     return _new_yaml()
 
@@ -120,6 +141,7 @@ def _new_yaml() -> YAML:
     yaml = YAML(typ="safe", pure=True)
     yaml.version = (1, 2)
     yaml.allow_duplicate_keys = False
+    use_yaml_core_profile(yaml)
     return yaml
 
 
@@ -130,7 +152,13 @@ def _resolved_tag(
     if event.tag is not None:
         return str(event.tag)
     if isinstance(event, ScalarEvent):
-        return str(yaml.resolver.resolve(ScalarNode, event.value, event.implicit))
+        try:
+            return str(yaml.resolver.resolve(ScalarNode, event.value, event.implicit))
+        except LookupError as error:
+            raise MarkedYAMLError(
+                problem="YAML library has no resolver for the declared version",
+                problem_mark=event.start_mark,
+            ) from error
     return (
         "tag:yaml.org,2002:map" if isinstance(event, MappingStartEvent) else "tag:yaml.org,2002:seq"
     )

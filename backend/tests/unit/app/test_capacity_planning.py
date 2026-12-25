@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
+from unittest.mock import create_autospec
 
 import pytest
 
@@ -21,12 +22,17 @@ from package_b_support import (
     make_target_registry,
 )
 from package_b_support import assert_deterministic_plan as _candidate
+from prometheus_support import prometheus_samples
 
 from ci_coordinator.app.capacity_planning import (
     CapacityPlanningService,
     ExecutionPlanningResult,
 )
+from ci_coordinator.execution_orchestration import FullCiJobLimits, ProviderSignal
+from ci_coordinator.integrations.github import GitHubCapacityInputsProvider
+from ci_coordinator.integrations.github.transport import InstallationTransportFactory
 from ci_coordinator.kernel import FixedClock
+from ci_coordinator.observability import RuntimeDiagnosticObserver, RuntimeMetrics
 from ci_coordinator.plan_issuance import PlanRequest
 from ci_coordinator.planning_core import plan
 from ci_coordinator.repo_context import DiffFileChangeInput
@@ -196,6 +202,16 @@ def test_native_job_selection_does_not_fabricate_shards_or_read_capacity() -> No
         target_registry=native.target_registry,
         capacity_manifest=None,
         capacity_selectors=(),
+        native_jobs=(
+            job := ProviderSignal.declared_native(
+                workflow_path=native.workflow_path,
+                job_id="native-docs-default",
+                job_name="Docs",
+            ),
+        ),
+        full_ci_job_limits=(
+            (native.workflow_path, limits := FullCiJobLimits((("Docs", 10),), None)),
+        ),
     )
     service = CapacityPlanningService(
         snapshots=FailingSnapshots(),
@@ -209,6 +225,9 @@ def test_native_job_selection_does_not_fabricate_shards_or_read_capacity() -> No
     assert execution.execution_kind == "native-job-set"
     assert execution.workflow_path == ".github/workflows/full-check.yml"
     assert execution.shard_plan is None
+    assert isinstance(result, ExecutionPlanningResult)
+    assert result.native_jobs == (job,)
+    assert result.job_limits == limits
 
 
 def test_target_projection_without_admitted_execution_reads_no_runner_capacity() -> None:
@@ -237,24 +256,58 @@ def test_target_projection_without_admitted_execution_reads_no_runner_capacity()
 
 def test_dependency_failure_withholds_unverified_shard_projection() -> None:
     verified = _verified_plan()
+    metrics = RuntimeMetrics()
     service = CapacityPlanningService(
         snapshots=StaticSnapshots(_snapshot(NOW, free_slots=8, source="operator")),
         inputs=FailingInputs(),
         clock=FixedClock(NOW),
+        runtime_metrics=metrics,
     )
 
     result = asyncio.run(service.project(verified, _request(), WORKFLOW_SHA))
 
     assert result is None
+    assert _observed_exceptions(metrics) == 1
+
+
+def test_missing_inputs_are_not_counted_as_a_planning_exception() -> None:
+    metrics = RuntimeMetrics()
+    service = CapacityPlanningService(
+        snapshots=StaticSnapshots(None),
+        inputs=StaticInputs(None),
+        clock=FixedClock(NOW),
+        runtime_metrics=metrics,
+    )
+
+    assert asyncio.run(service.project(_verified_plan(), _request(), WORKFLOW_SHA)) is None
+    assert _observed_exceptions(metrics) == 0
+
+
+def test_defect_while_loading_target_inputs_is_diagnosed() -> None:
+    transports = create_autospec(InstallationTransportFactory, instance=True)
+    defect = RuntimeError("transport factory defect")
+    transports.for_installation.side_effect = defect
+    diagnostics = create_autospec(RuntimeDiagnosticObserver, instance=True)
+    service = CapacityPlanningService(
+        snapshots=StaticSnapshots(None),
+        inputs=GitHubCapacityInputsProvider(transports),
+        clock=FixedClock(NOW),
+        diagnostics=diagnostics,
+    )
+
+    assert asyncio.run(service.project(_verified_plan(), _request(), WORKFLOW_SHA)) is None
+    diagnostics.unexpected_failure.assert_called_once_with("capacity_inputs", defect)
 
 
 def test_snapshot_exception_preserves_target_but_withholds_selected_execution() -> None:
     verified = _verified_plan()
     inputs = _trusted_inputs(verified)
+    metrics = RuntimeMetrics()
     service = CapacityPlanningService(
         snapshots=ExceptionalSnapshots(),
         inputs=StaticInputs(inputs),
         clock=FixedClock(NOW),
+        runtime_metrics=metrics,
     )
 
     result = asyncio.run(service.project(verified, _request(), WORKFLOW_SHA))
@@ -262,6 +315,7 @@ def test_snapshot_exception_preserves_target_but_withholds_selected_execution() 
     assert isinstance(result, ExecutionPlanningResult)
     assert result.execution is None
     assert result.target.provider_signal == inputs.target_registry.workflows[0].provider_signal
+    assert _observed_exceptions(metrics) == 1
 
 
 def test_manifest_without_every_selected_witness_is_rejected_conservatively() -> None:
@@ -294,6 +348,50 @@ def test_manifest_without_every_selected_witness_is_rejected_conservatively() ->
     assert isinstance(result, ExecutionPlanningResult)
     assert result.execution is None
     assert result.target.provider_signal == inputs.target_registry.workflows[0].provider_signal
+
+
+@pytest.mark.parametrize("test_count", (4, 5), ids=("at-bound", "above-bound"))
+def test_tests_above_the_shard_bounds_preserve_the_target_without_selected_execution(
+    test_count: int,
+) -> None:
+    catalog = _two_profile_catalog(max_shards=2, max_items_per_shard=2)
+    planning_input = make_input(DiffFileChangeInput(path="docs/guide.md", status="modified"))
+    policy = make_policy(catalog=catalog)
+    verified = verify(planning_input, policy, _candidate(plan(planning_input, policy)))
+    inputs = _trusted_inputs(verified)
+    assert inputs.capacity_manifest is not None
+    docs_tests = tuple(
+        ManifestTest(f"docs-witness/test-{index}", "docs-witness") for index in range(test_count)
+    )
+    other_tests = tuple(
+        item for item in inputs.capacity_manifest.tests if item.witness_id != "docs-witness"
+    )
+    metrics = RuntimeMetrics()
+    service = CapacityPlanningService(
+        snapshots=StaticSnapshots(None),
+        inputs=StaticInputs(
+            replace(
+                inputs,
+                capacity_manifest=TrustedCapacityManifest(
+                    tests=tuple(sorted((*docs_tests, *other_tests), key=lambda item: item.test_id)),
+                    duration_history=(),
+                ),
+            )
+        ),
+        clock=FixedClock(NOW),
+        runtime_metrics=metrics,
+    )
+
+    result = asyncio.run(service.project(verified, _request(), WORKFLOW_SHA))
+
+    assert isinstance(result, ExecutionPlanningResult)
+    assert result.target.provider_signal == inputs.target_registry.workflows[0].provider_signal
+    assert (result.execution is None) is (test_count == 5)
+    withheld = (
+        "ci_coordinator_capacity_decisions_total",
+        (("mode", "conservative"), ("reason", "capacity_manifest_exceeds_shard_bounds")),
+    )
+    assert prometheus_samples(metrics).get(withheld, 0) == (1 if test_count == 5 else 0)
 
 
 def test_target_registry_must_bind_every_selected_execution_profile() -> None:
@@ -367,6 +465,11 @@ def test_local_manifest_failure_is_not_misclassified_as_input_unavailability(
         asyncio.run(service.project(verified, _request(), WORKFLOW_SHA))
 
 
+def _observed_exceptions(metrics: RuntimeMetrics) -> float:
+    labels = (("reason", "capacity_exception"), ("stage", "capacity"))
+    return prometheus_samples(metrics)[("ci_coordinator_planning_unavailable_total", labels)]
+
+
 def _trusted_inputs(verified: VerifiedPlan) -> TrustedExecutionInputs:
     manifest_tests = tuple(
         ManifestTest(f"{witness.witness_id}/test", witness.witness_id)
@@ -399,12 +502,14 @@ def _verified_plan() -> VerifiedPlan:
     return verify(planning_input, policy, _candidate(plan(planning_input, policy)))
 
 
-def _two_profile_catalog() -> ValidationCatalog:
+def _two_profile_catalog(
+    *, max_shards: int = 8, max_items_per_shard: int = 10_000
+) -> ValidationCatalog:
     catalog = make_catalog()
     policy = ShardingPolicy(
-        max_shards=8,
-        max_parallel=8,
-        max_items_per_shard=10_000,
+        max_shards=max_shards,
+        max_parallel=max_shards,
+        max_items_per_shard=max_items_per_shard,
         setup_seconds_per_shard=0.0,
         cpu_weight=0.0,
         wall_weight=1.0,

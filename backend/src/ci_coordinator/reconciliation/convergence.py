@@ -53,10 +53,13 @@ def _bounded_non_negative(value: object, maximum: int, name: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class ReconciliationConvergencePolicy:
-    deadline_seconds: int = 1_800
+    # The defaults follow a run for one hour longer than GitHub's default job limit, so a job that
+    # hangs until that limit still gets its verdict. Even the shortest admitted retry pauses keep
+    # the attempts from running out before that deadline.
+    deadline_seconds: int = 25_200
     initial_backoff_seconds: int = 5
-    max_backoff_seconds: int = 60
-    max_attempts: int = 20
+    max_backoff_seconds: int = 300
+    max_attempts: int = 190
     poll_timeout_seconds: int = 240
     lease_seconds: int = 300
 

@@ -40,7 +40,6 @@ from ci_coordinator.kernel.canonical_json import MAX_SAFE_JSON_INTEGER
 GOVERNANCE_OBSERVATION_PATH = (
     "/api/v1/workbench/repositories/{installation_id}/{repository_id}/governance-observation"
 )
-GOVERNANCE_OBSERVATION_SUFFIX = "/governance-observation"
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
