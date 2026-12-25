@@ -80,9 +80,11 @@ sum(increase(ci_coordinator_http_request_duration_seconds_count{method="POST",ro
 Completion means returned ASGI send, not client receipt. The histogram excludes
 incomplete or timed-out plan responses even if their start status was 2xx.
 Duration ends at completion, not later cleanup. Ten seconds is an explicit
-bucket below the default 15-second request deadline, leaving five seconds for
-network and target-workflow overhead. Failed requests
-belong to availability and are excluded from latency to avoid double counting.
+bucket below the 15-second request deadline that `.env.example` sets, leaving five
+seconds for network and target-workflow overhead.
+`CI_COORDINATOR_REQUEST_TIMEOUT_SECONDS` is required and has no default. Failed
+requests belong to availability and are excluded from latency to avoid double
+counting.
 
 ## 4. Non-Budgetable Safety Signals
 

@@ -31,9 +31,10 @@ BuildKit release path; they do not redefine SPDX or SLSA globally.
 The current workflow event policy is [CI trigger policy](../../features/ci-trigger-policy.md).
 
 The [minimal runtime and repair admission design](../../features/runtime-base-qualification.md)
-defines the current packaging transition and its bounded evidence. Release
-schema v2 admits only exact, expiring proved repairs without hiding raw scanner
-matches; the separate signer and scheduled scanner never execute the image.
+defines the current packaging transition and its bounded evidence. The
+[vulnerability gate policy](vulnerability-gate-policy.v1.json) admits only exact,
+expiring proved repairs without hiding raw scanner matches; the separate signer
+and scheduled scanner never execute the image.
 
 ## Authority
 

@@ -88,7 +88,8 @@
           "frontend/tools/diagrams*-checks.mjs",
           "scripts/**/*_test.py",
           "scripts/tests/**",
-          "test_*.py"
+          "test_*.py",
+          "tooling/**/*_test.go"
         ]
       },
       {
@@ -97,7 +98,7 @@
       },
       {
         "kind": "generated",
-        "pathPatterns": ["frontend/src/api/generated.ts"]
+        "pathPatterns": [".ci-coordinator/ci-coordinator.cjs", "frontend/src/api/generated.ts"]
       },
       {
         "kind": "composition-root",
@@ -132,13 +133,19 @@
           ".githooks/*",
           ".github/actions/**/*.py",
           ".github/actions/**/*.sh",
+          ".qodana/*.sh",
+          "docker/**/*.py",
           "docker/**/*.sh",
+          "frontend/*.config.mjs",
           "frontend/*.config.ts",
+          "frontend/dev/*.mjs",
+          "frontend/dev/*.ts",
           "frontend/tools/*.mjs",
           "frontend/tools/*.ts",
           "scripts/**/*.py",
           "scripts/**/*.sql",
-          "scripts/*.py"
+          "scripts/*.py",
+          "tooling/**/*.go"
         ]
       },
       {

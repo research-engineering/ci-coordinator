@@ -117,13 +117,9 @@ def planner_rejection_reasons(input: PlanningInput, policy: PlanningPolicy) -> t
 
 
 def _canonical_model_ids(values: tuple[str, ...]) -> tuple[str, ...]:
-    if any(
-        not is_unicode_scalar_string(value)
-        or not value
-        or "\0" in value
-        or len(value.encode("utf-8")) > 256
-        for value in values
-    ):
+    # The published policy schema counts Unicode scalars; a narrower rule here would
+    # refuse a policy that admission has already accepted.
+    if any(not is_unicode_scalar_string(value) or not 1 <= len(value) <= 256 for value in values):
         raise ValueError("model_id_allowlist must contain bounded Unicode scalar strings")
     return tuple(sorted(set(values), key=utf16_sort_key))
 

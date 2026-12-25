@@ -1,4 +1,4 @@
-"""Application-facing monotonic control orchestration through typed ports."""
+"""Application-facing orchestration of audited operator controls through typed ports."""
 
 from __future__ import annotations
 

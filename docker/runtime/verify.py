@@ -185,7 +185,7 @@ with psycopg.connect(dsn, hostaddr=database_address, connect_timeout=5) as conn:
     assert conn.execute("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()").fetchone() == (
         True,
     )
-    assert conn.execute("SHOW server_version_num").fetchone() == ("180006",)
+    assert conn.execute("SHOW server_version_num").fetchone() == ("180007",)
 try:
     psycopg.connect(
         dsn,

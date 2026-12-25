@@ -567,7 +567,9 @@ window, 90-day evidence lifetime or collection quota without a new contract.
 
 Retention successor: [design](docs/features/actions-history-retention.md) and
 [implementation plan](docs/features/actions-history-retention-implementation-plan.md).
-These define the requested policy, not a delivered archive or runtime setting.
+They describe the requested policy. Repository policies, detail expiry and the
+reviewed change of retained detail are implemented; changing the global default
+and erasing statistics are not.
 
 Current implementation follows [population](docs/features/actions-history-population.md),
 [storage](docs/features/actions-history-storage.md) and the
@@ -578,10 +580,13 @@ qualification. The [administration boundary](docs/features/actions-history-admin
 adds authenticated configuration/status APIs and the History view with explicit
 range, workflow selection, pause/rescan, retention inheritance/override, quotas
 and recorded progress. Fresh native and live qualification remain separate.
-D4-H1 stays open for automatic all-available population discovery, recent
-missed-event recovery, archive record/analytics queries, global defaults,
-retroactive-policy preview and guarded erasure controls. Source implementation
-does not authorize live activation or claim complete upstream history.
+[Recent recovery](docs/features/actions-history-recent-recovery.md),
+[record reads and the retention preview](docs/features/archive-read-retention-product.md)
+and [analytics](docs/features/archive-analytics-product.md) are implemented for
+qualification too. D4-H1 stays open for automatic all-available population
+discovery, a change of the global default and guarded erasure controls. Source
+implementation does not authorize live activation or claim complete upstream
+history.
 
 1. Distinguish workflow definition, workflow run, run attempt, job and logs or
    artifacts. Their deletion and availability are independent; removing a YAML
@@ -996,11 +1001,11 @@ qualification for the complete documentation inventory. Preserve graph semantics
 the pinned renderer's native success is separate from actual GitHub rendering
 and architectural truth. Retain the latter observations in D7 acceptance.
 
-| Stage                                  | Required external result                                                                                                                                                                                                                                                                                            |
-|----------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| E1: Qualified non-enforcing deployment | Administrator-provided webhook/ingress and App installations/permissions; exact immutable Swarm artifact; PostgreSQL 18.6 with migrations, ACLs, TLS/primary policy and restore; Keycloak admin access; signing/secret custody and rotation; aggregate admission, alerts, capacity, shutdown and rollback receipts. |
-| E2: Measured repository pilots         | pilot target signed FullCI, representative shadow and paired selected/full runs with source/runner/cache/attempt identities; native gate retained; failure and rollback cases. Extend to extension-pilot and reporting-pilot with authorization.                                                                          |
-| E3: Controlled enforcement             | Non-vacuous matched evidence, successor production admission and generation cutover, drained old authority/executions/replicas, explicit activation, limited omission scope and kill switch.                                                                                                                        |
+| Stage                                  | Required external result                                                                                                                                                                                                                                                                                                                                          |
+|----------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| E1: Qualified non-enforcing deployment | Administrator-provided webhook/ingress and App installations/permissions; exact immutable Swarm artifact; the current PostgreSQL 18 maintenance release, at least 18.7, with migrations, ACLs, TLS/primary policy and restore; Keycloak admin access; signing/secret custody and rotation; aggregate admission, alerts, capacity, shutdown and rollback receipts. |
+| E2: Measured repository pilots         | pilot target signed FullCI, representative shadow and paired selected/full runs with source/runner/cache/attempt identities; native gate retained; failure and rollback cases. Extend to extension-pilot and reporting-pilot with authorization.                                                                                                                  |
+| E3: Controlled enforcement             | Non-vacuous matched evidence, successor production admission and generation cutover, drained old authority/executions/replicas, explicit activation, limited omission scope and kill switch.                                                                                                                                                                      |
 
 One deployed control plane may share a database across replicas and client
 environments. An independent test coordinator needs separate data, credentials

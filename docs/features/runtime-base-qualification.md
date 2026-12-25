@@ -115,7 +115,7 @@ The [repair policy](../../docker/runtime/security/repaired-matches.v1.json)
 pins construction inputs, installed interpreter/module/bytecode/manifest
 bytes and exact scanner occurrences. The existing
 [release policy](../specs/ci-coordinator-release/vulnerability-gate-policy.v1.json)
-now uses schema v2 at its stable owner path.
+binds that file by its digest and owns the scanner contract.
 
 ```text
 AdmitRelease(subject, source, time) =>
@@ -207,11 +207,11 @@ reapplies the current unexpired policy with a fresh Grype database.
 Local qualification evidence is explicitly `sourceKind: local` and cannot
 pass registry release admission. A signature does not repair missing witnesses.
 
-The scheduled aggregate retains raw process outcomes. Grype exit 2 is admitted
-only for exactly one scan command whose subject, options and stdout hash bind
-to the accepted vulnerability receipt. Database update/status and every other
-command still require exit 0; a repaired-match decision is not a generic
-nonzero-exit waiver.
+The scheduled aggregate retains raw process outcomes. Every command must exit 0,
+and exactly one scan command must bind its subject, options and stdout hash to
+the accepted vulnerability receipt. The scan sets no severity threshold, so
+findings do not change its exit code: admission reads all matches and rejects
+an unrepaired High or Critical one. A repaired match never excuses a nonzero exit.
 
 ## Writer Readiness And Implementation Order
 

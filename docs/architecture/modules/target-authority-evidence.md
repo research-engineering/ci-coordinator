@@ -1,14 +1,17 @@
 # Unactivated Target Authority Evidence
 
-Status: as-built dormant Stage C capability
+Status: as-built Stage C capability; production admission replays the bundle
 
 Date: 2026-08-31
 
 Implemented requirement: `REQ-CI-RUNTIME-033`
 
+Active production consumer: `REQ-CI-RUNTIME-030`, owned by
+[production admission](../cross-cutting/production-admission.md#21-current-relation-and-generation-predicate)
+
 ## 1. Responsibility
 
-`target_authority_evidence` retains one replayable proof that the dormant
+`target_authority_evidence` retains one replayable proof that the
 target-authority relation closed for one frozen target epoch. It owns neither
 the relation algebra nor either producer. It cannot read GitHub, authorize a
 target owner, persist production authority, activate omission, or mutate a
@@ -23,9 +26,10 @@ UnactivatedEvidenceBundle -/-> ProductionAuthorityReceipt
 UnactivatedEvidenceBundle -/-> SelectedExecutionAllowed
 ```
 
-The bundle is a Stage C review artifact. `REQ-CI-RUNTIME-030` remains deferred
-and continues to own successor persistence, current provider evidence,
-generation fencing, runtime admission, and production cutover.
+The bundle alone is a Stage C review artifact. `REQ-CI-RUNTIME-030` is active and
+owns its persistence, current provider evidence, generation fencing, runtime
+admission, and production cutover. Production admission uses only the pure codec,
+model and replay of this package. The file and CLI operations stay offline.
 
 ## 2. Why One Canonical File
 
@@ -45,7 +49,7 @@ RequiredAtomicity(J) needs one same-directory link operation
 RequiredAtomicity(F) needs a manifest-last protocol plus recovery semantics
 ```
 
-The bundle is offline, bounded, and non-production. Therefore the reduced
+The published file is offline, bounded, and non-production. Therefore the reduced
 recovery state space dominates a multi-file layout. Base64 would add a
 four-thirds size expansion and another rejection algebra without preserving
 any additional information for the closed all-JSON role set. A custom archive
@@ -85,7 +89,7 @@ Decode(W, S, CR, CO, OP) -> producer-domain and source-binding checks
 
 It is intentionally insufficient to regenerate the producer candidates from
 raw target configuration or claim live provider truth. Those bytes belong to
-the later production receipt and its external owners, not this dormant bundle.
+the later production receipt and its external owners, not this unactivated bundle.
 
 ## 4. Identity And Replay Admission
 
@@ -116,6 +120,10 @@ Decoding is affirmative only when all of the following hold:
 10. owner policy equality with both candidate-domain digests;
 11. exact re-encoding of every decoded owner value; and
 12. an observation candidate domain that covers exactly the retained manifest.
+
+The canonical bytes, and so the published file, end with the closing brace. Unlike
+the production receipt envelope, they have no trailing newline, and one added byte
+rejects the bundle.
 
 Depth and node admission is a lexical preflight over the bounded UTF-8 input.
 It completes before the standard JSON decoder can materialize an object tree;

@@ -236,6 +236,9 @@ main {
   font-size: 0.8rem;
   font-weight: 500;
 }
+.identity-copy .identity-roles {
+  white-space: normal;
+}
 .identity-error {
   color: var(--negative);
   font-size: 0.8rem;

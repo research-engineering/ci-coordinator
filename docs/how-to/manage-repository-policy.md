@@ -338,7 +338,7 @@ cat "${policy_dir}/source.headers"
 The body is the exact retained and re-admitted source. `Content-Digest` is the
 RFC 9530 raw SHA-256 digest of those response bytes. `ETag` is the quoted,
 domain-separated source hash and is deliberately not interchangeable with the
-raw body digest. The response is `private, no-store`; treat the exported source
+raw body digest. The response is `no-store`; treat the exported source
 as operator-controlled configuration even though admitted policy forbids
 secrets.
 

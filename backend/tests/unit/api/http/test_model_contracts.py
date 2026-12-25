@@ -2,16 +2,21 @@ from __future__ import annotations
 
 import importlib
 import math
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
-from typing import cast
+from typing import TypeAliasType, cast, get_args
 
 import pytest
+from fastapi.dependencies.models import Dependant
+from http_edge_support import every_http_route_dependency, mounted_operations
 from pydantic import BaseModel, ValidationError
 from pydantic.alias_generators import to_camel
 
+from ci_coordinator.api.http.app import create_app
+from ci_coordinator.api.http.ci_history_analytics_contracts import parse_analytics_query
 from ci_coordinator.api.http.config_lifecycle_contracts import ConfigControlErrorBody
 from ci_coordinator.api.http.contracts import PlanRequestBody
 from ci_coordinator.api.http.governance_baseline_contracts import (
@@ -43,6 +48,14 @@ from ci_coordinator.api.http.routers.workbench import (
     RepositoryScopeResponse as WorkbenchRepositoryScopeResponse,
 )
 from ci_coordinator.api.http.workflow_discovery_contracts import MatrixDimensionResponse
+from ci_coordinator.ci_economics.archive_analytics_models import (
+    AnalyticsModel,
+    AnalyticsQuery,
+    AnalyticsReport,
+)
+from ci_coordinator.ci_economics.history_commands import HistoryConfigurationRequest
+from ci_coordinator.ci_economics.history_configuration import HistoryQuota
+from ci_coordinator.ci_economics.payload_model import EconomicsPayloadModel
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[4]
 _HTTP_ROOT = _BACKEND_ROOT / "src" / "ci_coordinator" / "api" / "http"
@@ -155,6 +168,63 @@ def test_every_http_model_uses_exactly_one_owned_policy() -> None:
         assert projected == (_model_id(model) in _PROJECTED_RESPONSE_MODELS), _model_id(model)
         _assert_config(model, request=request, projected=projected)
         _assert_alias_relations(model, request=request)
+
+
+def test_every_mounted_route_uses_one_owned_model_policy() -> None:
+    app = create_app(every_http_route_dependency(), include_operator_ui=False)
+    routes = tuple(mounted_operations(app).values())
+    http_models = _concrete_http_models()
+    admitted = _reachable_models(
+        annotation for route in routes for annotation in _input_annotations(route.dependant)
+    )
+    emitted = _reachable_models(
+        model
+        for route in routes
+        for model in (
+            route.response_model,
+            *(response.get("model") for response in route.responses.values()),
+        )
+    )
+    shared = {model for model in admitted | emitted if issubclass(model, EconomicsPayloadModel)}
+    analytics = {model for model in shared if issubclass(model, AnalyticsModel)}
+
+    assert {PlanRequestBody, HistoryConfigurationRequest, HistoryQuota} <= admitted
+    assert {NativeProfileExecutionResponse, AnalyticsReport, HistoryQuota} <= emitted
+    assert admitted - shared <= {m for m in http_models if issubclass(m, RequestModel)}
+    assert emitted - shared <= {m for m in http_models if issubclass(m, ResponseModel)}
+    # Analytics payloads also accept Python names, so no declared input may contain one.
+    assert analytics.isdisjoint(admitted)
+    for model in shared:
+        owner = AnalyticsModel if model in analytics else EconomicsPayloadModel
+        assert model.model_config == owner.model_config, _model_id(model)
+        for name, field in model.model_fields.items():
+            wire_names = {field.alias, field.validation_alias, field.serialization_alias}
+            assert (wire_names - {None} or {name}) == {to_camel(name)}, (_model_id(model), name)
+
+
+def test_shared_economics_payload_admits_only_wire_names_and_exact_values() -> None:
+    wire: dict[str, object] = {"attempts": 1, "jobs": 2, "gaps": 3, "canonicalBytes": 4}
+
+    assert HistoryQuota.model_validate(wire).model_dump(mode="json") == wire
+    named = {"canonical_bytes" if name == "canonicalBytes" else name: 1 for name in wire}
+    for mutation in (named, {**wire, "canonicalBytes": "4"}, {**wire, "unexpected": True}):
+        with pytest.raises(ValidationError):
+            HistoryQuota.model_validate(mutation)
+
+
+def test_raw_analytics_query_admits_only_wire_names_of_its_dual_name_model() -> None:
+    wire = {
+        "generation": "1",
+        "createdFrom": "2026-01-01T00:00:00Z",
+        "createdUntil": "2026-01-31T00:00:00Z",
+    }
+    python_names = {name for name in AnalyticsQuery.model_fields if to_camel(name) != name}
+
+    assert parse_analytics_query("1", "2", {**wire, "jobName": "lint"}).job_name == "lint"
+    assert "job_name" in python_names
+    for name in python_names | {"installationId", "repositoryId"}:
+        with pytest.raises(ValueError, match="unknown analytics query parameter"):
+            parse_analytics_query("1", "2", {**wire, name: "1"})
 
 
 def test_request_admits_only_canonical_wire_names_and_exact_scalar_types() -> None:
@@ -332,6 +402,38 @@ def _concrete_http_models() -> tuple[type[BaseModel], ...]:
             ):
                 models.add(value)
     return tuple(sorted(models, key=_model_id))
+
+
+def _input_annotations(dependant: Dependant) -> Iterator[object]:
+    for field in (
+        *dependant.body_params,
+        *dependant.query_params,
+        *dependant.path_params,
+        *dependant.header_params,
+        *dependant.cookie_params,
+    ):
+        yield field.field_info.annotation
+    for nested in dependant.dependencies:
+        yield from _input_annotations(nested)
+
+
+def _reachable_models(annotations: Iterable[object]) -> set[type[BaseModel]]:
+    """Follow fields, unions, containers and type aliases, some of which are recursive."""
+    visited: dict[int, object] = {}
+    pending = list(annotations)
+    while pending:
+        item = pending.pop()
+        if id(item) in visited:
+            continue
+        visited[id(item)] = item
+        if isinstance(item, TypeAliasType):
+            pending.append(item.__value__)
+        elif isinstance(item, type) and issubclass(item, BaseModel):
+            pending.extend(field.annotation for field in item.model_fields.values())
+        pending.extend(get_args(item))
+    return {
+        item for item in visited.values() if isinstance(item, type) and issubclass(item, BaseModel)
+    }
 
 
 def _model_modules() -> tuple[ModuleType, ...]:

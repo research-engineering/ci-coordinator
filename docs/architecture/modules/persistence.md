@@ -28,51 +28,50 @@ identity, or rollout authority.
 ## 2. Public API
 
 ```text
-UnitOfWork.begin() -> UnitOfWork
+async with PostgresUnitOfWork(...) as uow: ...
 uow.commit()
 uow.rollback()
-repositories.config_epochs
-repositories.audit_events
-repositories.plans
-repositories.observations
-repositories.capacity
-repositories.overrides
-repositories.production_admissions
-governance_baselines.load_active/resolve_operation/accept
-control_plane_sessions.create/load/delete/logout
-repository_attestations.create/consume
+uow.audit_events
 ```
+
+Each owner extends this unit of work with its own repositories, for example
+`PostgresConfigEpochUnitOfWork.config_epochs` and
+`PostgresIngressIssuanceUnitOfWork.issuance`. A use case receives only the unit of
+work or adapter of its owner. An adapter that owns its complete transaction, such as
+`PostgresControlPlaneSessionStore`, exposes its domain operations directly.
 
 ## 3. Storage Table Ownership
 
-The migration graph starts at one immutable bootstrap revision. Product support
-begins with the first release, so no compatibility hop exists for an earlier
-schema.
+The migration chain starts at the immutable bootstrap revision `20260716_0001`
+and continues with forward revisions only. `backend/alembic/versions/` is its
+complete inventory, and each revision appends one declaration. Section 4.1 states
+which revisions the first release froze. No compatibility hop exists for a schema
+older than that release.
 
-```text
-audit_events
-audit_ledger_head
-database_compatibility_declarations
-database_compatibility_capabilities
-config_epochs
-active_config_epochs
-config_epoch_activations
-workflow_proposal_reviews
-governance_baselines
-governance_baseline_operations
-control_plane_sessions
-control_plane_logout_replays
-repository_attestation_transactions
-webhook_deliveries
-production_admission_authorities
-production_admission_scope_bindings
-issued_plan_envelopes
-shadow_evidence
-reconciliation_subjects
-reconciliation_observations
-reconciliation_results
-operator_overrides
-```
+`persistence/schema.py` collects the complete relation set, so this document does
+not repeat it. Each module `persistence/_schema_<name>.py` declares the relations of
+one owner:
+
+| Declaration module                                                | Owner of the retained meaning                                                                                                                |
+|-------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
+| `compatibility`                                                   | [Database compatibility](../cross-cutting/database-compatibility.md)                                                                         |
+| `audit`                                                           | [Audit replay](audit-replay.md)                                                                                                              |
+| `config_epochs`                                                   | [Config epoch lifecycle](config-epoch-lifecycle.md)                                                                                          |
+| `proposal_reviews`                                                | [Proposal review registration](proposal-review-registration.md)                                                                              |
+| `control_plane_identity`, `repository_attestations`               | [Control-plane identity and repository attestation](control-plane-identity-and-repository-attestation.md)                                    |
+| `governance_baselines`                                            | [Governance baseline](governance-baseline.md)                                                                                                |
+| `runtime_state`                                                   | [GitHub ingestion](github-ingestion.md), [plan issuance](plan-issuance.md), [production admission](../cross-cutting/production-admission.md) |
+| `production_cutover`                                              | [Production admission](../cross-cutting/production-admission.md)                                                                             |
+| `shadow`, `reconciliation`                                        | [Shadow mode](shadow-mode.md), [reconciliation](reconciliation.md)                                                                           |
+| `ci_economics`, `ci_economics_budgets`, `ci_measurement_reports`  | [CI economics](ci-economics.md)                                                                                                              |
+| `ci_observation`                                                  | [Repository observation](../../features/repository-observation.md)                                                                           |
+| `ci_history_control`, `ci_history_archive`, `ci_history_delivery` | [Actions history storage](../../features/actions-history-storage.md)                                                                         |
+| `analytics_purpose`                                               | [Analytics purpose configuration](../../features/analytics-purpose-configuration.md)                                                         |
+| `activity`                                                        | [Administrator activity](../../features/administrator-activity-product.md)                                                                   |
+
+`operator_override_schema.py` declares the relation of the
+[operator controls](operator-controls.md), and `_schema_core.py` only the shared
+metadata.
 
 The audit ledger does not replace query tables. Query tables do not replace the
 ledger.
@@ -95,17 +94,20 @@ claim_generation, lease_token, lease_acquired_at, lease_expires_at
 revision, result_revision
 ```
 
-`result_revision` marks a finished subject. It is null until a terminal result
-exists for the current revision, and then it names that revision. A CHECK rejects
-a mark that differs from `revision` or that stands beside a lease. A foreign key,
-checked at commit, rejects a mark without its result. Revision `20261225_0019`
-added the column to the shape of the first release and marked the retained
-subjects. A lease that was still stored on a finished subject ended there: no
-holder could use it, but it blocked production activation.
+The bootstrap revision creates this schedule. Revision `20260906_0005` adds the
+execution origin and, for a selected subject, its production generation and
+authority. Revision `20261225_0019` adds `result_revision`, which marks a finished
+subject. It is null until a terminal result exists for the current revision, and
+then it names that revision. A CHECK rejects a mark that differs from `revision` or
+that stands beside a lease. A foreign key, checked at commit, rejects a mark without
+its result. The revision marked the retained finished subjects and ended every lease
+that was still stored on one: no holder could use such a lease, but it blocked
+production activation.
 
 Domain constructors, the canonical row codec, the machine-readable
 shadow-reconciliation profile, DDL constraints, schema attestation, and
-runtime-principal attestation describe the same fields and bounds. Readiness rejects any drift in type, nullability, constraint,
+runtime-principal attestation describe the same fields and bounds. Readiness rejects
+any drift in type, nullability, constraint,
 index, ownership, or column privilege.
 
 Every retained observation must name the subject digest, exact
@@ -178,11 +180,15 @@ it proves all of the following before insertion:
 ```text
 RegisteredAuthority(authorityId, expiry, scope, subject, epoch, registry)
 and DatabaseClock < expiry
+and ActiveGeneration(scope, authorityId, subject) with its current observation
+and RegisteredSelectedSubject(reconciliationSubject, authorityId)
 and ActiveEpoch(scope) = epoch
 and not ActiveSubjectForceFullCI(scope, reconciliationSubject)
 and every retained disable_omission(scope) has its later exact enable_omission
 ```
 
+The exact terms are owned by
+[production admission](../cross-cutting/production-admission.md#6-request-and-issuance-admission).
 The selected envelope then stores the non-null authority foreign key. FullCI
 stores null. The signed payload, persistence codec, column shape constraint,
 foreign key, and read codec independently enforce the same distinction.
@@ -231,8 +237,10 @@ against a `convert_to()` call.
 
 `workflow_proposal_reviews` is an immutable query relation for one affirmative,
 non-activating proposal review. Its primary key binds repository scope and
-operation id; separate unique constraints bind one manifest per scope and one
-pair-owned audit event per review. Foreign keys bind both the reviewed baseline
+operation id; separate unique constraints bind one attestation transaction and one
+pair-owned audit event per review. A manifest is not unique: an
+[explicit renewal](../../features/explicit-review-renewal.md) retains another review
+of it under a new operation id. Foreign keys bind both the reviewed baseline
 epoch when present and the registered target epoch.
 
 The proposal-review unit of work requires the compatibility, audit-ledger,
@@ -454,15 +462,16 @@ Pure capability policy and PostgreSQL catalog fact collection are separate
 owners.
 
 An additive capability must not turn an `expand` declaration into an
-unannounced binary cutover. A migration may add DDL and a capability declaration
-without immediately granting the runtime role. Provider
-enforcement applies only named column grants after the relations exist. The
-predecessor base attestor rejects a table grant on an unknown relation, whereas
-PostgreSQL column grants do not satisfy its table-privilege probe. The new
-capability attestor verifies the exact column projection separately. Therefore
-the shared runtime role remains admissible for predecessor and base-runtime
-transactions, while capability-dependent repositories fail closed until their grants
-are present.
+unannounced binary cutover. A migration adds DDL and a capability declaration and
+grants the runtime role nothing. [Database access provisioning](database-access-provisioning.md)
+later installs the complete grant map of one build, which uses table and column
+grants. Before a repository is exposed, principal attestation compares the
+effective table, column and sequence privileges of the whole schema with the map
+of the running build. Therefore a predecessor build stays admissible after a purely
+additive migration until the grants change, and the new build fails closed until they
+are installed. No grant set admits two builds whose maps differ, so such a cutover
+needs a drained predecessor or a separate role for each generation. A `contract`
+revision, such as `20261225_0018`, ends the admission of a predecessor at once.
 
 Mixed-version data inclusion is enforced by validated PostgreSQL bridge
 constraints over retained rows and future writes. Seeded rows are adversarial

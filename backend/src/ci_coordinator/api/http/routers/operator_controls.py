@@ -1,4 +1,4 @@
-"""Authenticated HTTP projection for validation-increasing operator overrides."""
+"""Authenticated HTTP projection for operator overrides, including an omission release."""
 
 from __future__ import annotations
 

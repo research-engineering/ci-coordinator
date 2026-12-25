@@ -96,7 +96,7 @@ selective configuration is required. Existing legacy reconciliation sources
 remain distinct; they are not silently merged with this source.
 
 An old run rerun outside the seven-day run-created window is excluded, even
-when its latest attempt is recent. Registration is bounded to 1,000 retained
+when its latest attempt is recent. Registration is bounded to 10,000 retained
 provider sources per repository scope. A refusal must remain visible, not be
 converted into an empty successful sample.
 

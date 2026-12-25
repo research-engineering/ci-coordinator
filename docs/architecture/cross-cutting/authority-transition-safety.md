@@ -31,7 +31,7 @@ The current dispositions are:
 
 | Mechanism                             | Activation predicate                                                                                                                           | Current state                      | Disposition                                                  |
 |---------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------|--------------------------------------------------------------|
-| Per-copy durable conservation         | Semantic authority moves between durable representations or a removal claim covers live data, WAL/archive, backup, quarantine, or key bindings | false                              | Specify the trigger; do not implement copy tracking          |
+| Per-copy durable conservation         | Semantic authority moves between durable representations or a removal claim covers live data, WAL/archive, backup, quarantine, or key bindings | reached by contract migrations     | Evaluate each in Section 2.3; do not implement copy tracking |
 | Ambiguous remote-effect lifecycle     | The coordinator can issue a target-changing provider operation whose applied result can be unknown                                             | false                              | Specify the trigger; do not implement an effect engine       |
 | Independent target-authority relation | Native FullCI authority may be transferred to selective omission for a target repository                                                       | reachable at enforcement admission | Implement before any production omission authority is issued |
 
@@ -53,12 +53,18 @@ This contract becomes applicable when any of these conditions is true:
   WAL/archive, quarantine, or key-binding copies; or
 - restore or failover is claimed to preserve an authority transition.
 
+An applicable transition is evaluated under `RequiredNow` before release, and
+Section 2.3 records the result. `TransferComplete` in Section 2.2 is required when
+the transition moves an authority-bearing value to another representation, when a
+retained copy could still confer the retired authority, or when a release claims
+that every copy is gone.
+
 Ordinary additive schema migration is not sufficient to activate the model.
 The current database compatibility protocol already governs additive and
 contract revisions, but explicitly does not claim backup or failover
 correctness.
 
-### 2.2 Required future proof
+### 2.2 Proof of a transfer or removal claim
 
 Let `K` be the owner-admitted copy-kind set and `Copies(k, e)` the independently
 inventoried copies of kind `k` at epoch `e`:
@@ -80,6 +86,22 @@ backup inventory or key custody.
 
 `unknown`, an absent copy-kind inventory, or a restore witness from another
 epoch rejects the transfer. It does not authorize destructive cleanup.
+
+### 2.3 Evaluated contract migrations
+
+Every `contract` revision retires a reader, so Section 2.1 applies. None
+of them moves a value to another representation or claims that a copy is gone:
+
+| Revision                               | What it retires                                                                                       | Can a retained copy still confer the retired authority?                                                                                              |
+|----------------------------------------|-------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `0004`, `0006`, `0008`, `0014`, `0018` | Compatibility capabilities of older builds. No row is deleted, and the relations stay the only owner. | No. A build that needs a retired capability is refused. The next revision changes or extends the same relations.                                     |
+| `0016`                                 | The first review and configuration capabilities, and every unconsumed verification challenge.         | No. A challenge confers authority for at most five minutes, and a restored older database passes the same migration, which deletes challenges again. |
+
+Revision `0016` keeps completed reviews, operation receipts, sessions, and audit
+events. Its deletion ends an interrupted verification; it does not claim that a
+backup or WAL archive contains no old challenge. The current controls therefore
+admit no invalid transition, and `RequiredNow` is false for copy tracking. A later
+contract revision adds its row here before release.
 
 ## 3. Target-Changing Provider Effects
 
@@ -503,8 +525,8 @@ The selected design uses the weakest sufficient boundary:
    a generation-fenced drain is simpler and removes dual-semantics states.
 
 Therefore the minimal safe current change is a target-specific, independently
-produced full-row relation at production admission, plus dormant revision
-conditions for the two currently unreachable mechanisms.
+produced full-row relation at production admission, plus revision conditions for
+the two mechanisms that are not required now.
 
 ## 6. Falsifiers
 

@@ -508,11 +508,13 @@ split until it has an independent invariant or change reason.
 ## 12. Deferred Authority
 
 Durable scan history, refresh webhooks, remote reusable-workflow acquisition,
-production owner-role proof, activation, and provider enforcement remain
-separate future slices. Semantic diff, current-head revalidation, and
-non-activating affirmative review registration are implemented by
-`proposal_review`; this read-only module neither imports nor exposes that
-mutation authority.
+and provider enforcement remain separate future slices. Other modules implement
+the rest: `proposal_review` owns semantic diff, current-head revalidation, and
+non-activating affirmative review registration;
+[repository attestation](control-plane-identity-and-repository-attestation.md)
+proves the reviewer's repository role; and
+[configuration epochs](config-epoch-lifecycle.md) own activation and rollback.
+This read-only module neither imports nor exposes their mutation authority.
 
 ## 13. Non-Claims
 

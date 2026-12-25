@@ -116,6 +116,8 @@ class AuditReplayEventSummary:
     event_hash: str
     payload: JsonValue | None = None
     payload_included: bool = False
+    installation_id: int | None = None
+    repository_id: int | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -297,6 +299,8 @@ def summarize_audit_event(
         event_hash=event.event_hash,
         payload=snapshot_json_value(event.payload) if include_payload else None,
         payload_included=include_payload,
+        installation_id=event.installation_id,
+        repository_id=event.repository_id,
     )
 
 
@@ -344,6 +348,9 @@ def audit_replay_event_summary_to_mapping(event: AuditReplayEventSummary) -> dic
         "previousEventHash": event.previous_event_hash,
         "eventHash": event.event_hash,
     }
+    if event.installation_id is not None:
+        result["installationId"] = event.installation_id
+        result["repositoryId"] = event.repository_id
     if event.payload_included:
         result["payload"] = snapshot_json_value(event.payload)
     return result

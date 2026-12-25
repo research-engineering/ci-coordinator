@@ -1,7 +1,7 @@
 # Release Artifact Publication
 
-Status: repository implementation present; publication from this repository
-and deployment pending
+Status: implemented; the [roadmap](../../../ROADMAP.md) records the published
+sources under CI-002, and deployment is pending
 
 Date: 2026-07-28
 

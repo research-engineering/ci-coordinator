@@ -477,11 +477,12 @@ stateDiagram-v2
 
 ## 12. First-Release Support Boundary
 
-The repository has no production database or released identity contract. The
-supported database origin is therefore one fresh bootstrap migration containing
-only the current Keycloak session and reviewer-attestation model. Development
-data may be reset; no predecessor identity state or compatibility layer is part
-of the product contract. Runtime remains non-enforcing until live Keycloak,
+The supported database origin is a fresh database at the bootstrap migration,
+which contains only the current Keycloak session and reviewer-attestation model.
+Later changes are forward revisions of the
+[migration chain](../modules/persistence.md#3-storage-table-ownership), whose
+revisions up to the first release are frozen. Development data may be reset; no
+identity state older than the bootstrap migration is part of the product contract. Runtime remains non-enforcing until live Keycloak,
 GitHub App, callback, webhook, rotation, and fallback receipts succeed.
 
 ## 13. External Observations

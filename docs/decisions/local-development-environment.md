@@ -55,10 +55,10 @@ flowchart LR
   MISE --> CLI["Python lifecycle owner"]
   CLI --> STATE["Private instance metadata and owner-only file secrets"]
   CLI --> COMPOSE["Instance-owned Compose project"]
-  COMPOSE --> PG["PostgreSQL 18.6<br/>platform, migration, runtime roles"]
+  COMPOSE --> PG["PostgreSQL 18.7<br/>platform, migration, runtime roles"]
   STATE --> HANDOFF["Root-only copy to service tmpfs"]
   HANDOFF --> API["Unprivileged FastAPI runtime"]
-  HANDOFF --> VITE["Unprivileged Vite development proxy"]
+  COMPOSE --> VITE["Unprivileged Vite development proxy<br/>no secret"]
   COMPOSE --> HANDOFF
   PG --> API
   BROWSER["Browser<br/>no bearer credential"] --> VITE
@@ -137,11 +137,12 @@ directories are `0700`, files are regular owner-owned `0600` files, and
 existing material is reused only after complete structural admission. Values
 are never printed or interpolated into the Compose model. On native Linux,
 file-backed Compose secrets preserve host ownership and cannot be read directly
-by unrelated container UIDs. Each project-built development image therefore
+by unrelated container UIDs. The backend development image therefore
 uses a root-only entrypoint to copy its admitted sources into a service-private
 tmpfs, assigns exact runtime ownership, clears the capability bounding set,
 sets no-new-privileges, and changes UID/GID before application code starts. The
-browser receives none of these values, and the unprivileged development server
+frontend service declares no secret and starts as an unprivileged user without
+capabilities. The browser receives none of these values, and the development server
 proxy injects no authorization credential. Local Keycloak identity is absent
 unless a separately configured external provider supplies the complete block.
 
@@ -150,7 +151,7 @@ checked-in Compose model contains references and non-secret defaults only.
 
 ## 8. Database Fidelity
 
-The connected topology uses PostgreSQL 18.6 and preserves the production
+The connected topology uses PostgreSQL 18.7 and preserves the production
 principal split:
 
 ```text
@@ -166,7 +167,8 @@ to falsify production privilege failures and is therefore rejected.
 ## 9. Toolchain And Containers
 
 Runtime-version literals in the following paragraph are preserved historical
-inputs. The current singleton Python runtime is owned by
+inputs. [`mise.toml`](../../mise.toml) pins the current uv, Node.js and pnpm versions
+and the oldest admitted mise. The current singleton Python runtime is owned by
 [execution and contract integrity hardening](../features/execution-and-contract-integrity-hardening.md)
 and its runtime profile; the other policy clauses remain applicable.
 

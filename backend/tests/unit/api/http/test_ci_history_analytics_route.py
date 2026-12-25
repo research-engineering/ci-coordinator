@@ -72,6 +72,8 @@ def test_typed_wire_contract_and_exact_query_reach_the_authorized_use_case() -> 
     [
         "&generation=1",
         "&wat=1",
+        "&job_name=lint",
+        "&installationId=101",
         "&horizonDays=31",
         "&workflowId=-1",
         "&purpose=guessed",

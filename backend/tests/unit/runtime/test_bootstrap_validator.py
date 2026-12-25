@@ -16,6 +16,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import x25519
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from jsonschema import Draft202012Validator
 from package_b_support import PLAN_REQUEST_WORKFLOW_REF
 from ruamel.yaml import YAML
 
@@ -36,6 +37,10 @@ _REGISTRY_PATH = _TARGET_REPOSITORY / ".ci-coordinator" / "execution-registry.v1
 _ENVELOPE_SOURCE_PATH = (
     _REPOSITORY_ROOT
     / "backend/src/ci_coordinator/target_artifacts/control_source/validation_envelope.cjs"
+)
+_CONTRACT_PATH = _REPOSITORY_ROOT / "docs/bootstrap-workflow-contract.md"
+_SHARD_SCHEMA_PATH = (
+    _REPOSITORY_ROOT / "docs/specs/ci-coordinator-runtime/shard-document.schema.v1.json"
 )
 _WORKFLOW_PATH = ".github/workflows/ci-coordinator-bootstrap.yml"
 _NATIVE_WORKFLOW_PATH = ".github/workflows/native-ci.yml"
@@ -620,6 +625,32 @@ def test_bootstrap_validator_emits_exact_shard_documents_and_parallelism() -> No
         for shard in shards
     ]
     assert all(set(row) == {"provider_job_name", "shard_json"} for row in rows)
+
+
+def test_published_shard_schema_and_example_describe_the_emitted_document() -> None:
+    signing_key = Ed25519PrivateKey.generate()
+    [document] = _shard_documents(
+        _run_bootstrap_validator(_sign(signing_key, _payload()), signing_key)
+    )
+    emitted = json.loads(document)
+    schema = json.loads(_SHARD_SCHEMA_PATH.read_bytes())
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+
+    validator.validate(emitted)
+    contract = _CONTRACT_PATH.read_text(encoding="utf-8")
+    [example] = re.findall(r"^```json\n(.*?)^```$", contract, re.DOTALL | re.MULTILINE)
+    assert json.loads(example) == emitted
+    for path in ("", "providerSignal"):
+        names = set(emitted[path] if path else emitted)
+        assert names
+        for name in names:
+            incomplete = deepcopy(emitted)
+            del (incomplete[path] if path else incomplete)[name]
+            assert not validator.is_valid(incomplete), (path, name)
+        extended = deepcopy(emitted)
+        (extended[path] if path else extended)["command"] = "run-anything"
+        assert not validator.is_valid(extended), path
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,4 @@
-"""Immutable validation-increasing override commands and records."""
+"""Immutable commands and records that restrict omission or release one exact restriction."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Replayable offline evidence for one dormant target-authority epoch."""
+"""Replayable offline evidence for one unactivated target-authority epoch."""
 
 from .codec import decode_target_authority_evidence, encode_target_authority_evidence
 from .model import (

@@ -178,7 +178,7 @@ that the bounded route cannot serve representative data, or calibration fails
 to support a useful administrator decision. No global optimum is claimed.
 
 Limits: 100000 scoped attempts, 1000000 jobs inspected before job filtering,
-366 returned buckets, 64 mapping entries, 1 MiB serialized response, 4096 query
+366 returned buckets, 64 mapping entries, 1 MiB serialized response, 8192 query
 bytes, two admitted concurrent HTTP requests, 5-second SQL statement timeout
 and 20-second application deadline. Exceeding a row limit returns explicit
 unavailable, never silently sampled totals. The row limits bound the work; they

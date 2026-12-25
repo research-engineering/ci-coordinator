@@ -55,6 +55,41 @@ def test_every_schema_default_is_valid_against_its_effective_subschema() -> None
     )
 
 
+def test_profile_states_the_exact_node_maximum_of_the_schema() -> None:
+    schema = contract_document(ContractResource.DOCUMENT_SCHEMA)
+    profile = contract_document(ContractResource.DOCUMENT_PROFILE)
+    limits = profile["collectionLimits"]
+    algebra = profile["documentAlgebra"]
+    assert isinstance(limits, dict)
+    assert isinstance(algebra, dict)
+
+    maximum = _maximum_nodes(schema, schema)
+
+    assert limits["derivedMaximumNormalizedNodes"] == maximum
+    assert limits["nodeLimitSlack"] == algebra["maxNodes"] - maximum
+
+
+def _maximum_nodes(schema: dict[str, object], node: object) -> int:
+    """Count every value once, as the kernel does, in the largest document of the schema."""
+    assert isinstance(node, dict)
+    if "$ref" in node:
+        target: object = schema
+        for part in str(node["$ref"]).removeprefix("#/").split("/"):
+            assert isinstance(target, dict)
+            target = target[part]
+        return _maximum_nodes(schema, target)
+    for composition in ("oneOf", "allOf"):
+        if composition in node:
+            return max(_maximum_nodes(schema, item) for item in node[composition])
+    if "properties" in node:
+        assert node["additionalProperties"] is False
+        return 1 + sum(_maximum_nodes(schema, item) for item in node["properties"].values())
+    if "items" in node:
+        return 1 + int(node["maxItems"]) * _maximum_nodes(schema, node["items"])
+    assert node.get("type") not in {"object", "array"}
+    return 1
+
+
 def _schema_objects(value: object) -> list[dict[str, object]]:
     if isinstance(value, dict):
         descendants = [value]

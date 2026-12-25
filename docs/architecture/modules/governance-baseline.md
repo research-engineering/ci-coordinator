@@ -126,8 +126,10 @@ byte and ASCII-space bounds; canonical application admission remains the
 semantic authority.
 
 The runtime capability requires exact schema, codec, routine, data-domain, and
-least-privilege facts. Before the first release, the complete schema is created
-by one initial migration; no successor compatibility history is claimed.
+least-privilege facts. The bootstrap revision `20260716_0001` creates both
+relations and no later revision has changed them. The
+[persistence contract](persistence.md#3-storage-table-ownership) owns the migration
+chain.
 
 ## 6. HTTP And Browser Contract
 

@@ -75,13 +75,16 @@ graph to be retained by content identity, which is open work under
 ```text
 payload_hash = hash(canonical_json(payload))
 
+scope = absent, or { installation_id, repository_id }
+
 input_hash = hash({
   schema_version,
   idempotency_key,
   subject_type,
   subject_id,
   event_type,
-  payload_hash
+  payload_hash,
+  ...scope
 })
 
 event_hash = hash({
@@ -95,11 +98,20 @@ event_hash = hash({
   sequence,
   previous_event_hash,
   payload_hash,
-  input_hash
+  input_hash,
+  ...scope
 })
 
 next.previous_event_hash = event_hash
 ```
+
+`hash` is lowercase hexadecimal SHA-256 of the canonical JSON object, whose keys
+are the camel-case wire names, such as `schemaVersion`. An event of one
+repository carries `installationId` and `repositoryId`, both of them positive
+safe integers, and both hashes cover them. An event without a repository scope
+has neither key: they are omitted, not hashed as `null`. Replay output names the
+scope of each scoped event. It does not contain `idempotencyKey`, so an
+independent recomputation also needs the stored record.
 
 `created_at` and `actor` are event provenance, not idempotent input identity;
 they affect `event_hash` but not `input_hash`.
@@ -164,7 +176,8 @@ AuditText(s) iff:
   and s contains only Unicode scalar values
 
 AuditInputShape(input) iff:
-  input has exactly the seven declared input fields
+  input has exactly the seven unscoped input fields, or those seven and both
+      repository scope fields
   and every field is an enumerable data property
   and input has no symbol fields or implicit serialization behavior
 
@@ -204,7 +217,8 @@ PersistableAuditInputV1(input) iff:
   and AuditByteAdmissionV1(input)
 
 AuditRecordAdmissionV1(record) iff:
-  record has exactly the fourteen declared enumerable data properties
+  record has exactly the fourteen unscoped enumerable data properties, or those
+      fourteen and both repository scope properties
   and AuditInputAdmissionV1(ProjectInput(record))
   and AuditSequence(record.sequence)
   and every hash and derived id matches its declared format
@@ -302,21 +316,31 @@ reintroduce an independent write capability that could survive rollback.
 Pair-owned event types are rejected by generic append, so audit-only `issued`
 or `verified` states cannot be created through the public ledger port.
 
-## 5. Event Classes
+## 5. Event Types
 
-- config candidate submitted.
-- config validation failed.
-- config epoch activated.
-- plan requested.
-- planning context built.
-- deterministic plan produced.
-- verifier result produced.
-- signed envelope issued.
-- runner snapshot captured.
-- shard plan selected.
-- workflow observation recorded.
-- operator override applied.
-- replay performed.
+The service appends exactly these event types:
+
+| Event type                                                                                                                 | Subject type           | Recorded fact                                  |
+|----------------------------------------------------------------------------------------------------------------------------|------------------------|------------------------------------------------|
+| `config-epoch-registration/v1`, `config-epoch-activation/v1`, `config-epoch-rollback/v1`                                   | `policy-decision`      | one configuration epoch command                |
+| `workflow-proposal-accepted/v1`                                                                                            | `policy-decision`      | one retained proposal review                   |
+| `governance-baseline-approved/v1`                                                                                          | `policy-decision`      | one accepted governance baseline               |
+| `operator_override_applied`, `operator_override_rejected`                                                                  | `policy-decision`      | one operator control command                   |
+| `ci-economics-budget-configured/v1`                                                                                        | `policy-decision`      | one budget policy change                       |
+| `ci-economics-observation-configured/v1`                                                                                   | `policy-decision`      | one observation subscription change            |
+| `ci-economics-history-configured/v1`, `ci-economics-history-gaps-requeued/v1`, `ci-economics-history-retention-applied/v1` | `policy-decision`      | one archive administration command             |
+| `ci-analytics-purpose-configured/v1`                                                                                       | `policy-decision`      | one analytics purpose change                   |
+| `production_cutover_applied`                                                                                               | `release-evidence`     | one production cutover command                 |
+| `webhook-delivery.claimed/v1`                                                                                              | `webhook-delivery`     | one first receipt of a webhook delivery        |
+| `dynamic-ci-plan.verified`, `dynamic-ci-plan.issued`                                                                       | `dynamic-ci-plan`      | one verified plan context, one signed envelope |
+| `reconciliation-state.terminal`                                                                                            | `reconciliation-state` | one terminal reconciliation result             |
+
+Every type except `operator_override_rejected` is appended in the transaction of the
+state that it records. Generic append rejects these types; it rejects a webhook claim
+only in the unit of work that retains deliveries. A plan request, a runner
+snapshot, a provider observation and a replay append no event of their own; the plan
+events retain the evidence of their plan. The other subject types that the ledger
+admits have no producer.
 
 ## 6. Failure Behavior
 

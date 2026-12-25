@@ -75,12 +75,16 @@ The supported host contract is x86-64 or ARM64 Linux, Apple Silicon macOS, plus
 those Linux architectures under WSL2 with Docker integration. Native Windows
 is outside the contract because the bounded process and private-state locks
 require POSIX process groups and file locking. Intel macOS is outside the
-locked contract because pnpm 11.25.0 publishes a checksum-bearing standalone
-macOS artifact only for ARM64; silently changing the installer backend on one
-platform would weaken reproducibility. Docker Compose 2.22.0 is the minimum
-admitted plugin version because it is the first release supporting the
-declared Compose Watch surface. The lifecycle owner checks this version before
-starting a project.
+locked contract because [`mise.lock`](../../../mise.lock) holds a checksum-bearing
+macOS artifact of the pinned pnpm only for ARM64; silently changing the installer
+backend on one platform would weaken reproducibility. Docker Compose 2.39.4 is the
+minimum admitted plugin version. The declared `sync+restart` action alone needs
+2.23, but that release starts watch batches in a goroutine that nothing joins, while
+2.39.4 runs them inside the joined watch loop. Only then does the exit of a cancelled
+watch client mean that its last batch has ended. The
+[developer experience design](../../features/developer-experience-convergence.md#8-complete-edit-and-debug-feedback)
+owns the sources and the qualification of this floor. The lifecycle owner checks
+the version before it starts a project.
 
 ## 10. Developer Commands
 
@@ -138,8 +142,22 @@ happens to have a reachable Docker daemon.
 The branch-head connected-stack witness materializes the exact committed source
 in an owned detached worktree and derives a separate instance from that root.
 It therefore neither reuses nor deletes an interactive stack, even when proof
-and development run concurrently from the same primary worktree. Witness
-cleanup removes both its Compose resources and detached source root.
+and development run concurrently from the same primary worktree. Cleanup of this
+instance removes both its Compose resources and detached source root.
+
+The three controller-death probes are the exception. Each one kills the controller
+of one provider command (watch, debugger or startup) in its own sibling instance.
+A dead controller cannot report how its provider finished, so a passed probe does
+not authorize a reset. After a successful run the witness therefore keeps all three
+stacks with their database volume, detached worktree and generated credentials, and
+names each one as `retainedFixture` in its report.
+
+The witness is made for disposable Linux machines, where deleting the machine
+removes these stacks. It refuses to run without `CI=true`. It cannot pass on another
+platform, because the probes need the Docker bridge address and the process
+descriptors of a Linux host. On a machine that you keep,
+[remove the three stacks](../../how-to/evaluate-locally.md#remove-the-retained-stacks)
+yourself.
 
 The finite-command owner allows one second between `SIGTERM` and `SIGKILL`, and
 removal of a running stack can take longer. Before it creates any provider

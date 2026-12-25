@@ -379,6 +379,38 @@ name has at most 70 bytes. A larger document selects FullCI with the reason
 `execution_shard_size_exceeded`; reduce `maxItemsPerShard` when this occurs.
 The `full-ci` mode executes the complete repository-owned validation path.
 
+The [shard document schema](specs/ci-coordinator-runtime/shard-document.schema.v1.json)
+defines every field. The validator writes the document as compact JSON; this
+example is formatted for reading:
+
+```json
+{
+  "schemaVersion": "dynamic-ci-shard/v1",
+  "shardId": "ci_shard_0123456789abcdef0123456789abcdef",
+  "manifestId": "test_manifest_0123456789abcdef0123456789abcdef",
+  "executionProfileId": "python-linux",
+  "witnessIds": ["python-quality"],
+  "testIds": ["backend/quality"],
+  "providerSignal": {
+    "signalId": "provider_signal_374435de9d767c4950ea57e6cf588ee6",
+    "jobName": "ci/python-linux/374435de9d767c4950ea",
+    "kind": "derived-shard",
+    "executionProfileId": "python-linux",
+    "shardId": "ci_shard_0123456789abcdef0123456789abcdef",
+    "workflowPath": null,
+    "jobId": null
+  }
+}
+```
+
+`testIds` lists `testId` values of the target's `test-manifest.v1.json`, and
+`witnessIds` lists the witnesses of those tests. The `witness` mode must run
+every listed test and must fail when it does not know the schema version, a
+witness or a test, or cannot run one of them: the aggregate gate sees only the
+job result. `manifestId` identifies the tests that the plan selected and is not
+a field of the manifest file. `providerSignal` is the identity of the current
+job; `providerSignal.jobName` is its visible name.
+
 Required repository variables are:
 
 ```text

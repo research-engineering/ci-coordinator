@@ -696,6 +696,7 @@ def _scan_command(directory: Path, exit_code: int) -> dict[str, object]:
         "db-exit",
         "status-exit",
         "scan-exit",
+        "scan-threshold-exit",
         "stdout",
         "argv",
         "duplicate",
@@ -802,6 +803,8 @@ def test_repaired_scan_and_scheduled_summary_compose_without_a_status_waiver(
         commands[1]["exitCode"] = 2
     elif mutation == "scan-exit":
         commands[2]["exitCode"] = 1
+    elif mutation == "scan-threshold-exit":
+        commands[2]["exitCode"] = 2
     elif mutation == "stdout":
         commands[2]["stdoutSha256"] = "0" * 64
     elif mutation == "argv":
@@ -832,6 +835,9 @@ def test_repaired_scan_and_scheduled_summary_compose_without_a_status_waiver(
 
     if mutation == "none":
         admit()
+    elif mutation.endswith("-exit"):
+        with pytest.raises(ValueError, match="advisory-receipt-command-failed"):
+            admit()
     else:
         with pytest.raises(ValueError):
             admit()

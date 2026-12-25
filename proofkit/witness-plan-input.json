@@ -157,7 +157,7 @@
         ]
       }
     ],
-    "maxTimeoutMs": 40214000,
+    "maxTimeoutMs": 40634000,
     "nonCacheableCredentialClasses": [],
     "parallelGroups": [
       "build",
@@ -1357,7 +1357,7 @@
       "networkPolicy": "none",
       "parallelGroup": "test",
       "schemaVersion": 1,
-      "timeoutMs": 1140000
+      "timeoutMs": 1560000
     },
     {
       "argv": [
@@ -1790,7 +1790,7 @@
       "networkPolicy": "external",
       "parallelGroup": "quality",
       "schemaVersion": 1,
-      "timeoutMs": 40214000
+      "timeoutMs": 40634000
     },
     {
       "argv": [
@@ -1821,7 +1821,7 @@
       "networkPolicy": "external",
       "parallelGroup": "build",
       "schemaVersion": 1,
-      "timeoutMs": 2160000
+      "timeoutMs": 2580000
     },
     {
       "argv": [

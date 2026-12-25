@@ -31,7 +31,8 @@ the trusted context carries the new canonical owner/name.
 
 ```text
 build_diff_context(repo_epoch) -> DiffContext
-load_dependency_graph(repo_epoch, diff, policy) -> DependencyGraphContext
+parse_dependency_graph_artifact(content, retrieved_for_sha, trusted) -> DependencyGraphArtifact | None
+build_dependency_graph(repo_epoch, diff, policy, artifact) -> DependencyGraphContext
 PolicySnapshot.from_projection(dynamic_ci_projection) -> PolicySnapshot
 build_planning_input(repo_epoch, diff, graph, policy) -> PlanningInput
 matches_path_pattern(pattern, path) -> bool
@@ -224,8 +225,7 @@ ci_coordinator/integrations/github/workflow_inventory.py
 - explicit static gate id/name, dynamic name, matrix, reusable-call,
   static-dependency closure/drift, and duplicate-name falsifiers.
 
-`load_dependency_graph` receives the admitted diff, or evidence that binds the
-same exact diff identity. A graph freshness decision that cannot observe the
+`build_dependency_graph` receives the admitted diff. A graph freshness decision that cannot observe the
 changed paths cannot prove that an invalidator remained untouched; it must
 return a FullCI-invalidating context instead.
 

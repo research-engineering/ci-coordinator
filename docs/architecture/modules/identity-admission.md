@@ -14,8 +14,7 @@ identity only after cryptographic and claim-bound verification.
 ```text
 verify_webhook(headers, raw_body, secret, clock) -> TrustedWebhook | RejectedIdentity
 admit_verified_actions_oidc_claims(claims, expected, clock) -> TrustedActionsRun | RejectedIdentity
-verify_actions_oidc(jwt, expected) -> TrustedActionsRun | RejectedIdentity
-normalize_run_identity(event_context, oidc_claims) -> WorkflowRunIdentity
+verify_actions_oidc(token, expected, key_set, clock) -> TrustedActionsRun | RejectedIdentity
 RepositoryAdmission(scopes, owner_ids).admits(installation_id, repository_id, owner_id) -> bool
 ```
 
@@ -28,8 +27,9 @@ token proves the repository and its owner account but not the installation.
 `admit_verified_actions_oidc_claims` is a pure predicate over already
 cryptographically verified GitHub Actions OIDC claims. It does not parse JWTs,
 load JWKS, verify RSA signatures, read environment configuration, or perform
-network I/O. `verify_actions_oidc` is the later adapter that must compose JWT
-signature verification with this claim predicate before production use.
+network I/O. `verify_actions_oidc` composes JWT signature verification with this
+claim predicate, and the runtime uses only that composition. `TrustedActionsRun`
+carries the admitted run identity.
 
 The adapter accepts a bounded, caller-fetched JWK snapshot and admits exactly
 an `RS256` compact JWT with `alg`, `kid`, optional `typ=JWT`, and optional
@@ -169,10 +169,13 @@ Target files:
 
 ```text
 ci_coordinator/identity_admission/webhook_signature.py
+ci_coordinator/identity_admission/oidc_header.py
+ci_coordinator/identity_admission/oidc_verifier.py
 ci_coordinator/identity_admission/actions_oidc.py
-ci_coordinator/identity_admission/repository.py
-ci_coordinator/identity_admission/workflow_run.py
-ci_coordinator/identity_admission/claims.py
+ci_coordinator/identity_admission/jwks_contracts.py
+ci_coordinator/identity_admission/jwks_provider.py
+ci_coordinator/identity_admission/repository_admission.py
+ci_coordinator/identity_admission/rejection.py
 ```
 
 ## 11. Acceptance Tests

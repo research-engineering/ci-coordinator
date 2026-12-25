@@ -38,11 +38,11 @@ owns exact canonical admission. Their local receipt proves exact
 coordinator-to-target control-flow composition only; it is not provider or
 production evidence.
 
-The dormant target-authority slice additionally owns a stable Git-object
+The target-authority slice additionally owns a stable Git-object
 workflow manifest, exact source-binding provenance, subject-closed target and
 provider source groups, and separately attributed registration and observation
-producers. It remains in-memory and unactivated; the broader production
-successor protocol remains deferred.
+producers. It remains in-memory and unactivated. The production successor protocol
+of `REQ-CI-RUNTIME-030` is active, replays its retained result and owns activation.
 
 ## Authority
 

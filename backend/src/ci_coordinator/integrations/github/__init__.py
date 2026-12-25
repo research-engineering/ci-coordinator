@@ -9,7 +9,6 @@ from ci_coordinator.integrations.github.app_transport import (
 from ci_coordinator.integrations.github.capacity_context import (
     GitHubCapacityInputsProvider,
 )
-from ci_coordinator.integrations.github.checks_client import ChecksClient
 from ci_coordinator.integrations.github.contracts import (
     GitHubFailure,
     GitHubHeader,
@@ -51,7 +50,6 @@ from ci_coordinator.integrations.github.workflow_discovery import GitHubWorkflow
 __all__ = [
     "ActionsClient",
     "AppIdentityClient",
-    "ChecksClient",
     "DiffClient",
     "GitHubAppIdentityTransport",
     "GitHubAppInstallationTransport",

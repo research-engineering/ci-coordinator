@@ -120,11 +120,14 @@ does not authorize an additional grant:
 | `ci_coordinator.operator_overrides`                  | column-level `SELECT`, `INSERT`                                           |
 | `public.alembic_version`                             | `SELECT`                                                                  |
 
-The role also has `USAGE`, but not `CREATE`, on `ci_coordinator`. The
+The role also has `USAGE`, but not `CREATE`, on `ci_coordinator`, and `USAGE`, but
+neither `SELECT` nor `UPDATE`, on the sequence
+`ci_coordinator.activity_events_sequence_seq`. An insert into `activity_events`
+takes its next `sequence` value from there, and attestation requires this grant. The
 `public.alembic_version` read is protocol metadata, not an application-schema
-capability. It has no other privileges on that relation and no privileges on
-routines, sequences, types, domains, or any application relation absent from
-the admitted grant maps. Capability-specific relations, including staged
+capability. The role has no other privileges on that relation and no privileges on
+any other sequence, on routines, types, domains, or on any application relation
+absent from the admitted grant maps. Capability-specific relations, including staged
 production evidence, retain their descriptor-owned admission; absence from
 this summary is not a second privilege policy. Changing the actual grant
 contract requires its descriptor identity, schema transition, profile update

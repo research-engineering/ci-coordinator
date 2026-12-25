@@ -7,18 +7,29 @@ Date: 2026-07-17
 ## 1. Owned Invariant
 
 `operator_controls` admits only authenticated, repository-scoped, audited state
-transitions that preserve or increase validation.
+transitions. `force_full_ci` and `disable_omission` preserve or increase
+validation. `enable_omission` is the one command that can reduce it: it releases
+one exact earlier disable, after which a plan may omit checks again if every
+other admission condition holds.
 
 ```text
 ControlAdmissible(c) iff
   ActorAuthorized(c.actor, c.kind, c.scope)
   and CommandShapeValid(c)
-  and TransitionMonotonic(c, CurrentControl(c.scope))
+  and TransitionAdmitted(c)
   and StateAndAuditCommitAtomically(c)
+
+TransitionAdmitted(c) iff
+  c.kind = force_full_ci
+  or (c.kind = disable_omission and no operator disable is in force in c.scope)
+  or (c.kind = enable_omission
+      and c names an operator disable that is in force in c.scope
+      and no retained omission control of c.scope has a later application time)
 ```
 
 No control can select tests, broaden credentials, publish provider success, or
-create production authority.
+create production authority. A release only removes the named restriction. It does
+not by itself make an omission admissible.
 
 ## 2. Command Algebra
 

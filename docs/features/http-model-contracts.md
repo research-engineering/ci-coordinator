@@ -5,13 +5,18 @@ Owner requirement: `REQ-CI-RUNTIME-029`
 
 ## 1. Decision
 
-The HTTP boundary owns two directional policies and one bounded response role:
+The HTTP boundary owns two directional policies and one bounded response role, and
+admits one policy of another owner:
 
 - `RequestModel` admits untrusted wire objects by one canonical input spelling;
 - `ResponseModel` projects trusted application values to one canonical JSON
   spelling; and
 - `ProjectedResponseModel` additionally admits attributes only for the closed
-  inventory of DTOs that project trusted immutable application records.
+  inventory of DTOs that project trusted immutable application records; and
+- `EconomicsPayloadModel`, owned by `ci_economics`, describes payloads that have the
+  same shape in durable records and on the wire, so a route uses them directly
+  instead of a second DTO. `AnalyticsModel` is its subtype for analytics results
+  and their query.
 
 Concrete DTOs own field constraints and cross-field invariants. They do not own
 repeated alias, coercion, mutation, or serialization defaults.
@@ -21,8 +26,7 @@ repeated alias, coercion, mutation, or serialization defaults.
 The decision preserves these public observables:
 
 1. existing request keys remain lower camel case where Python names differ;
-2. existing response keys remain unchanged, including the historical
-   `unavailable_dependencies` readiness key;
+2. existing response keys remain unchanged;
 3. every JSON response is serializable without Python-only values;
 4. generated OpenAPI and TypeScript remain reproducible from the runtime graph;
    recursive values use a documented conservative static projection; and
@@ -78,10 +82,10 @@ Request validation aliases are explicit because they define accepted untrusted
 input and constructor typing. Serialization aliases exist only on
 `PlanRequestBody`, whose admitted parser path serializes and reparses the DTO.
 Response aliases follow one serialization-only generator
-because the complete current field inventory proves the convention: all 258
-predecessor aliases equal `to_camel(field_name)`, there are no per-model
-collisions, and only readiness has an output-name exception. Two response
-discriminator fields retain the same explicit alias because FastAPI derives
+because the complete current field inventory proves the convention: every output
+name equals `to_camel(field_name)`, without an exception or a per-model
+collision. Four response discriminator fields, two `executionKind` and two
+`sourceKind`, retain the same explicit alias because FastAPI derives
 OpenAPI `discriminator.propertyName` from that metadata rather than from the
 serialization alias. `validate_by_alias=False` keeps those aliases outside the
 response construction language.
@@ -142,6 +146,23 @@ inventory is enforced because attribute access can execute descriptors and is
 therefore a capability, not a harmless parsing convenience. Mapping-based
 wrappers and error DTOs must remain plain `ResponseModel` subclasses.
 
+`EconomicsPayloadModel` fixes the same strictness, extra-key rejection, finite
+numbers, validated defaults, shallow frozen instances and instance revalidation. One
+explicit field alias is the wire name for admission and serialization, and Python
+names are rejected. Two conversions are declared: a JSON array becomes its tuple,
+and the text of an archived time becomes an instant. No request contains the
+second. `AnalyticsModel` derives the lower-camel alias and also accepts Python names,
+because the application constructs these results itself. Therefore no request body and
+no parameter that a route declares by annotation may contain an analytics model, not
+even as a nested field.
+
+One route validates request-supplied names through this subtype: the history analytics
+read takes its raw query. `parse_analytics_query` first rejects every name that is not
+a query wire name of `AnalyticsQuery`; only then does it convert the declared decimal
+and time parameters and validate the model. The scope identities come only from the
+path. The model alone would accept `job_name`, so the name inventory is the admission
+rule of this query.
+
 The response generator is not used for request validation. This prevents a
 dynamic input alias from weakening static constructor analysis. The Pydantic
 mypy plugin rejects future required dynamic request aliases.
@@ -162,6 +183,10 @@ mypy plugin rejects future required dynamic request aliases.
 The requirement is falsified if any of these states passes assigned CI:
 
 - a concrete HTTP DTO derives directly from `BaseModel`;
+- a mounted route admits or emits a model outside the owned policies, a shared
+  economics payload changes its policy configuration, or a request body or an
+  annotated parameter reaches an analytics model;
+- the analytics query admits a parameter name that is not one of its wire names;
 - an unowned, aliased, or module-form Pydantic import bypasses the closed
   boundary vocabulary;
 - an admitted Pydantic policy callable escapes a direct call or is shadowed;
@@ -177,9 +202,13 @@ The requirement is falsified if any of these states passes assigned CI:
 - an emitted default is absent from serialization-schema requiredness; or
 - generated OpenAPI or TypeScript differs from the admitted runtime projection.
 
-The `alias=` prohibition has one exhaustive exception inventory: the two
-profile-capacity discriminator fields required to project the existing
-`executionKind` OpenAPI discriminator. Any third declaration is rejected.
+The `alias=` prohibition covers the HTTP boundary sources and has one exhaustive
+exception inventory: the four discriminator fields that project the existing
+`executionKind` and `sourceKind` OpenAPI discriminators. Any fifth declaration is
+rejected.
+
+The policy witness reads the HTTP boundary modules and, for shared payloads, the
+models that the mounted routes of the composed application reach.
 
 Enforcement is split across the Pydantic mypy plugin, an exhaustive HTTP model
 policy witness, route tests, generated-contract checks, lint, type checking,

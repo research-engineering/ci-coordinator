@@ -1,6 +1,7 @@
 # History Review Convergence Implementation Plan
 
-Status: proposed execution plan; no unchecked item is an implementation receipt.
+Status: WP1, WP2, WP4, WP5 and WP6 are in the source; WP3 is not started and WP7
+is open. No item below is a qualification receipt.
 
 Design: [History Review Convergence](history-review-convergence.md).
 Baseline: `9547a85b1f9b2a8c79c59bf8c8633167731c9021`.
@@ -38,6 +39,23 @@ source epoch and does not imply qualification of this newer implementation.
 | WP5     | Final OCI image vulnerability gate                                  | Wrong digest/platform; stale/missing advisory database; scanner failure; malformed/empty result; severe finding; narrowly expired exception.                                            | Release workflow static/native contract proof and exact artifact evidence when a release is authorized. |
 | WP6     | Temporal and transactional proof closure                            | Current budget relation; terminal SQL CAS; source child-insert/cascade barrier; false source columns; empty lanes and cancellation.                                                     | Python unit/persistence and causal-oracle evidence.                                                     |
 | WP7     | Qualification receipt, not inferred readiness                       | Required jobs complete at candidate; measured offered load/failures/quota and retained backup fences on named environment.                                                              | Report each absent or unauthorized operational witness as open.                                         |
+
+### State In The Source
+
+| Package | State                                                                                                                                                                                        |
+|---------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| WP1     | The [design](history-review-convergence.md) contains the disposition of every historical row.                                                                                                |
+| WP2a    | Implemented: the maintenance service runs `ci_history_detail_cleanup`, also for a paused archive.                                                                                            |
+| WP2b    | Implemented: the provider reads allowlisted step detail, the archive imports it once, and the read API returns it.                                                                           |
+| WP3     | Not implemented. No command erases a dataset, and the runtime role may not delete permanent statistics.                                                                                      |
+| WP4     | Implemented: `historyApi.test.ts` uses unequal scope ids, and `historyProgress.test.tsx` binds each label to its own timestamp.                                                              |
+| WP5     | Implemented: Release Artifact admits vulnerability evidence for the final image.                                                                                                             |
+| WP6     | Implemented: `test_history_budget_contract.py`, `test_history_collection_worker.py`, `test_history_completion_authority.py` and `test_history_source_cascade_race.py` contain the witnesses. |
+| WP7     | Open: no operational qualification is recorded.                                                                                                                                              |
+
+This table describes source code only. Native, operational and deployment
+qualification stays with CI-009 in the [roadmap](../../ROADMAP.md), and WP3 with
+CI-011.
 
 ## Writer Readiness
 

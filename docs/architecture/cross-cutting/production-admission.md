@@ -208,18 +208,27 @@ The [read-only evidence command](../../how-to/run-shadow-pilot.md#6-evaluate-the
 shows the retained records of one repository to the issuer. Scope grants are unique
 and canonically ordered.
 
-Workflow identity is admitted by exactly one of four non-interchangeable
-namespaces:
+A grant names the caller workflow, the called workflow, or both. Each named
+workflow is a separate condition, and all of them must hold:
 
 ```text
-ExactWorkflowRef(candidate.workflowRef, grant.workflowRefs)
-or ExactJobWorkflowRef(candidate.jobWorkflowRef, grant.jobWorkflowRefs)
-or ExactRepositoryWorkflowPath(candidate.workflowRef, grant.workflowPaths)
-or ExactRepositoryWorkflowPath(
-     candidate.jobWorkflowRef,
-     grant.jobWorkflowPaths
-   )
+WorkflowIdentityAdmitted(candidate, grant) =
+  (CallerConfigured or CalledConfigured)
+  and (not CallerConfigured
+       or candidate.workflowRef in grant.workflowRefs
+       or RepositoryWorkflowPath(candidate.workflowRef) in grant.workflowPaths)
+  and (not CalledConfigured
+       or candidate.jobWorkflowRef in grant.jobWorkflowRefs
+       or RepositoryWorkflowPath(candidate.jobWorkflowRef)
+            in grant.jobWorkflowPaths)
+
+CallerConfigured = grant.workflowRefs or grant.workflowPaths is not empty
+CalledConfigured = grant.jobWorkflowRefs or grant.jobWorkflowPaths is not empty
 ```
+
+An exact ref and a path are alternatives only for the same workflow. A match of
+the caller never replaces a configured called workflow, and the reverse; the same
+rule applies to the [OIDC claims](security-and-oidc.md#21-github-actions-plan-request).
 
 A path identity has the exact
 `owner/repository/.github/workflows/{file}.yml` shape. It does not contain a
@@ -324,7 +333,9 @@ or key rotation.
 
 ## 6. Request And Issuance Admission
 
-The in-memory grant first matches a candidate against the exact scope grant:
+A request loads the retained receipt that the active generation of its scope names
+and verifies it again. The resulting in-memory grant first matches a candidate
+against the exact scope grant:
 
 ```text
 CandidateAuthorized(c, g, now) iff
@@ -348,9 +359,27 @@ SelectedIssuanceAllowed(guard, dbNow) iff
   ExactAuthorityAndScopeBindingRegistered(guard)
   and dbNow < guard.expiresAt
   and dbNow < guard.signedPlanExpiresAt
+  and CurrentEvidence(guard)
+  and 0 <= dbNow - CurrentEvidence(guard).databaseStartedAt < 30 s
+  and ActiveGeneration(guard)
   and CanonicallyDecodedActiveConfigEpoch(guard.scope) = guard.configEpochId
   and not ActiveForceFullCI(guard.reconciliationSubjectId, dbNow)
   and not RepositoryDisableOmissionInForce(guard.scope)
+  and SelectedSubjectRegistered(guard.reconciliationSubjectId, guard.scope,
+                                guard.authorityId, guard.generation)
+
+CurrentEvidence(guard) := the source and provider observation of section 2.1 for
+                          the exact candidate and scope grant of this guard
+
+ActiveGeneration(guard) iff the retained state S of the scope satisfies
+  S.activeAuthorityId = guard.authorityId
+  and S.activeSubjectDigest = guard.admissionSubjectDigest
+  and S.generation = guard.generation > S.revokedThroughGeneration
+  and S.revision = the revision read before the current observation
+  and S has no cutover latch
+
+RepositoryDisableOmissionInForce(scope) iff a retained disable_omission of the scope
+  has no later enable_omission that names exactly this disable
 ```
 
 Only after this predicate succeeds may the transaction insert the selected
@@ -363,11 +392,12 @@ identity, and an authority lifetime no longer than seven days. The codec
 independently checks that retained identities and canonical bytes equal the
 signed authority.
 
-The temporal terms are repeated in the selected `INSERT ... SELECT` predicate
-using `clock_timestamp()`. A pre-insert check alone is insufficient because a
-lock wait can consume the remaining lifetime. Therefore no selected row is
-inserted when either the plan or authority has expired at statement execution,
-even if both were live when the transaction acquired its first facts.
+The expiry and the 30-second observation terms are repeated in the selected
+`INSERT ... SELECT` predicate using `clock_timestamp()`. A pre-insert check alone
+is insufficient because a lock wait can consume the remaining lifetime. Therefore
+no selected row is inserted when the plan, the authority or the current observation
+has expired at statement execution, even if all were live when the transaction
+acquired its first facts.
 
 Enforcing composition additionally requires a reconciliation registrar. It
 durably registers the exact projected subject and contract before issuance is
@@ -384,9 +414,10 @@ fails, issuance is not called. If registration commits and issuance later
 fails, the resulting unissued reconciliation subject grants no authority and
 can only be observed or retired. A second cross-aggregate transaction would
 therefore increase coupling without eliminating a safety counterexample. The
-database owns the authority-and-scope foreign key; exact reconciliation
-subject construction and pre-issuance registration remain application
-composition invariants.
+registration of a selected subject passes the same locked admission, and issuance
+requires the registered row with its scope, authority and generation. The
+database owns the authority-and-scope foreign key; exact reconciliation subject
+construction remains an application composition invariant.
 
 Using the database clock and repository-scope lock is necessary: a process
 clock check alone cannot linearize expiry, epoch activation, override changes,
@@ -433,6 +464,8 @@ credentials, DSNs, nor provider diagnostics.
 - exact registration replay conflicts, or conflicting replay partially writes;
 - an expired, absent, wrong-scope, wrong-subject, wrong-epoch, or wrong-registry
   authority inserts a selected plan;
+- a changed or revoked generation, a latched cutover, a changed scope revision, or
+  an observation older than 30 seconds inserts a selected plan;
 - epoch activation or a safety control can race selected insertion outside the
   repository lock and transaction;
 - a plan expires while waiting for the repository lock but is inserted;

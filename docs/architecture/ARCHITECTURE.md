@@ -40,7 +40,7 @@ flowchart LR
   GH -->|"signed webhook deliveries"| API
   API -->|"app- or installation-authenticated bounded reads"| GHAPI["GitHub REST API"]
   API -->|"JWKS retrieval"| OIDC["GitHub Actions OIDC"]
-  API --> DB[("PostgreSQL 18.6")]
+  API --> DB[("PostgreSQL 18")]
   ADMIN["Keycloak administrator"] -->|"catalog, configuration, and review"| API
   BOT["Keycloak workload"] -->|"role-scoped API operations"| API
   REVIEWER["GitHub repository manager"] -->|"proposal-bound attestation"| API
@@ -144,7 +144,6 @@ flowchart TB
   APP --> CONTEXT["repo_context"]
   APP --> PLANNER["planning_core"]
   APP --> VERIFY["verification_core"]
-  APP --> RISK["agent_risk_advice"]
   APP --> ISSUE["plan_issuance"]
   APP --> CAPACITY["runner_capacity"]
   APP --> EXEC["execution_orchestration"]
@@ -159,6 +158,7 @@ flowchart TB
 
   PLANNER --> CONTRACT["validation_contract"]
   VERIFY --> CONTRACT
+  VERIFY -. "optional input, no caller" .-> RISK["agent_risk_advice"]
   CAPACITY --> CONTRACT
   CAPACITY --> EXEC
   EXEC --> CONTRACT
@@ -368,7 +368,7 @@ No arrow in this flow reaches epoch registration, activation, workflow
 dispatch, provider mutation, or omission authority. Owner:
 [workflow discovery](modules/workflow-discovery.md).
 
-#### 5.2.1 Dormant Target-Authority Evidence
+#### 5.2.1 Unactivated Target-Authority Evidence
 
 ```mermaid
 flowchart LR
@@ -536,9 +536,9 @@ flowchart TB
   UOW --> PRODAUTH["Immutable production authorities and scope bindings"]
   UOW --> RECONSTATE["Reconciliation state and CAS revision"]
   UOW --> SHADOW["Shadow candidate and observed result"]
-  UOW --> OVERRIDES["Monotonic operator overrides"]
+  UOW --> OVERRIDES["Operator overrides and exact releases"]
   UOW --> LEDGER["Append-only hash-linked audit events"]
-  DELIVERY --> PG[("PostgreSQL 18.6")]
+  DELIVERY --> PG[("PostgreSQL 18")]
   EPOCHS --> PG
   BASELINES --> PG
   REVIEWS --> PG
@@ -608,7 +608,7 @@ flowchart LR
     INGRESS["TLS ingress and request limits"]
     SERVICE["Immutable CI Coordinator artifact<br/>replica count not yet admitted"]
     SECRETS["Secret and credential provider"]
-    PG[("Externally migrated PostgreSQL 18.6")]
+    PG[("Externally migrated PostgreSQL 18")]
     OBS["Log and metric sinks"]
   end
 
@@ -672,7 +672,7 @@ flowchart LR
   TASKS --> CLI["Python lifecycle owner"]
   CLI --> SECRETS["Private file secrets outside worktree"]
   CLI --> PROJECT["Owned Compose project"]
-  PROJECT --> PG["PostgreSQL 18.6"]
+  PROJECT --> PG["PostgreSQL 18.7"]
   PROJECT --> API["FastAPI"]
   PROJECT --> UI["Vite operator workbench"]
   UI -->|"server-side proxy"| API

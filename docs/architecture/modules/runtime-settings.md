@@ -95,6 +95,9 @@ oidc_audience: non-empty bounded text
 oidc_allowed_workflow_refs: unique bounded set for workflow_ref
 oidc_allowed_job_workflow_refs: unique bounded set for job_workflow_ref
 request_timeout_seconds: positive bounded duration
+maximum_retained_body_bytes: integer in [1, 1073741824]
+database_pool_size: integer in [1, 128]
+database_pool_timeout_seconds: integer in [1, 3600]
 plan_ttl_seconds: integer in [1, 300], matching the target signed-plan lifetime bound
 reconciliation_interval_seconds: positive bounded duration
 reconciliation_startup_timeout_seconds: positive bounded duration
@@ -103,18 +106,52 @@ shadow_rollout_profile_id: lowercase SHA-256 identity of the precommitted rollou
 break_glass_actor_id: bounded emergency principal identity
 break_glass_bearer_token: secret-bearing emergency transport credential
 metrics_bearer_token: secret-bearing metrics-only transport credential
-control_plane_scope_allowlist: non-empty bounded repository-scope set
+control_plane_scope_allowlist: at most 1024 repository scopes; empty only as described below
 control_plane_inventory_installation_allowlist: bounded installation-id set; empty is valid
+control_plane_inventory_mode: restricted | app; default restricted
+control_plane_scope_mode: restricted | app; default restricted
 repository_owner_allowlist: absent, or at most 1024 unique GitHub account ids; empty is valid
 control_plane_identity: absent or one complete ControlPlaneIdentitySettings value
 outbound_proxy_url: absent or one canonical credential-free HTTP proxy URL
 ```
 
+Both pool fields are required, as `CI_COORDINATOR_DATABASE_POOL_SIZE` and
+`CI_COORDINATOR_DATABASE_POOL_TIMEOUT_SECONDS`. The size is a hard limit of the
+serving pool, without overflow; work that waits longer than the timeout for a
+connection fails.
+
 The installation-inventory allowlist is independent process wiring. It admits
 at most 64 unique canonical-decimal positive safe integer ids and controls only provider catalog
-browsing. It does not widen `control_plane_scope_allowlist`; an empty value performs
-no provider inventory I/O while the exact repository workbench remains
-available through its existing scope authority.
+browsing. It does not widen `control_plane_scope_allowlist`. In restricted
+inventory mode an empty value performs no provider inventory I/O while the exact
+repository workbench remains available through its existing scope authority.
+
+Two modes state how the catalog and the administrator's repository scope are
+granted. They are wired as `CI_COORDINATOR_CONTROL_PLANE_INVENTORY_MODE` and
+`CI_COORDINATOR_CONTROL_PLANE_SCOPE_MODE`:
+
+| Inventory mode | Scope mode   | Catalog                               | Administrator repository scope       |
+|----------------|--------------|---------------------------------------|--------------------------------------|
+| `restricted`   | `restricted` | the installation allowlist            | the scope allowlist                  |
+| `app`          | `restricted` | every current installation of the App | the scope allowlist                  |
+| `app`          | `app`        | every current installation of the App | current App membership, read per use |
+| `restricted`   | `app`        | rejected at startup                   | rejected at startup                  |
+
+```text
+ControlPlaneModesAdmitted(settings) iff
+  (scope_mode = app implies inventory_mode = app)
+  and (inventory_mode = app implies installation allowlist is empty)
+  and (scope allowlist is empty implies
+        inventory_mode = app and runtime mode = non_enforcing)
+```
+
+An enforcing process therefore always needs a non-empty scope allowlist, which its
+enforcement scopes must be a subset of. An empty one denies every command in
+restricted scope mode. App scope mode replaces the scope allowlist only for
+administrators: break-glass, measurement-report ingestion and repository
+admission still read it. The [inventory design](../../features/automatic-app-inventory.md)
+and [administrator access design](../../features/administrator-repository-access.md)
+own the meaning of both modes.
 
 `repository_owner_allowlist`, wired as `CI_COORDINATOR_REPOSITORY_OWNER_ALLOWLIST`,
 turns on repository admission for provider traffic. Its presence is the switch, so
@@ -134,9 +171,9 @@ production enforcement already names. A present value that admits no repository 
 all, which App inventory with two empty lists would do, is rejected at startup.
 
 The scope allowlist alone never limits provider traffic. It is documented as the
-authority for console commands, break-glass and measurement reports, so using it
-for more would silently stop serving repositories that only their workflow identity
-admits. While the setting is absent, connected composition therefore serves every
+authority for restricted console commands, break-glass and measurement reports, so
+using it for more would silently stop serving repositories that only their workflow
+identity admits. While the setting is absent, connected composition therefore serves every
 repository as before and emits one `repository_admission_unrestricted` warning.
 
 Control-plane identity is optional process wiring for connected modes and is
@@ -221,10 +258,11 @@ In connected runtime, `request_timeout_seconds` is the absolute elapsed-time
 bound for every non-liveness HTTP request, including admission, optional body collection,
 authentication, provider access, persistence, and response construction.
 Body-bearing requests additionally acquire a path-local no-queue lane and a
-process-wide weighted lease from `maximum_retained_body_bytes`, which grows with
-the received bytes. Webhook bodies may use at most 25 MiB of it, so a value near that
-minimum leaves nothing to other routes while large webhooks wait; the example value
-is 32 MiB. The ASGI server separately caps
+process-wide weighted lease from `maximum_retained_body_bytes`. The
+[HTTP API contract](api-http.md) owns how that lease is accounted, also for a request
+without `Content-Length`. Webhook bodies may use at most 25 MiB of the budget, so a
+value near that minimum leaves nothing to other routes while large webhooks wait; the
+example value is 32 MiB. The ASGI server separately caps
 concurrent request tasks. These bounds do not claim allocator peak memory,
 replica-wide fairness, or ingress capacity.
 
@@ -500,6 +538,8 @@ planner, or an environment module.
 - a compact JWT is admitted as break-glass, making machine and emergency
   credential languages overlap;
 - an empty required workflow-reference or control-plane-scope set is constructed;
+- App scope mode without App inventory, App inventory with an installation
+  allowlist, or an enforcing process without a scope allowlist passes admission;
 - duplicate CSV members bypass the raw count or byte bound;
 - a non-enforcing profile omits the startup reconciliation bound but composes;
 - a secret appears in the public projection or rejection text;

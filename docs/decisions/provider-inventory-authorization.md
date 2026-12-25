@@ -134,3 +134,24 @@ is admitted. No repository mutation or execution authority is inferred.
 The [design](../features/automatic-app-inventory.md) and
 [implementation plan](../features/automatic-app-inventory-implementation-plan.md)
 own pagination, isolation witnesses and rollout non-claims.
+
+## Later Amendment: Explicit App Scope Mode
+
+The fourth fact of the decision, membership in the deployment workbench scope, is
+now also a mode. `restricted` stays the default and keeps `WorkbenchScopes`. An
+explicit `app` scope mode, admitted only together with App inventory, replaces that
+one conjunct with current App evidence for the exact repository:
+
+```text
+ScopePermits(I, R) := (ScopeMode = restricted AND (I, R) in WorkbenchScopes)
+                      OR (ScopeMode = app AND RepositoryAccessibleToInstallation(R, I))
+UseWorkbench(P, I, R) := BrowseRepositories(P, I) AND ScopePermits(I, R)
+                         AND RepositoryAccessibleToInstallation(R, I)
+```
+
+It has the cost and revision condition of the App-wide read grant, extended from
+metadata to administration: any administrator with the required role may
+administer every repository of the App. Break-glass and enforcement scopes keep
+their static lists. The
+[administrator access design](../features/administrator-repository-access.md) owns the
+membership evidence.

@@ -61,7 +61,7 @@ optimization. Mutable object graphs are not the default domain model.
 |-------------------------------------------|-------------------------------------------|-----------------------------------------------|----------------------------------------------------------------------------------------------------|
 | Config registration, activation, rollback | PostgreSQL epoch state                    | one local transaction with compare-and-swap   | retry only from a fresh revision                                                                   |
 | Plan issuance and audit                   | issuance Unit of Work                     | one local transaction                         | idempotent replay by request identity                                                              |
-| Operator override and audit               | override Unit of Work                     | one local transaction and monotonic policy    | expiry or explicit rollback                                                                        |
+| Operator override and audit               | override Unit of Work                     | one local transaction per admitted transition | expiry of a force; exact release of a latch                                                        |
 | Reconciliation state                      | revision-bound PostgreSQL state           | one local transaction per admitted transition | periodic recovery; subject deadline, backoff, and terminal timeout are required before enforcement |
 | GitHub workflow and check state           | GitHub                                    | bounded eventual consistency                  | typed observation, retry, reconciliation                                                           |
 | Workflow discovery snapshot               | exact provider commit and blob identities | immutable snapshot                            | rescan on drift or staleness                                                                       |
@@ -113,11 +113,11 @@ Read contracts must include:
 - no domain mutation through a projection repository.
 
 The UI may submit authenticated commands for scans, proposals, epoch lifecycle,
-and monotonic controls. It cannot derive success, bypass an application use
+and audited operator controls. It cannot derive success, bypass an application use
 case, write projection tables directly, or turn missing evidence into green
 state.
 
-Repository policy and monotonic operator controls are hot-reloadable through
+Repository policy and audited operator controls are hot-reloadable through
 immutable database revisions. Process wiring, database endpoints, signing
 material, and provider credentials are deployment settings and require process
 replacement. Calling both classes "configuration" does not give them the same

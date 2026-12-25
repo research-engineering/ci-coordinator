@@ -1,4 +1,4 @@
-"""Resource limits for dormant target-authority relation evidence."""
+"""Resource limits for target-authority relation evidence."""
 
 from typing import Final
 

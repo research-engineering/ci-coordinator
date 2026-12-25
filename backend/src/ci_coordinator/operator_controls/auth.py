@@ -1,4 +1,4 @@
-"""Deployment-profile authorization for validation-increasing controls."""
+"""Deployment-profile authorization for operator controls, including an omission release."""
 
 from __future__ import annotations
 

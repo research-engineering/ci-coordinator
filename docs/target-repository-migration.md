@@ -102,13 +102,18 @@ reviewable artifacts. Failure to inventory any required check stops adoption.
 Platform administration must provide:
 
 - an immutable image digest built from the reviewed source commit;
-- PostgreSQL 18.6 with migrations at the admitted head and least-privilege
-  runtime grants;
+- the current PostgreSQL 18 maintenance release, at least 18.7, with migrations
+  at the admitted head and least-privilege runtime grants;
 - TLS ingress for the plan and webhook routes;
 - GitHub App installation, webhook secret, private key, and allowed repository
   scope;
 - plan-signing key custody and a distributed public verification key;
-- an OIDC audience and exact workflow-ref allowlist;
+- an OIDC audience and a workflow-path allowlist in
+  `CI_COORDINATOR_OIDC_ALLOWED_WORKFLOW_PATHS` with
+  `owner/repository/.github/workflows/file.yml` of the bootstrap workflow. Every
+  pull request and merge group has its own workflow ref, so an exact
+  [workflow-ref allowlist](architecture/modules/runtime-settings.md#3-public-api)
+  rejects those runs;
 - a [limit on the served repositories](how-to/configure-provider-identity.md#limit-the-served-repositories)
   that covers this repository;
 - readiness, metrics collection, alert ownership, and bounded rollback.
@@ -123,8 +128,8 @@ Use the reviewed bootstrap fixture as the source, but bind every repository,
 installation, workflow, key, and service URL explicitly. Do not add path
 filters. Keep all native workflows and required checks unchanged.
 
-Exercise pull request, push, merge group when enabled, and manual smoke paths.
-For every event, verify:
+Exercise the pull request and push paths, and merge group when enabled. For
+every such event, verify:
 
 1. OIDC identity binds the repository, workflow ref, run, attempt, and commit.
 2. The signed envelope binds the same request and has an admitted key, TTL, and
@@ -134,6 +139,9 @@ For every event, verify:
 4. Missing URL, credentials, key, malformed response, timeout, or service
    outage also chooses FullCI or fails the stable aggregator closed.
 5. Exactly one stable aggregator reports the final bootstrap result.
+
+Exercise a manual run separately: `workflow_dispatch` never requests a plan.
+Verify only that FullCI runs and that the stable aggregator reports its result.
 
 Exit proof: fallback behavior is demonstrated on the deployed artifact, not
 inferred from unit tests.
@@ -200,7 +208,9 @@ authorized shadow execution:
    check, then prove merge-queue and FullCI fallback behavior for that overlap
    epoch.
 2. Record an owner-approved transition intent for the exact post-change
-   workflow and provider domains. Latch `disable_omission`, drain every issued
+   workflow and provider domains. Begin the
+   [generation cutover](how-to/stage-and-activate-production-authority.md), which
+   installs its own `disable_omission` latch. Drain every issued
    selected plan, lease, and target execution, and prove the stable aggregator
    is serving FullCI. Keep the bootstrap workflow, stable aggregator, and FullCI
    path intact.
@@ -210,7 +220,8 @@ authorized shadow execution:
 4. Independently observe the post-change target and provider domains, close a
    new total target-authority relation, and issue a receipt for that exact epoch.
 5. Re-enable selected execution only by atomically activating the new receipt
-   and cutover generation and clearing the latch.
+   and cutover generation and clearing the latch of that cutover. Activation never
+   releases a `disable_omission` that an operator sent.
 
 If any step fails, the latch remains set, the stable aggregator continues
 FullCI, and the retained overlap state or reviewed inverse change restores the
@@ -225,8 +236,10 @@ At any current-stage failure:
 
 1. Leave native CI and required checks in their pre-adoption state.
 2. Disable or remove the bootstrap wiring.
-3. Disable the repository policy or uninstall the GitHub App if trust wiring is
-   implicated.
+3. Latch `disable_omission` for the repository as described in
+   [emergency controls](how-to/emergency-controls.md#2-disable-omission-for-the-repository);
+   an active policy has no off switch. If trust wiring is implicated, uninstall
+   the GitHub App after that.
 4. Preserve audit and reconciliation evidence for diagnosis.
 5. Rotate credentials if confidentiality or integrity may be affected.
 

@@ -102,7 +102,7 @@ roles rather than one shared role.
 flowchart LR
   A["Platform administrator"] -->|"creates restricted LOGIN role and secret"| R["Runtime role"]
   D["Deployment system"] -->|"migration DSN + role name"| C["Database access CLI"]
-  C -->|"exclusive fence; revoke; exact grants; attest"| P[("PostgreSQL 18.6")]
+  C -->|"exclusive fence; revoke; exact grants; attest"| P[("PostgreSQL 18")]
   P -->|"bounded catalog facts"| C
   R -->|"runtime DSN"| S["CI Coordinator service"]
   S -->|"independent session attestation"| P

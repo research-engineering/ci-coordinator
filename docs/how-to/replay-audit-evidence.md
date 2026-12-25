@@ -19,11 +19,13 @@ Replay is read-only and performs no GitHub request. See
 ## Prepare
 
 Install the locked environment, then supply the DSN through the environment so
-it does not appear in the process argument list:
+it does not appear in the process argument list. The two TLS parameters have the same
+meaning as in [Deploy The Container Artifact](deploy-container.md#2-migrate-with-the-migration-principal),
+but `sslrootcert` is here a path on this host:
 
 ```sh
 uv sync --project backend --frozen --all-groups
-export CI_COORDINATOR_DATABASE_DSN='postgresql+psycopg://...'
+export CI_COORDINATOR_DATABASE_DSN='postgresql+psycopg://<runtime-role>:<password>@<host>:5432/<database>?sslmode=verify-full&sslrootcert=/absolute/path/database-ca.pem'
 ```
 
 The database must already contain the admitted schema and runtime principal

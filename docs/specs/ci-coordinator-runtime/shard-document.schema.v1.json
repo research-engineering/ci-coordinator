@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ci-coordinator.example/ci-coordinator/shard-document.schema.v1.json",
+  "title": "CI Coordinator target shard document",
+  "description": "The value of CI_COORDINATOR_SHARD_JSON. Its UTF-8 encoding takes at most 131000 bytes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "shardId",
+    "manifestId",
+    "executionProfileId",
+    "witnessIds",
+    "testIds",
+    "providerSignal"
+  ],
+  "properties": {
+    "schemaVersion": {"const": "dynamic-ci-shard/v1"},
+    "shardId": {"$ref": "#/$defs/shardId"},
+    "manifestId": {
+      "description": "Identity of the tests that the plan selected; it is not a field of the test manifest file.",
+      "type": "string",
+      "pattern": "^test_manifest_[0-9a-f]{32}$"
+    },
+    "executionProfileId": {"$ref": "#/$defs/identifier"},
+    "witnessIds": {
+      "description": "The witnesses of the listed tests, in UTF-16 code unit order.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/identifier"}
+    },
+    "testIds": {
+      "description": "The testId values of the test manifest that this job runs, in UTF-16 code unit order.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^[ -~]+$"
+      }
+    },
+    "providerSignal": {
+      "description": "The identity of the GitHub Actions job that runs this shard.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signalId",
+        "jobName",
+        "kind",
+        "executionProfileId",
+        "shardId",
+        "workflowPath",
+        "jobId"
+      ],
+      "properties": {
+        "signalId": {
+          "type": "string",
+          "pattern": "^provider_signal_[0-9a-f]{32}$"
+        },
+        "jobName": {
+          "type": "string",
+          "pattern": "^ci/[a-z][a-z0-9._-]{0,63}/[0-9a-f]{20}$"
+        },
+        "kind": {"const": "derived-shard"},
+        "executionProfileId": {"$ref": "#/$defs/identifier"},
+        "shardId": {"$ref": "#/$defs/shardId"},
+        "workflowPath": {"type": "null"},
+        "jobId": {"type": "null"}
+      }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9._-]{0,63}$"
+    },
+    "shardId": {
+      "type": "string",
+      "pattern": "^ci_shard_[0-9a-f]{32}$"
+    }
+  }
+}

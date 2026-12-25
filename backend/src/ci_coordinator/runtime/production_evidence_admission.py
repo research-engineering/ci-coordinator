@@ -1,4 +1,4 @@
-"""One no-queue, cancellable worker for dormant production-evidence replay."""
+"""One no-queue, cancellable worker for the replay of staged production evidence."""
 
 from threading import Lock
 

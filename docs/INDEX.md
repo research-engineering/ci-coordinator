@@ -110,6 +110,17 @@ second queue, independent priority or current completion claim. Preserve useful
 contracts when removing redundant task prose; a filename ending in `plan.md`
 does not by itself make the document obsolete.
 
+Some retained designs keep a statement that the product has since replaced.
+Use the current owner for that part and the design for everything else:
+
+| Retained design                                                                                                                                                                                                                                          | Replaced part                                                                                                  | Current owner                                                                                                                                                                                                                                                                 |
+|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| [History retention](features/actions-history-retention.md), its [plan](features/actions-history-retention-implementation-plan.md), [storage](features/actions-history-storage.md) and [policy resolution](features/actions-history-policy-resolution.md) | Status and text that call the archive, its writers or its public controls undelivered                          | [History administration](features/actions-history-administration.md)                                                                                                                                                                                                          |
+| [Archive read and retention](features/archive-read-retention-product.md)                                                                                                                                                                                 | The retention event is not registered, so an apply request fails closed                                        | [CI economics module](architecture/modules/ci-economics.md)                                                                                                                                                                                                                   |
+| [History population](features/actions-history-population.md) and its [recovery hardening](features/actions-history-recovery-hardening.md)                                                                                                                | The maintenance service drains each lane for at most 16 items and 45 seconds                                   | [History worker progress](features/history-worker-progress.md)                                                                                                                                                                                                                |
+| [Proof workbench UI](features/proof-workbench-ui.md), [workflow discovery UI](features/workflow-discovery-ui.md) and [repository adoption UX](features/repository-adoption-ux.md)                                                                        | The browser sends one mutation and has no activation or rollback control; the server holds a GitHub user token | [Operator UI requirements](specs/ci-coordinator-operator-ui/overview.md), [navigation](features/operator-navigation.md), [configuration workspace](features/configuration-operator-workspace.md) and [identity cutover](features/control-plane-identity-authority-cutover.md) |
+| [Consumer contract laboratory](features/consumer-contract-laboratory.md), its [plan](features/consumer-contract-laboratory-implementation-plan.md) and the [thin consumer plan](features/thin-target-consumer-control-implementation-plan.md)            | Exact Node.js 24.18.1 or 24.20.0                                                                               | [Supported runtime decision](decisions/lts-dependency-consolidation.md)                                                                                                                                                                                                       |
+
 - [CI assurance convergence](features/ci-assurance-convergence.md)
 - [CI assurance convergence plan](features/ci-assurance-convergence-plan.md)
 - [Operator capability completion plan](features/ci-operator-capability-completion-plan.md)
@@ -281,8 +292,10 @@ does not by itself make the document obsolete.
 - [Runtime and HTTP contract hardening implementation plan (historical predecessor)](features/runtime-http-contract-hardening-implementation-plan.md)
 - [Runtime reliability and architecture hardening (current successor)](features/runtime-reliability-and-architecture-hardening.md)
 - [Runtime reliability and architecture hardening implementation plan (current successor)](features/runtime-reliability-and-architecture-hardening-implementation-plan.md)
-- [Production quality closure](features/production-quality-closure.md)
-- [Production quality closure implementation plan](features/production-quality-closure-implementation-plan.md)
+- [Production quality closure (dated decisions)](features/production-quality-closure.md);
+  its request-body reservation was replaced by the
+  [HTTP API contract](architecture/modules/api-http.md)
+- [Production quality closure implementation plan (dated)](features/production-quality-closure-implementation-plan.md)
 - [Selective planning safety](features/selective-planning-safety.md)
 - [Selective planning safety implementation plan](features/selective-planning-safety-implementation-plan.md)
 - [Target authority relation implementation plan](features/target-authority-relation-implementation-plan.md)
@@ -362,6 +375,8 @@ and the [supported runtime decision](decisions/lts-dependency-consolidation.md).
 - [Recover webhook deliveries](how-to/recover-webhook-deliveries.md)
 - [Measure and compare a CI command](how-to/measure-and-compare-ci.md)
 - [Deploy the container](how-to/deploy-container.md)
+- [Configure GitHub App and Keycloak identity](how-to/configure-provider-identity.md)
+- [Apply emergency validation controls](how-to/emergency-controls.md)
 - [Discover repository workflows](how-to/discover-repository-workflows.md)
 - [Evaluate locally](how-to/evaluate-locally.md)
 - [Developer workflows and adoption](how-to/development-workflows.md)

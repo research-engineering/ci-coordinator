@@ -88,7 +88,7 @@ build and packaged-runtime positive. Pinned uv's full-lock counterguard defeats
 the missing-guard inference; binary adversarial behavior and all future backend
 hook dependencies remain unproved. No backend archive/index fixture or lock edit.
 
-Final smoke retains startup, non-root, liveness, UI resources and all 17 revisions,
+Final smoke retains startup, non-root, liveness, UI resources and every migration revision,
 and checks development/build distribution and executable absence. Qualification
 or cleanup failure prevents PASS. No new job, existing leaf/job budget increase
 or release DAG is introduced. The branch-head aggregate includes the added

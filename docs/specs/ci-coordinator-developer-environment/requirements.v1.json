@@ -73,7 +73,7 @@
     {
       "requirementId": "REQ-CI-DEV-006",
       "ownerId": "ci-coordinator.developer-environment",
-      "invariant": "The connected local database is PostgreSQL 18.6 from one immutable multi-architecture image identity and provisions distinct migration and NOINHERIT runtime login principals; migrations and exact ACL installation run as the migration principal, and the application connects only as the admitted restricted runtime principal.",
+      "invariant": "The connected local database is PostgreSQL 18.7 from one immutable multi-architecture image identity and provisions distinct migration and NOINHERIT runtime login principals; migrations and exact ACL installation run as the migration principal, and the application connects only as the admitted restricted runtime principal.",
       "claimLevel": "blocking",
       "riskClass": "critical",
       "proofBindingRefs": ["proofkit/requirement-bindings.json"],

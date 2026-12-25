@@ -1,4 +1,4 @@
-"""Governed actions that can only increase validation."""
+"""Governed operator actions that restrict omission or release one exact restriction."""
 
 from ci_coordinator.operator_controls.auth import ControlPlaneScopeAuthorizer
 from ci_coordinator.operator_controls.override import (
