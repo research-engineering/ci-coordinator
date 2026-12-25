@@ -23,6 +23,7 @@ from ci_coordinator.integrations import (
     GitHubActionsJwksProvider,
     HttpxJwksTransport,
 )
+from ci_coordinator.integrations.outbound_tls import outbound_tls_trust
 
 
 @dataclass
@@ -93,7 +94,7 @@ def test_transport_uses_only_the_explicit_proxy_route(
     assert captured["proxy"] == "http://proxy.example.test:3128"
     assert captured["trust_env"] is False
     assert captured["transport"] is None
-    assert captured["verify"] is True
+    assert captured["verify"] is outbound_tls_trust()
 
 
 def test_transport_rejects_proxy_with_an_injected_transport() -> None:

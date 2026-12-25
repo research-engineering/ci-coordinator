@@ -14,8 +14,11 @@ from ci_coordinator.ci_economics.history_configuration import HistoryDataset
 from ci_coordinator.ci_economics.history_gap import HistoryGap, HistoryGapReason
 from ci_coordinator.ci_economics.history_payload import HistoryCursorPayload
 from ci_coordinator.ci_economics.history_ports import HistoryTransition
-from ci_coordinator.ci_economics.history_recent import HISTORY_DISCOVERY_INTERVAL_SECONDS
-from ci_coordinator.ci_economics.history_rechecks import HistoryRecheckHint
+from ci_coordinator.ci_economics.history_recent import next_recent_history_cycle
+from ci_coordinator.ci_economics.history_rechecks import (
+    MAX_HISTORY_PROVIDER_WAIT_SECONDS,
+    HistoryRecheckHint,
+)
 from ci_coordinator.ci_economics.history_scan import (
     HistoryClaim,
     HistoryScanOutcome,
@@ -320,6 +323,28 @@ async def defer_history_claim(
     return await _finish(connection, dataset, prior, claim, checkpoint, "recheck_queued", attempt=1)
 
 
+async def postpone_history_claim(
+    connection: AsyncConnection, claim: HistoryClaim, *, wait_seconds: int
+) -> HistoryTransition:
+    """Keep the checkpoint and record no gap: the provider refused before it saw the work."""
+    if type(wait_seconds) is not int or not 1 <= wait_seconds <= MAX_HISTORY_PROVIDER_WAIT_SECONDS:
+        raise ValueError("history provider wait exceeds its bound")
+    locked = await lock_current_history_claim(connection, claim)
+    if locked is None:
+        return "claim_lost"
+    dataset, prior, _ = locked
+    # The stored outcome stays in the released closed set; the time tells the difference.
+    return await _finish(
+        connection,
+        dataset,
+        prior,
+        claim,
+        prior.checkpoint,
+        "provider_unavailable",
+        delay_seconds=wait_seconds,
+    )
+
+
 async def lock_current_history_claim(
     connection: AsyncConnection, claim: HistoryClaim
 ) -> tuple[HistoryDataset, HistoryScanState, datetime] | None:
@@ -363,6 +388,7 @@ async def _finish(
     *,
     page: int = 0,
     attempt: int = 0,
+    delay_seconds: int | None = None,
 ) -> HistoryTransition:
     now = await history_database_time(connection)
     delayed = outcome in {
@@ -378,9 +404,10 @@ async def _finish(
         claim,
         now=now,
         checkpoint=checkpoint,
-        next_attempt_at=now + timedelta(seconds=60 + secrets.randbelow(61))
+        next_attempt_at=now + timedelta(seconds=delay_seconds or 60 + secrets.randbelow(61))
         if delayed
-        else now + timedelta(seconds=HISTORY_DISCOVERY_INTERVAL_SECONDS)
+        # A finishing page without runs is recorded; every found run ends its cycle by a handoff.
+        else next_recent_history_cycle(prior, now, found_runs=outcome != "page_recorded")
         if prior.recent is not None and checkpoint.complete
         else now,
         outcome=outcome,

@@ -14,7 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ci_coordinator.integrations import GitHubActionsJwksProvider
 from ci_coordinator.integrations.github import GitHubAppTransportFactory
-from ci_coordinator.observability import BackgroundHealth, BackgroundHealthState
+from ci_coordinator.observability import (
+    BackgroundHealth,
+    BackgroundHealthState,
+    RuntimeDiagnosticObserver,
+)
 
 
 class RuntimeBackgroundService(Protocol):
@@ -70,6 +74,7 @@ class RuntimeResources:
     background: RuntimeBackgroundService | None = None
     shutdown_timeout_seconds: float = 30.0
     additional_resources: tuple[RuntimeAsyncResource, ...] = ()
+    diagnostics: RuntimeDiagnosticObserver | None = None
     _startup_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
     _startup_withdrawn: bool = field(default=False, init=False, repr=False)
     _readiness: RuntimeReadinessLifetime | None = field(default=None, init=False, repr=False)
@@ -181,7 +186,12 @@ class RuntimeResources:
     async def _start_all(self) -> None:
         for resource in self.additional_resources:
             self._require_startup_authority()
-            await resource.prepare()
+            try:
+                await resource.prepare()
+            except Exception as error:
+                if self.diagnostics is not None:
+                    self.diagnostics.unexpected_failure("resource_prepare", error)
+                raise
             self._require_startup_authority()
         if self.background is not None:
             self._require_startup_authority()

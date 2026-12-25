@@ -146,6 +146,108 @@ async def test_successful_deferral_does_not_mask_provider_failure(
 
 
 @pytest.mark.parametrize("lane", HISTORY_LANES)
+@pytest.mark.parametrize("failure", ["access", "denied", "deadline", "provider"])
+@pytest.mark.parametrize("limited", [True, False])
+async def test_a_read_refused_by_the_rate_limit_waits_instead_of_failing(
+    lane: HistoryLane, failure: str, limited: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    boundary = CollectionBoundary.for_lane(lane)
+    stage = "access" if failure in {"access", "denied"} else "read_attempt"
+    if failure == "access":
+        boundary.errors["access"] = RepositoryAccessUnavailable()
+    boundary.allowed = failure != "denied"
+    boundary.attempt = ProviderAttemptDeferred("provider_unavailable")
+
+    async def refuse(current: str) -> None:
+        if current == stage:
+            if limited:
+                boundary.waits = {DATASET.scope.installation_id: 600}
+            if failure == "deadline":
+                await asyncio.Event().wait()
+
+    if failure == "deadline":
+        monkeypatch.setattr(ci_history_collection, "HISTORY_PROVIDER_DEADLINE_SECONDS", 0.01)
+    boundary.hook = refuse
+    assert (await boundary.run())[HISTORY_LANES.index(lane)] == "applied"
+    claim = PENDING_CLAIM if lane == "backfill" else recheck_claim(lane)
+    stored = [
+        call for call in boundary.calls if call[0] in {"postpone", "defer", "recheck_failure"}
+    ]
+    if limited:
+        assert stored == [("postpone", (claim, 600))]
+        assert boundary.count("provider_results", lane, "rate_limited") == 1
+    else:
+        assert [name for name, _ in stored] == [
+            "defer" if lane == "backfill" else "recheck_failure"
+        ]
+        assert boundary.count("provider_results", lane, "rate_limited") == 0
+
+
+@pytest.mark.parametrize("lane", HISTORY_LANES)
+async def test_a_result_read_before_the_rate_limit_is_kept(lane: HistoryLane) -> None:
+    boundary = CollectionBoundary.for_lane(lane)
+    boundary.waits = {DATASET.scope.installation_id: 600}
+    await boundary.run()
+    assert not any(name == "postpone" for name, _ in boundary.calls)
+    assert boundary.count("provider_results", lane, "complete") == 1
+
+    malformed = CollectionBoundary.for_lane(lane)
+    malformed.waits = {DATASET.scope.installation_id: 600}
+    malformed.attempt = ProviderAttemptDeferred("provider_malformed")
+    await malformed.run()
+    assert not any(name == "postpone" for name, _ in malformed.calls)
+
+
+async def test_an_import_held_by_a_full_archive_is_not_a_refused_read() -> None:
+    boundary = CollectionBoundary(history="capacity_reached")
+    service = boundary.service()
+    assert await service.collect_next("backfill", asyncio.Event()) == "capacity_blocked"
+    assert [name for name, _ in boundary.calls] == ["claim_backfill"]
+    assert boundary.count("items", "backfill", "capacity_blocked") == 1
+
+
+@pytest.mark.parametrize("lane", ["recent", "repair"])
+async def test_a_refused_archive_is_left_out_of_both_recheck_queues_for_a_bounded_time(
+    lane: HistoryLane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    boundary = CollectionBoundary.for_lane(lane)
+    boundary.transition = "capacity_reached"
+    service = boundary.service()
+    assert await service.collect_next(lane, asyncio.Event()) == "capacity_reached"
+    boundary.rechecks = {"recent": None, "repair": "capacity_reached"}
+    assert await service.collect_next("recent", asyncio.Event()) == "none_due"
+    assert await service.collect_next("repair", asyncio.Event()) == "capacity_blocked"
+    loop = asyncio.get_running_loop()
+    original = loop.time
+    with monkeypatch.context() as clock:
+        clock.setattr(
+            loop, "time", lambda: original() + ci_history_collection.HISTORY_REFUSED_ARCHIVE_SECONDS
+        )
+        assert await service.collect_next("recent", asyncio.Event()) == "none_due"
+    refused = frozenset({DATASET.scope})
+    assert boundary.refused == [frozenset(), refused, refused, frozenset()]
+    assert boundary.count("items", "repair", "capacity_blocked") == 1
+
+
+@pytest.mark.parametrize("transition", ["applied", "claim_lost"])
+async def test_only_a_storage_refusal_defers_an_archive(transition: HistoryTransition) -> None:
+    boundary = CollectionBoundary.for_lane("recent")
+    boundary.transition = transition
+    service = boundary.service()
+    for _ in range(2):
+        assert await service.collect_next("recent", asyncio.Event()) == transition
+    assert boundary.refused == [frozenset(), frozenset()]
+
+
+async def test_every_lane_leaves_waiting_installations_out_of_its_claims() -> None:
+    boundary = CollectionBoundary(history=None, waits={101: 5, 102: 7})
+    service = boundary.service()
+    for lane in HISTORY_WORK_LANES:
+        assert await service.collect_next(lane, asyncio.Event()) == "none_due"
+    assert boundary.skipped == [frozenset({101, 102})] * len(HISTORY_WORK_LANES)
+
+
+@pytest.mark.parametrize("lane", HISTORY_LANES)
 @pytest.mark.parametrize("missing_matches", [True, False])
 async def test_only_exact_missing_attempt_can_advance_as_unavailable(
     lane: HistoryLane, missing_matches: bool

@@ -16,6 +16,8 @@ from ci_coordinator.identity_admission import (
     JwksUnavailable,
     RejectedActionsOidcHeader,
     RejectedIdentity,
+    RepositoryAdmission,
+    TrustedActionsRun,
     admit_actions_oidc_header,
     is_workflow_path_identity,
     verify_actions_oidc,
@@ -74,6 +76,7 @@ class RequestBoundActionsOidcAuthenticator:
         allowed_workflow_paths: tuple[str, ...] = (),
         allowed_job_workflow_paths: tuple[str, ...] = (),
         runtime_metrics: RuntimeMetrics | None = None,
+        repository_admission: RepositoryAdmission | None = None,
     ) -> None:
         if (
             type(audience) is not str
@@ -107,6 +110,7 @@ class RequestBoundActionsOidcAuthenticator:
         self._allowed_workflow_paths = allowed_workflow_paths
         self._allowed_job_workflow_paths = allowed_job_workflow_paths
         self._runtime_metrics = runtime_metrics
+        self._repository_admission = repository_admission
 
     async def authenticate(
         self,
@@ -115,7 +119,7 @@ class RequestBoundActionsOidcAuthenticator:
     ) -> ActionsAuthenticationResult:
         if type(plan_request) is not PlanRequest:
             raise TypeError("plan authentication requires an exact parsed plan request")
-        return await self.authenticate_run(
+        result = await self.authenticate_run(
             authorization,
             repository=f"{plan_request.owner}/{plan_request.repository}",
             repository_id=plan_request.repository_id,
@@ -125,6 +129,18 @@ class RequestBoundActionsOidcAuthenticator:
             event_name=plan_request.event_name,
             execution_sha=plan_request.execution_sha,
         )
+        if (
+            isinstance(result, TrustedActionsRun)
+            and self._repository_admission is not None
+            and not self._repository_admission.admits(
+                installation_id=plan_request.installation_id,
+                repository_id=result.repository_id,
+                owner_id=result.repository_owner_id,
+            )
+        ):
+            self._observe_rejection("oidc_repository_not_admitted")
+            return ForbiddenIdentity()
+        return result
 
     async def authenticate_run(
         self,

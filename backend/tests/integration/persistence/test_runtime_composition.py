@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from io import StringIO
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import jwt
 import pytest
@@ -21,7 +23,8 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
 )
 from fastapi.testclient import TestClient
-from httpx2 import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient, ConnectError, MockTransport, Request, Response
+from integrations.keycloak import _support as identity_fixture
 from jwt.algorithms import RSAAlgorithm
 from production_admission_support import (
     ARTIFACT_DIGEST,
@@ -89,6 +92,10 @@ from ci_coordinator.provider_inventory import (
     RepositorySummary,
 )
 from ci_coordinator.runtime import composition as runtime_composition
+from ci_coordinator.runtime import (
+    control_plane_composition,
+    identity_preparation,
+)
 from ci_coordinator.runtime.application import (
     RuntimeApplication,
     RuntimeCompositionRejection,
@@ -536,6 +543,112 @@ def test_composed_ledger_corruption_has_its_own_private_signal(
         assert healthy_body == corrupted_body == {"ok": False, "status": "not_ready"}
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("defect", [False, True], ids=["unavailable", "defect"])
+def test_composed_runtime_serves_ci_while_only_sign_in_waits_for_the_identity_provider(
+    runtime_postgres_database_url: str, monkeypatch: pytest.MonkeyPatch, defect: bool
+) -> None:
+    output = StringIO()
+    logger = logging.Logger("composed-identity-test")
+    logger.addHandler(logging.StreamHandler(output))
+    clock = identity_fixture.ManualMonotonicClock()
+    available = False
+    oidc_key = rsa.generate_private_key(65537, 2048)
+
+    def realm(request: Request) -> Response:
+        if not available:
+            raise ConnectError("private-realm-address", request=request)
+        if str(request.url) == identity_fixture.DISCOVERY_URL:
+            return identity_fixture.response(body=identity_fixture.discovery_document())
+        return identity_fixture.response(
+            body=identity_fixture.json_bytes({"keys": [identity_fixture.public_jwk()]})
+        )
+
+    def keycloak(**options: Any) -> KeycloakIntegration:
+        options.update(clock=clock, transport=MockTransport(realm))
+        return KeycloakIntegration(**options)
+
+    async def fail(_: KeycloakIntegration) -> None:
+        raise RuntimeError("private-realm-address")
+
+    monkeypatch.setattr(control_plane_composition, "KeycloakIntegration", keycloak)
+    monkeypatch.setattr(identity_preparation, "FAILED_REFRESH_RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(
+        runtime_composition,
+        "GitHubActionsJwksProvider",
+        lambda _, **__: _AvailableJwksProvider(_key_set(oidc_key)),
+    )
+    monkeypatch.setattr(
+        runtime_composition,
+        "runtime_event_logger",
+        lambda observe: StructuredEventLogger(logger, observe_failure=observe),
+    )
+    if defect:
+        monkeypatch.setattr(KeycloakIntegration, "prepare", fail)
+    app, resources = runtime_composition.compose_non_enforcing_dependencies(
+        _settings(runtime_postgres_database_url, control_plane_identity=True)
+    )
+    ping = json.dumps({"zen": "keep it simple", "hook_id": 7, "hook": {"id": 7}}).encode()
+    plan = _plan_request_body()
+
+    def failures() -> list[tuple[str, str]]:
+        rows = [json.loads(line) for line in output.getvalue().splitlines()]
+        return [
+            (row["stage"], row["exceptionType"])
+            for row in rows
+            if row["event"] == "unexpected_failure"
+        ]
+
+    async def scenario() -> None:
+        nonlocal available
+        async with (
+            resources.lifespan(app),
+            AsyncClient(
+                transport=ASGITransport(app=app), base_url="https://example.test"
+            ) as client,
+        ):
+            assert (await client.get("/healthz")).status_code == 200
+            assert (await client.get("/readyz")).status_code == 200
+            webhook = await client.post(
+                "/webhooks/github",
+                content=ping,
+                headers={
+                    "content-type": "application/json",
+                    "x-github-delivery": "identity-outage-1",
+                    "x-github-event": "ping",
+                    "x-hub-signature-256": "sha256="
+                    + hmac.new(b"w" * 32, ping, sha256).hexdigest(),
+                },
+            )
+            assert webhook.status_code == 200
+            issued = await client.post(
+                "/api/v1/dynamic-ci/plan",
+                json=plan,
+                headers={"authorization": f"Bearer {_token(oidc_key, plan)}"},
+            )
+            assert issued.status_code == 200
+            assert (await client.get("/api/v1/auth/keycloak/start")).status_code == 503
+
+            available = True
+            clock.value = 30
+            async with asyncio.timeout(10):
+                while (  # noqa: ASYNC110 - The cached realm has no event; the timeout bounds polling.
+                    sign_in := await client.get("/api/v1/auth/keycloak/start")
+                ).status_code == 503:
+                    await asyncio.sleep(0.25)
+            assert sign_in.status_code == 302
+            assert sign_in.headers["location"].startswith(identity_fixture.AUTHORIZATION_ENDPOINT)
+
+    if defect:
+        with pytest.raises(RuntimeError):
+            asyncio.run(scenario())
+        assert failures() == [("resource_prepare", "RuntimeError")]
+    else:
+        asyncio.run(scenario())
+        assert set(failures()) == {("identity_provider_prepare", "KeycloakUnavailable")}
+    assert not resources.is_open
+    assert "private-realm-address" not in output.getvalue()
 
 
 class _DatabaseProxy:

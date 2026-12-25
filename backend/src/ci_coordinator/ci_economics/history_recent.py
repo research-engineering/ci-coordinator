@@ -8,7 +8,8 @@ from ci_coordinator.ci_economics.history_configuration import HistoryDataset
 from ci_coordinator.ci_economics.history_cursor import HistoryCursor
 from ci_coordinator.ci_economics.history_scan import HistoryScanState, RecentHistoryProgress
 
-HISTORY_DISCOVERY_INTERVAL_SECONDS: Final = 60
+HISTORY_DISCOVERY_INTERVAL_SECONDS: Final = 300
+MAX_HISTORY_DISCOVERY_INTERVAL_SECONDS: Final = 1_200
 HISTORY_DISCOVERY_OVERLAP_SECONDS: Final = 300
 
 
@@ -79,3 +80,29 @@ def prepare_recent_history_cycle(state: HistoryScanState, now: datetime) -> Hist
         state.scope, start, now.replace(microsecond=0), cycle_started_at=now
     )
     return replace(state, checkpoint=HistoryCheckpoint(cursor), next_attempt_at=now)
+
+
+def next_recent_history_cycle(
+    state: HistoryScanState, now: datetime, *, found_runs: bool
+) -> datetime:
+    """Schedule the cycle after the one that `state` just finished.
+
+    A cycle that found no run doubles the time that it covered, up to the maximum. The
+    covered time follows from the two frontiers, so no idle counter has to be stored.
+    """
+    if type(state) is not HistoryScanState or state.recent is None:
+        raise TypeError("recent cycle scheduling requires its exact lane")
+    if type(found_runs) is not bool:
+        raise TypeError("recent cycle scheduling requires an exact finding")
+    cursor, previous = state.checkpoint.cursor, state.recent.completed_through
+    interval = timedelta(seconds=HISTORY_DISCOVERY_INTERVAL_SECONDS)
+    only_page = cursor.page_number == 1 and cursor.window.created_from == cursor.created_from
+    if not found_runs and only_page and previous is not None:
+        interval = max(
+            interval,
+            min(
+                2 * (cursor.created_through - previous),
+                timedelta(seconds=MAX_HISTORY_DISCOVERY_INTERVAL_SECONDS),
+            ),
+        )
+    return utc_time(now) + interval

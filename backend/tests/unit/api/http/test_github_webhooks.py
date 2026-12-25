@@ -9,6 +9,7 @@ from hashlib import sha256
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx2 import ASGITransport, AsyncClient
 from prometheus_support import prometheus_samples
 from starlette.types import Message, Scope
 
@@ -49,6 +50,8 @@ from ci_coordinator.runtime.webhook_admission import (
 
 NOW = datetime(2026, 7, 14, 12, 0, tzinfo=UTC)
 SECRET = "webhook-test-secret"
+# Generous, because a worker process starts slowly on a loaded machine.
+_WAIT_SECONDS = 30.0
 BASE_SHA = "a" * 40
 HEAD_SHA = "b" * 40
 
@@ -257,6 +260,7 @@ def test_each_refused_overlap_is_exactly_one_server_error_of_the_route() -> None
                     profile=load_bundled_profile(),
                     ingestion_store=Store(),
                     clock=FixedClock(NOW),
+                    maximum_wait_seconds=_WAIT_SECONDS,
                     observe_refusal=metrics.webhook_refused,
                 )
             ),
@@ -273,6 +277,57 @@ def test_each_refused_overlap_is_exactly_one_server_error_of_the_route() -> None
     server_error = (("method", "POST"), ("route", "/webhooks/github"), ("status_class", "5xx"))
     assert samples[("ci_coordinator_webhook_refusals_total", (("reason", "busy"),))] == 2
     assert samples[("ci_coordinator_http_requests_total", server_error)] == 2
+
+
+def test_a_burst_before_the_worker_has_started_is_admitted_completely() -> None:
+    claims: list[str] = []
+    refusals: list[str] = []
+
+    class Store:
+        async def commit(
+            self, key: PreparedDeliveryClaim, observation: DurableWorkflowObservation | None
+        ) -> DeliveryIdempotencyResult:
+            assert observation is None
+            claims.append(key.key.delivery_id)
+            return DeliveryClaimed(key.key)
+
+    app = create_app(
+        HttpRouteDependencies(
+            webhook=GitHubWebhookRouteDependencies(
+                webhook_ingress=ProcessWebhookAdmission(
+                    secret=SECRET,
+                    profile=load_bundled_profile(),
+                    ingestion_store=Store(),
+                    clock=FixedClock(NOW),
+                    maximum_wait_seconds=_WAIT_SECONDS,
+                    observe_refusal=refusals.append,
+                )
+            )
+        )
+    )
+
+    async def deliver(client: AsyncClient, index: int) -> int:
+        body = (
+            b'{"installation":{"id":1},"repository":{"id":2,"name":"ci",'
+            b'"owner":{"login":"example"}},"ref":"refs/heads/main","before":"'
+            + BASE_SHA.encode()
+            + f'","after":"{index:040x}","deleted":false}}'.encode()
+        )
+        headers = [
+            (name, f"delivery-{index}" if name == "x-github-delivery" else value)
+            for name, value in signed_headers(body)
+        ]
+        return (await client.post("/webhooks/github", content=body, headers=headers)).status_code
+
+    async def scenario() -> list[int]:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="https://ci.example.test"
+        ) as client:
+            return await asyncio.gather(*(deliver(client, index) for index in range(1, 25)))
+
+    assert asyncio.run(scenario()) == [200] * 24
+    assert sorted(claims) == sorted(f"delivery-{index}" for index in range(1, 25))
+    assert refusals == []
 
 
 def test_ping_acknowledgment_is_ignored_not_queued_or_planned() -> None:
@@ -385,6 +440,7 @@ def test_numeric_admission_crosses_the_real_worker_and_http_boundaries(
                     profile=load_bundled_profile(),
                     ingestion_store=Store(),
                     clock=FixedClock(NOW),
+                    maximum_wait_seconds=_WAIT_SECONDS,
                     offer_preparation=offer,
                 )
             )

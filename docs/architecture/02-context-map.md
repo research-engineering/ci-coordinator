@@ -48,6 +48,7 @@ ci_coordinator/
     github/
     keycloak/
     oidc_jwks.py
+    outbound_tls.py            # one certificate trust for every provider client
   kernel/                      # minimal shared primitives
   observability/               # operational projection
   operator_controls/           # monotonic operator controls

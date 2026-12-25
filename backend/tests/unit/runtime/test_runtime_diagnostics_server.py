@@ -124,6 +124,7 @@ def _child(case: str, descriptor: int) -> int:
         cast(GitHubAppTransportFactory, resource),
         cast(GitHubActionsJwksProvider, resource),
         additional_resources=(resource,),
+        diagnostics=RuntimeDiagnosticObserver(events),
     )
     result: dict[str, Any] = {"responses": [], "served": []}
 
@@ -314,6 +315,12 @@ def test_actual_entrypoint_projects_native_h11_and_lifespan_failures(
         assert receipt["started"] is False and receipt["startupFailed"] is True
         if sink_fault != "sink_always":
             assert "startup_failed" in reasons and "unclassified_server_event" in reasons
+        if sink_fault == "none":
+            assert [
+                (row["stage"], row["exceptionType"])
+                for row in rows
+                if row["event"] == "unexpected_failure"
+            ] == [("resource_prepare", "RuntimeError")]
         assert "startup_complete" not in reasons
         return
     healthy, before, after, timeout_before, timeout_after = receipt["responses"]

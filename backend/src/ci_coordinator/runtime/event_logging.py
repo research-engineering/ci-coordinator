@@ -96,6 +96,9 @@ def _project_server_record(
     if type(record.msg) is str and len(record.msg) <= 256:
         reason = _SERVER_REASONS.get((record.levelno, record.msg), reason)
     event: dict[str, object] = {"event": "server_log", "reason": reason}
+    if isinstance(record.msg, BaseException):
+        # Uvicorn reports a listener that cannot open with the exception as the message.
+        event["exceptionType"] = type(record.msg).__name__
     exception = record.exc_info
     if exception is not None:
         if type(exception) is not tuple or len(exception) != 3:

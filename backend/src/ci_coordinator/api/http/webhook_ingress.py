@@ -21,8 +21,19 @@ class WebhookPreparationOffered:
     kind: Literal["preparation-offered"] = field(default="preparation-offered", init=False)
 
 
+@dataclass(frozen=True, slots=True)
+class WebhookRepositoryNotAdmitted:
+    """An authentic delivery outside the repository admission; nothing about it is stored."""
+
+    kind: Literal["repository-not-admitted"] = field(default="repository-not-admitted", init=False)
+
+
 type WebhookIngressResult = (
-    IngestionResult | RejectedIdentity | WebhookAdmissionUnavailable | WebhookPreparationOffered
+    IngestionResult
+    | RejectedIdentity
+    | WebhookAdmissionUnavailable
+    | WebhookPreparationOffered
+    | WebhookRepositoryNotAdmitted
 )
 
 

@@ -8,6 +8,7 @@ from ci_coordinator.integrations.keycloak.client import (
 from ci_coordinator.integrations.keycloak.discovery import (
     DISCOVERY_CACHE_MAXIMUM_SECONDS,
     DISCOVERY_MAXIMUM_BYTES,
+    FAILED_REFRESH_RETRY_SECONDS,
     KeycloakProviderMetadata,
 )
 from ci_coordinator.integrations.keycloak.jwks import (
@@ -23,6 +24,7 @@ from ci_coordinator.integrations.keycloak.tokens import (
 __all__ = [
     "DISCOVERY_CACHE_MAXIMUM_SECONDS",
     "DISCOVERY_MAXIMUM_BYTES",
+    "FAILED_REFRESH_RETRY_SECONDS",
     "JWKS_CACHE_MAXIMUM_SECONDS",
     "JWKS_MAXIMUM_BYTES",
     "JWKS_MAXIMUM_KEYS",

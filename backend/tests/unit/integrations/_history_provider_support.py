@@ -37,18 +37,22 @@ def history_job(job_id: int = 1) -> dict[str, object]:
 
 
 def job_page(
-    jobs: list[dict[str, object]], *, total: int | None = None, number: int = 1
+    jobs: list[dict[str, object]],
+    *,
+    total: int | None = None,
+    number: int = 1,
+    page_size: int = 100,
 ) -> GitHubResponse:
     count = len(jobs) if total is None else total
     result = response({"total_count": count, "jobs": jobs})
-    if number * 100 < count:
+    if number * page_size < count:
         return replace(
             result,
             pagination=GitHubPaginationEvidence(
                 False,
                 1,
                 count,
-                f"https://api.github.com{JOBS_PATH}?page={number + 1}&per_page=100",
+                f"https://api.github.com{JOBS_PATH}?page={number + 1}&per_page={page_size}",
                 "next_page",
             ),
         )

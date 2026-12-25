@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import traceback
+from io import StringIO
 from typing import Literal, cast
 
 import httpx2 as httpx
@@ -28,8 +30,16 @@ from ci_coordinator.integrations.github import (
     GitHubTransportFailure,
 )
 from ci_coordinator.integrations.keycloak.client import KeycloakIntegration
-from ci_coordinator.observability import BackgroundHealth, BackgroundHealthState
+from ci_coordinator.observability import (
+    BackgroundHealth,
+    BackgroundHealthState,
+    RuntimeDiagnosticObserver,
+    RuntimeMetrics,
+    StructuredEventLogger,
+)
+from ci_coordinator.persistence.errors import StoreUnavailable
 from ci_coordinator.reconciliation import ReconciliationScheduler
+from ci_coordinator.runtime.maintenance_round import RuntimeMaintenanceRound
 from ci_coordinator.runtime.reconciliation_service import (
     InitialReconciliationError,
     PeriodicReconciliationService,
@@ -770,6 +780,73 @@ def test_start_failure_still_closes_every_constructed_resource() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("stopped_by", "stage", "exception_type"),
+    [
+        ("resource", "resource_prepare", "OSError"),
+        ("silent-round", "reconciliation_startup", "TimeoutError"),
+        ("failed-round", "reconciliation_round", "StoreUnavailable"),
+        (None, None, None),
+    ],
+)
+def test_refused_startup_names_its_stage_once_without_the_failure_text(
+    stopped_by: str | None, stage: str | None, exception_type: str | None
+) -> None:
+    output = StringIO()
+    logger = logging.Logger("startup-stage-test")
+    logger.addHandler(logging.StreamHandler(output))
+    diagnostics = RuntimeDiagnosticObserver(StructuredEventLogger(logger))
+    events: list[str] = []
+
+    class Resource(_Closeable):
+        async def prepare(self) -> None:
+            if stopped_by == "resource":
+                raise OSError("private-startup-detail")
+
+    async def first_round(abort_signal: asyncio.Event) -> None:
+        if stopped_by == "failed-round":
+            raise StoreUnavailable("private-startup-detail")
+        if stopped_by == "silent-round":
+            await abort_signal.wait()
+
+    maintenance = RuntimeMaintenanceRound(
+        first_round,
+        (),
+        metrics=RuntimeMetrics(),
+        clock=identity_fixture.ManualMonotonicClock(),
+        diagnostics=diagnostics,
+    )
+    resources = _resources(
+        events,
+        PeriodicReconciliationService(
+            ReconciliationScheduler(maintenance),
+            interval_seconds=60,
+            startup_timeout_seconds=0.05 if stopped_by == "silent-round" else 5,
+            drain_timeout_seconds=5,
+            diagnostics=diagnostics,
+        ),
+        additional_resources=(Resource(events, "resource"),),
+        diagnostics=diagnostics,
+    )
+
+    async def scenario() -> None:
+        async with resources.lifespan(FastAPI()):
+            events.append("serving")
+
+    if stopped_by is None:
+        asyncio.run(scenario())
+    else:
+        with pytest.raises((OSError, InitialReconciliationError)):
+            asyncio.run(scenario())
+
+    records = [json.loads(line) for line in output.getvalue().splitlines()]
+    assert [(record["stage"], record["exceptionType"]) for record in records] == (
+        [] if stage is None else [(stage, exception_type)]
+    )
+    assert "private-startup-detail" not in output.getvalue()
+    assert ("serving" in events) is (stopped_by is None)
+
+
 def test_start_failure_remains_primary_when_cleanup_also_fails() -> None:
     events: list[str] = []
 
@@ -1113,6 +1190,7 @@ def _resources(
     background: RuntimeBackgroundService,
     *,
     additional_resources: tuple[RuntimeAsyncResource, ...] = (),
+    diagnostics: RuntimeDiagnosticObserver | None = None,
 ) -> RuntimeResources:
     return RuntimeResources(
         cast(AsyncEngine, _Engine(events)),
@@ -1120,6 +1198,7 @@ def _resources(
         cast(GitHubActionsJwksProvider, _Closeable(events, "jwks")),
         background,
         additional_resources=additional_resources,
+        diagnostics=diagnostics,
     )
 
 

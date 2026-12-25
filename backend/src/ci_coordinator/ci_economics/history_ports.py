@@ -51,8 +51,20 @@ class HistoryAttemptProvider(Protocol):
     ) -> HistoryAttemptResult: ...
 
 
+class ProviderPauses(Protocol):
+    """Waits that the provider's own rate limit imposes on scheduled reads."""
+
+    def paused_installations(self) -> frozenset[int]: ...
+
+    def wait_seconds(self, installation_id: int) -> int | None:
+        """Explain a read that just failed: its remaining wait, or None for another cause."""
+        ...
+
+
 type HistoryTransition = Literal["applied", "claim_lost", "capacity_reached"]
-type ClaimedHistoryScan = tuple[HistoryDataset, HistoryClaim] | Literal["busy"] | None
+type ClaimedHistoryScan = (
+    tuple[HistoryDataset, HistoryClaim] | Literal["capacity_reached", "busy"] | None
+)
 type ClaimedHistoryRecheck = (
     HistoryRecheckClaim | Literal["recovered", "capacity_reached", "busy"] | None
 )
@@ -83,7 +95,11 @@ class HistoryDeliveryStore(Protocol):
 
 class HistoryCollectionStore(Protocol):
     async def claim_history(
-        self, *, worker_id: str, lane: HistoryScanLane = "backfill"
+        self,
+        *,
+        worker_id: str,
+        lane: HistoryScanLane = "backfill",
+        paused_installations: frozenset[int] = frozenset(),
     ) -> ClaimedHistoryScan: ...
 
     async def record_history_page(
@@ -110,10 +126,19 @@ class HistoryCollectionStore(Protocol):
         self, claim: HistoryClaim, reason: HistoryDeferral
     ) -> HistoryTransition: ...
 
+    async def postpone_history(
+        self, claim: HistoryClaim, *, wait_seconds: int
+    ) -> HistoryTransition: ...
+
     async def restart_history_window(self, claim: HistoryClaim) -> HistoryTransition: ...
 
     async def claim_recheck(
-        self, *, worker_id: str, source: HistoryRecheckSource
+        self,
+        *,
+        worker_id: str,
+        source: HistoryRecheckSource,
+        paused_installations: frozenset[int] = frozenset(),
+        refused_archives: frozenset[RepositoryScope] = frozenset(),
     ) -> ClaimedHistoryRecheck: ...
 
     async def record_recheck_statistics(
@@ -129,3 +154,7 @@ class HistoryCollectionStore(Protocol):
     ) -> HistoryTransition: ...
 
     async def wait_for_history_attempt(self, claim: HistoryRecheckClaim) -> HistoryTransition: ...
+
+    async def postpone_history_attempt(
+        self, claim: HistoryRecheckClaim, *, wait_seconds: int
+    ) -> HistoryTransition: ...

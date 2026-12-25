@@ -109,5 +109,10 @@ def configure_history_state(
             revision=scan.revision + 1,
             next_attempt_at=now,
             lease=None,
+            # A refusal says nothing about a storage quota that it did not meet.
+            last_outcome=None
+            if scan.last_outcome == "capacity_reached"
+            and configuration.quota != prior.configuration.quota
+            else scan.last_outcome,
         )
     return successor, successor_scan

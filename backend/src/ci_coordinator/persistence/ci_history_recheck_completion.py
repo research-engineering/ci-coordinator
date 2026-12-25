@@ -1,4 +1,5 @@
 import secrets
+from dataclasses import replace
 from datetime import datetime
 from typing import Literal
 
@@ -28,7 +29,9 @@ from ci_coordinator.persistence.ci_history_state_store import (
     HistoryWriteConflict,
     history_database_time,
     load_history_dataset,
+    load_history_scan,
     lock_history_scope,
+    write_history_scan,
 )
 from ci_coordinator.persistence.ci_history_statistics_store import store_history_statistics
 
@@ -91,6 +94,8 @@ async def complete_recheck_statistics(
         if outcome == "capacity_reached":
             await contribution.rollback()
             dataset = original
+    if outcome == "recorded":
+        await _show_storage_outcome(connection, dataset, "attempt_recorded")
     return await _finish(
         connection,
         dataset,
@@ -165,6 +170,17 @@ async def wait_for_history_attempt(
     return await _finish(connection, dataset, prior, claim, "waiting")
 
 
+async def postpone_recheck(
+    connection: AsyncConnection, claim: HistoryRecheckClaim, *, wait_seconds: int
+) -> RecheckCompletion:
+    """Return the acquisition: the provider refused to answer before it saw this attempt."""
+    locked = await _lock_claim(connection, claim)
+    if locked is None:
+        return "claim_lost"
+    dataset, prior, _ = locked
+    return await _finish(connection, dataset, prior, claim, "waiting", wait_seconds=wait_seconds)
+
+
 def recheck_gap(
     dataset: HistoryDataset, state: HistoryRecheckState, reason: HistoryRecheckGapReason
 ) -> HistoryRecheckGap:
@@ -206,6 +222,8 @@ async def _finish(
     prior: HistoryRecheckState,
     claim: HistoryRecheckClaim,
     outcome: Literal["recorded", "unavailable", "deferred", "capacity_reached", "waiting"],
+    *,
+    wait_seconds: int | None = None,
 ) -> RecheckCompletion:
     transition = finish_history_recheck(
         dataset,
@@ -214,8 +232,32 @@ async def _finish(
         now=await history_database_time(connection),
         outcome=outcome,
         jitter_seconds=secrets.randbelow(MAX_HISTORY_RECHECK_JITTER_SECONDS + 1),
+        wait_seconds=wait_seconds,
     )
     if transition is None:
         raise HistoryWriteConflict("history recheck lost its lease before terminal CAS")
+    if outcome == "capacity_reached":
+        await _show_storage_outcome(connection, dataset, outcome)
     await write_history_recheck(connection, prior, transition.successor, authority="holder")
     return "capacity_reached" if outcome == "capacity_reached" else "applied"
+
+
+async def _show_storage_outcome(
+    connection: AsyncConnection,
+    dataset: HistoryDataset,
+    outcome: Literal["attempt_recorded", "capacity_reached"],
+) -> None:
+    """Report a storage refusal, and its end, in the row of the finished initial traversal.
+
+    An unfinished traversal meets the same quota and reports its own outcome in that row.
+    """
+    scan = await load_history_scan(connection, dataset.scope, locked=True)
+    if (
+        scan is None
+        or not scan.checkpoint.complete
+        or (scan.last_outcome == "capacity_reached") == (outcome == "capacity_reached")
+    ):
+        return
+    await write_history_scan(
+        connection, scan, replace(scan, revision=scan.revision + 1, last_outcome=outcome)
+    )

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from ci_coordinator.integrations.github._rate_limits import has_secondary_rate_limit_message
+from ci_coordinator.integrations.github._rate_limits import is_rate_limited
 from ci_coordinator.integrations.github.contracts import (
     GitHubFailure,
     GitHubFailureKind,
@@ -127,7 +127,7 @@ class GitHubProtocolClient:
         response: GitHubResponse,
     ) -> GitHubUnavailable:
         kind: GitHubFailureKind
-        if _is_rate_limited(response):
+        if is_rate_limited(response):
             kind = "rate_limited"
         else:
             match response.status:
@@ -165,16 +165,3 @@ class GitHubProtocolClient:
                 rate_limit=rate_limit,
             )
         )
-
-
-def _is_rate_limited(response: GitHubResponse) -> bool:
-    """Classify only GitHub's documented 403/429 rate-limit evidence."""
-
-    if response.status == 429:
-        return True
-    if response.status != 403:
-        return False
-    rate_limit = response.rate_limit
-    if rate_limit is not None and (rate_limit.remaining == 0 or rate_limit.retry_after is not None):
-        return True
-    return has_secondary_rate_limit_message(response.body)

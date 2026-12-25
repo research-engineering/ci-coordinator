@@ -65,6 +65,7 @@ type PreparedWebhookOutcome = (
 class PreparedWebhookIngestion:
     provenance: WebhookProvenance
     outcome: PreparedWebhookOutcome
+    repository_owner_id: int | None = None
 
 
 type WebhookPreparationResult = PreparedWebhookIngestion | IngestionRejection
@@ -118,6 +119,7 @@ def prepare_trusted_webhook_ingestion(
     return PreparedWebhookIngestion(
         provenance=provenance,
         outcome=normalize_event(payload, common, profile),
+        repository_owner_id=common.repository_owner_id,
     )
 
 

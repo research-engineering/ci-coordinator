@@ -52,6 +52,7 @@ active_items(lane) <= 1
 active_history_items <= |L| = 4
 item_deadline = item_start + 45 seconds, in one monotonic clock domain
 progress in {applied, recovered} -> yield, then consider the next item
+capacity_reached -> yield; the refused archive or scan is already deferred
 busy -> jittered wait of 100-500 ms, never longer than the idle wait
 other outcome or own deadline expiry -> bounded idle wait
 stop observed -> no new item
@@ -61,9 +62,10 @@ stop observed -> no new item
 as a sibling lane that commits its own claim or result. Such a lock lasts for one
 short transaction, so the full idle wait would only slow an import that has work.
 An empty queue still returns `none_due` and waits for the whole interval.
+`capacity_blocked`, which means that only full archives had due work, waits too.
 
 The idle wait uses the already admitted reconciliation interval, but is local
-to the idle lane. It is interruptible by shutdown. The existing 20-second
+to the idle lane. It is interruptible by shutdown. The 35-second
 authorization/provider deadline stays inside the item deadline; neither timer
 is renewed by a retry. Both scopes cancel the same task, so the effective child
 deadline is the minimum of the remaining item deadline and its own deadline;

@@ -253,7 +253,6 @@ async def _selected_record_and_guard(
         request,
         identity,
         PlanIssuanceContext(
-            _REPOSITORY,
             verified,
             authorization,
             execution_projection=execution_projection,

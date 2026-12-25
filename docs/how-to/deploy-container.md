@@ -160,6 +160,16 @@ GitHub reviewer OAuth, deployment-owned Keycloak, and the GitHub Actions token i
 Readiness remains false when a required JWKS retrieval cannot traverse that
 route.
 
+The service trusts only the certificate authorities in its
+[own bundle](../features/runtime-base-qualification.md#trust-store). It ignores
+`SSL_CERT_FILE` and `SSL_CERT_DIR` for GitHub, Keycloak and the token issuer. An
+earlier version followed them on Linux, so check before an upgrade that no
+connection depends on an authority that only these variables add.
+
+A bundle mounted at `/etc/ssl/certs/ca-certificates.crt` must be a PEM file that UID
+10001 can read. Otherwise the process exits with code 2 and
+`runtime_dependencies_unavailable`, the code of every invalid runtime dependency.
+
 The image build and the running service are separate network-authority phases.
 On a builder without direct egress, supply Docker's predefined `HTTP_PROXY` and
 `HTTPS_PROXY` build arguments through the deployment-owned builder policy. The
@@ -286,6 +296,11 @@ curl --disable --fail-with-body http://127.0.0.1:3000/readyz
 curl --disable --fail-with-body http://127.0.0.1:3000/workbench
 ```
 
+The listener opens only after startup. Allow an external startup probe at least
+`CI_COORDINATOR_RECONCILIATION_STARTUP_TIMEOUT_SECONDS` plus 15 seconds, besides the
+time of the process start: preparations may take these 15 seconds before the first
+reconciliation round, for example while Keycloak is unavailable.
+
 Liveness proves only process responsiveness. Readiness becomes successful only
 after database attestation, verification of the retained audit ledger, JWKS
 availability, and one complete reconciliation round. A new process verifies the
@@ -296,6 +311,34 @@ not declare every schema capability that this build requires, for example after
 a skipped or failed migration, or when an older image runs after a migration
 that removed one of its capabilities. The public readiness body intentionally
 does not identify the failed dependency.
+
+With Keycloak enabled, also check that the realm is usable. A successful startup and
+readiness do not prove it: plans, webhooks and break-glass controls do not need
+Keycloak, so the service starts and stays ready without it.
+
+```sh
+curl --disable --silent --show-error --output /dev/null \
+  --write-out '%{http_code} %{redirect_url}\n' \
+  http://127.0.0.1:3000/api/v1/auth/keycloak/start
+```
+
+The check passes only when both conditions hold:
+
+1. The result is `302` and the authorization URL of the configured realm.
+2. For one minute after this check, the log contains no new `unexpected_failure`
+   event with stage `identity_provider_prepare`.
+
+A `302` proves only that the service loaded the discovery document of the realm. If
+the events continue after it, the service cannot load the signing keys of the realm,
+or the realm publishes no RS256 signing key that the service accepts. Users then reach
+the Keycloak page, but their return to the service fails. `503` means that Keycloak is
+unavailable or that its realm does not match the settings, and the log repeats the
+same event.
+
+The service tries again 30 seconds after each failure, so sign-in starts to work
+without a restart when Keycloak returns. If the events continue while Keycloak is
+available, correct the issuer, the realm, its signing keys or the network route, and
+restart after a change of settings.
 
 Keep `/metrics` on a restricted observability network even though connected
 runtime also requires its distinct bearer. Authenticate configuration and
@@ -378,7 +421,9 @@ non-selected state; do not treat process readiness as omission authority.
 
 ## 7. Connect A Target Repository
 
-Install the GitHub App only on the admitted repositories. Configure the exact
+Install the GitHub App only on the admitted repositories, and
+[limit the served repositories](configure-provider-identity.md#limit-the-served-repositories)
+so that an installation elsewhere cannot add records here. Configure the exact
 permissions below; `Metadata: read` is GitHub's automatic minimum, and every
 additional permission is justified by an owned read or event.
 
@@ -404,7 +449,8 @@ provider-write capability.
 
 GitHub also delivers `installation`, `installation_repositories` and
 `github_app_authorization` to every App, and an App cannot unsubscribe from them.
-The service answers these with `200` and reason `unsupported_event`; they do not
+The service answers these with `200` and reason `unsupported_event`, or
+`repository_not_admitted` when the served repositories are limited; they do not
 change registrations.
 
 The matrix follows GitHub's endpoint and webhook contracts for
@@ -472,7 +518,9 @@ cannot substitute for its identity and role checks. The exact
 GitHub webhook and Actions plan endpoints must instead be reachable from their
 provider callers without an interactive redirect or source-IP policy that
 excludes GitHub. They remain fail-closed behind their application-owned HMAC
-and GitHub Actions OIDC admission respectively. The reverse proxy must preserve
+and GitHub Actions OIDC admission respectively. Both prove the origin of a request;
+the [served repositories](configure-provider-identity.md#limit-the-served-repositories)
+decide whether this deployment answers it. The reverse proxy must preserve
 the request body and the `X-GitHub-*`, `X-Hub-Signature-256`, and
 `Authorization` headers exactly. Preserve browser `Cookie`, `Origin` and
 `X-CSRF-Token`, the admitted `Content-Type`, and exact callback query values;

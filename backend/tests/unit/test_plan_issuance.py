@@ -718,9 +718,7 @@ def test_signed_full_ci_names_the_planner_reason_without_its_text(
         SignedPlanIssuer(store=InMemoryIssuanceStore(), signer=signer).issue(
             _plan_request(),
             _trusted_identity(),
-            PlanIssuanceContext(
-                RepositoryBinding(100, 200, "example-org", "ci-coordinator"), verified, None
-            ),
+            PlanIssuanceContext(verified, None),
         )
     )
 
@@ -750,9 +748,7 @@ def test_signed_issuer_rejects_identity_mismatch_before_effects(
 ) -> None:
     request = _plan_request()
     identity = _trusted_identity()
-    context = PlanIssuanceContext(
-        RepositoryBinding(100, 200, "example-org", "ci-coordinator"), None, None
-    )
+    context = PlanIssuanceContext(None, None)
     signer = SignedPlanSigner(
         key_id="test-key",
         private_key_pem=Ed25519PrivateKey.generate().private_bytes(
@@ -843,7 +839,6 @@ def test_signed_issuance_is_idempotent_and_payload_tampering_fails(ttl_seconds: 
         execution_sha=EXECUTION_SHA,
     )
     context = PlanIssuanceContext(
-        RepositoryBinding(100, 200, "example-org", "ci-coordinator"),
         verified,
         _admission(verified, identity),
         execution_projection=make_execution_projection(verified, now=NOW),
@@ -1145,13 +1140,11 @@ def test_issuance_binds_a_selected_plan_to_the_request_epoch_and_enforcement_mod
         NOW,
         execution_sha=EXECUTION_SHA,
     )
-    repository = RepositoryBinding(100, 200, "example-org", "ci-coordinator")
     selected = asyncio.run(
         issuer.issue(
             request,
             identity,
             PlanIssuanceContext(
-                repository,
                 verified,
                 _admission(verified, identity),
                 execution_projection=make_execution_projection(verified, now=NOW),
@@ -1164,22 +1157,18 @@ def test_issuance_binds_a_selected_plan_to_the_request_epoch_and_enforcement_mod
             replace(request, head_sha="c" * 40),
             identity,
             PlanIssuanceContext(
-                repository,
                 verified,
                 _admission(verified, identity),
                 execution_projection=make_execution_projection(verified, now=NOW),
             ),
         )
     )
-    disabled = asyncio.run(
-        issuer.issue(request, identity, PlanIssuanceContext(repository, verified, None))
-    )
+    disabled = asyncio.run(issuer.issue(request, identity, PlanIssuanceContext(verified, None)))
     forced = asyncio.run(
         SignedPlanIssuer(store=InMemoryIssuanceStore(), signer=signer).issue(
             request,
             identity,
             PlanIssuanceContext(
-                repository,
                 verified,
                 _admission(verified, identity),
                 forced_fallback_reason="operator_override",
@@ -1260,7 +1249,6 @@ def test_execution_projection_must_bind_the_exact_verified_plan() -> None:
 
     with pytest.raises(ValueError, match="must bind"):
         PlanIssuanceContext(
-            RepositoryBinding(100, 200, "example-org", "ci-coordinator"),
             other_verified,
             None,
             execution_projection=make_execution_projection(verified, now=NOW),
@@ -1326,7 +1314,6 @@ def test_production_authority_bounds_expiry_and_revalidation_falls_back(
             request,
             identity,
             PlanIssuanceContext(
-                RepositoryBinding(100, 200, "example-org", "ci-coordinator"),
                 verified,
                 authorization,
                 execution_projection=execution_projection,
@@ -1356,7 +1343,6 @@ def test_production_authority_bounds_expiry_and_revalidation_falls_back(
             request,
             identity,
             PlanIssuanceContext(
-                RepositoryBinding(100, 200, "example-org", "ci-coordinator"),
                 verified,
                 rotated_authorization,
                 execution_projection=execution_projection,
@@ -1368,7 +1354,6 @@ def test_production_authority_bounds_expiry_and_revalidation_falls_back(
             request,
             identity,
             PlanIssuanceContext(
-                RepositoryBinding(100, 200, "example-org", "ci-coordinator"),
                 verified,
                 authorization,
                 execution_projection=execution_projection,
@@ -1450,7 +1435,6 @@ def _selected_issuance() -> Callable[[PlanRequest], IssuanceResult]:
                 request,
                 identity,
                 PlanIssuanceContext(
-                    RepositoryBinding(100, 200, "example-org", "ci-coordinator"),
                     verified,
                     authorization,
                     execution_projection=projection,

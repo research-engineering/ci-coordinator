@@ -168,8 +168,30 @@ def test_busy_pause_is_jittered_within_its_bounds(monkeypatch: pytest.MonkeyPatc
     assert pauses == [0.1, 0.5] and bounds == [401, 401]
 
 
+async def test_a_refused_item_does_not_delay_the_next_repository_of_its_lane() -> None:
+    calls = dict.fromkeys(HISTORY_WORK_LANES, 0)
+    served = asyncio.Event()
+
+    async def collect(lane: HistoryWorkLane, abort: asyncio.Event) -> HistoryItemOutcome:
+        calls[lane] += 1
+        if lane != "recent" or calls[lane] > 3:
+            return "none_due"
+        if calls[lane] < 3:
+            return "capacity_reached"
+        served.set()
+        return "applied"
+
+    worker = _worker(collect)
+    async with asyncio.timeout(3):
+        await worker.start()
+        try:
+            await served.wait()
+        finally:
+            assert await worker.stop()
+
+
 @pytest.mark.parametrize(
-    "outcome", ["none_due", "capacity_reached", "claim_lost", "store_unavailable"]
+    "outcome", ["none_due", "capacity_blocked", "claim_lost", "store_unavailable"]
 )
 async def test_nonprogress_waits_without_busy_polling_and_stop_interrupts_idle(
     outcome: HistoryItemOutcome,
@@ -357,7 +379,7 @@ async def test_stop_before_start_is_terminal_and_creates_no_task() -> None:
     "outcome",
     [
         "none_due",
-        "capacity_reached",
+        "capacity_blocked",
         "claim_lost",
         "store_unavailable",
         "aborted",

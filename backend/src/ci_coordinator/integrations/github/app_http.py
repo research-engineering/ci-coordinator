@@ -14,6 +14,7 @@ from ci_coordinator.integrations.github.app_transport_profile import (
     GITHUB_MAXIMUM_RESPONSE_BODY_BYTES,
     GITHUB_REQUEST_TIMEOUT_SECONDS,
 )
+from ci_coordinator.integrations.outbound_tls import outbound_tls_trust
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +49,7 @@ class _GitHubAppHttpClient:
             transport=transport,
             proxy=outbound_proxy_url,
             trust_env=False,
-            verify=True,
+            verify=outbound_tls_trust(),
         )
 
     async def exchange(

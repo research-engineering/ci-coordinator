@@ -42,7 +42,10 @@ In the intended organization's developer settings, follow GitHub's
 
 1. Select the deployment-owned App name/homepage and installation audience.
    Enable the webhook at the URL above, keep SSL verification enabled, and
-   provision a separate webhook secret.
+   provision a separate webhook secret. Any GitHub account can install a public
+   App, and GitHub signs the events of every installation with this same secret, so
+   a public App also needs the [repository admission](#limit-the-served-repositories)
+   below.
 2. Select the read permissions and event subscriptions for the intended
    capabilities from the
    [deployment permission table](deploy-container.md#7-connect-a-target-repository).
@@ -163,6 +166,30 @@ values as admitted by the runtime. App-wide inventory and App scope mode are
 explicit alternatives in [installation discovery](discover-installed-organizations.md),
 not automatic onboarding defaults or substitutes for role checks.
 
+### Limit The Served Repositories
+
+The scope allowlist authorizes console commands, not provider traffic. Until
+`CI_COORDINATOR_REPOSITORY_OWNER_ALLOWLIST` is present, the service records the
+webhook deliveries of every repository on which the App is installed. It also signs
+a FullCI plan for every repository whose workflow identity passes the
+`CI_COORDINATOR_OIDC_ALLOWED_*` lists; if those name only a reusable workflow in a
+public repository, any repository on GitHub can call it. The service then logs
+`repository_admission_unrestricted` once at startup. Set it in every deployment:
+
+- an empty value admits exactly the pairs in
+  `CI_COORDINATOR_CONTROL_PLANE_SCOPE_ALLOWLIST`;
+- a comma-separated list of numeric GitHub account ids additionally admits every
+  repository of those organizations or users. App scope mode with an empty scope
+  allowlist needs at least one. Read an id with `gh api users/ACCOUNT --jq .id`; it
+  is not the installation id.
+
+Before you set it, compare it with the repositories that use the service. GitHub
+still receives `200` for the deliveries of any other repository, but they are
+answered as ignored with reason `repository_not_admitted` and are not recorded. Its
+plan requests get `403`, and its workflow runs FullCI. After the restart, watch
+`ci_coordinator_webhook_unadmitted_deliveries_total` and
+`ci_coordinator_invalid_oidc_total{reason="repository_not_admitted"}`.
+
 For optional machine API access, create a separate confidential workload client
 with service accounts/client credentials, no browser flow, and only the required
 API client roles. Its access token must include audience `ci-coordinator-admin-api`,
@@ -175,7 +202,7 @@ token is sent as bearer; never send the workload client secret to the coordinato
 
 ## 5. Validate The Connected Path
 
-After the [deployment health/readiness checks](deploy-container.md#5-probe-and-admit-the-instance),
+After the [deployment health, readiness and sign-in checks](deploy-container.md#5-probe-and-admit-the-instance),
 open `/workbench`, complete Keycloak sign-in, and inspect `/api/v1/auth/session`
 for the intended actor, roles and expiry. Confirm the authorized repository is
 visible and a different, ungranted scope remains denied. Complete

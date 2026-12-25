@@ -24,6 +24,7 @@ from ci_coordinator.identity_admission.oidc_header import (
 )
 from ci_coordinator.identity_admission.oidc_verifier import ActionsOidcJwkSet, verify_actions_oidc
 from ci_coordinator.identity_admission.rejection import RejectedIdentity
+from ci_coordinator.identity_admission.repository_admission import RepositoryAdmission
 from ci_coordinator.identity_admission.webhook_signature import (
     TrustedWebhook,
     has_canonical_webhook_signature,
@@ -44,6 +45,7 @@ __all__ = [
     "JwksUnavailable",
     "RejectedActionsOidcHeader",
     "RejectedIdentity",
+    "RepositoryAdmission",
     "TrustedActionsRun",
     "TrustedWebhook",
     "admit_actions_oidc_header",

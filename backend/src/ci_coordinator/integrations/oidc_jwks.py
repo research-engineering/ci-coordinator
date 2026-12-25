@@ -14,6 +14,7 @@ from ci_coordinator.identity_admission.jwks_contracts import (
 )
 from ci_coordinator.identity_admission.jwks_provider import CachingJwksProvider
 from ci_coordinator.identity_admission.oidc_verifier import ActionsOidcJwkSet
+from ci_coordinator.integrations.outbound_tls import outbound_tls_trust
 from ci_coordinator.kernel import MonotonicClock
 
 GITHUB_ACTIONS_JWKS_URI = "https://token.actions.githubusercontent.com/.well-known/jwks"
@@ -50,7 +51,7 @@ class HttpxJwksTransport:
             transport=transport,
             proxy=outbound_proxy_url,
             trust_env=False,
-            verify=True,
+            verify=outbound_tls_trust(),
         )
         self._timeout_seconds = timeout_seconds
         self._maximum_response_bytes = maximum_response_bytes

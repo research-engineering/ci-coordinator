@@ -2,15 +2,27 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
+import json
+import logging
 import traceback
+from collections.abc import Callable, Mapping
 from dataclasses import fields, replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from io import StringIO
+from itertools import product
 from pathlib import Path
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, Never, cast
 from unittest.mock import Mock
 
 import jwt
 import pytest
+from anyio import to_process
+from app import test_capacity_planning as capacity_fixture
+from app import test_dynamic_plan_service as planning_fixture
+from app.test_candidate_planning import _active_epoch
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 from cryptography.hazmat.primitives.serialization import (
     BestAvailableEncryption,
@@ -18,7 +30,11 @@ from cryptography.hazmat.primitives.serialization import (
     NoEncryption,
     PrivateFormat,
 )
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from httpx2 import ASGITransport, AsyncClient, Response
 from jwt.algorithms import RSAAlgorithm
+from package_b_support import make_execution_projection
 from production_admission_support import (
     ARTIFACT_DIGEST,
     PRODUCTION_KEY_ID,
@@ -35,6 +51,7 @@ from ci_coordinator.api.http.plan_authentication import RequestBoundActionsOidcA
 from ci_coordinator.app import (
     DurablePlanningOverrideResolver,
     DurableReconciliationRegistrar,
+    DynamicPlanCommand,
     DynamicPlanService,
     ReconciliationRoundService,
 )
@@ -56,23 +73,37 @@ from ci_coordinator.config_control import RepositoryScope
 from ci_coordinator.config_control.contracts import ScopeAuthorizer
 from ci_coordinator.control_plane_identity import MachineIdentityService
 from ci_coordinator.control_plane_identity.activity_query import ActivityReadService
+from ci_coordinator.github_ingestion import (
+    DeliveryClaimed,
+    DeliveryIdempotencyResult,
+    DurableWorkflowObservation,
+)
+from ci_coordinator.github_ingestion.ports import PreparedDeliveryClaim
 from ci_coordinator.identity_admission import (
     ActionsOidcJwkSet,
     JwksProvider,
+    RepositoryAdmission,
     TrustedActionsRun,
 )
 from ci_coordinator.identity_admission import (
     is_workflow_path_identity as identity_workflow_path_is_admitted,
 )
+from ci_coordinator.integrations import outbound_tls
 from ci_coordinator.integrations.github import GitHubReviewerProviderAdapter
+from ci_coordinator.integrations.github.ci_economics_provider import GitHubCiEconomicsProvider
 from ci_coordinator.integrations.github.ci_economics_sources import GitHubCiEconomicsSources
 from ci_coordinator.integrations.github.ci_history_provider import GitHubHistoryProvider
+from ci_coordinator.integrations.github.installation_pauses import (
+    GitHubInstallationPauses,
+    ScheduledGitHubTransportFactory,
+)
 from ci_coordinator.integrations.github.repository_membership import GitHubRepositoryAccess
 from ci_coordinator.kernel import Clock, FixedClock, SystemClock
 from ci_coordinator.observability import (
     MaintenanceOperationName,
     RuntimeDiagnosticObserver,
     RuntimeMetrics,
+    StructuredEventLogger,
 )
 from ci_coordinator.operator_controls import OperatorOverrideService
 from ci_coordinator.operator_controls.auth import (
@@ -111,8 +142,19 @@ from ci_coordinator.persistence.schema_capabilities import (
     control_plane_identity_state_requirements,
     workbench_read_requirements,
 )
-from ci_coordinator.plan_issuance import PlanRequest, SignedPlanSigner
-from ci_coordinator.production_admission import ProductionAdmissionGrant, ProductionScopeSubject
+from ci_coordinator.plan_issuance import (
+    InMemoryIssuanceStore,
+    IssuanceSaveResult,
+    IssuedPlanRecord,
+    PlanRequest,
+    SignedPlanSigner,
+)
+from ci_coordinator.production_admission import (
+    ProductionAdmissionGrant,
+    ProductionIssuanceGuard,
+    ProductionScopeSubject,
+)
+from ci_coordinator.production_admission.request_authority import PreparedProductionAuthority
 from ci_coordinator.runtime import composition as runtime_composition
 from ci_coordinator.runtime import control_plane_composition as runtime_control_plane_composition
 from ci_coordinator.runtime.activity import ActivityCleanup
@@ -268,6 +310,9 @@ def test_observation_composes_background_membership_and_independent_bounds(
     monkeypatch.setattr(runtime_composition, "BoundedMaintenanceOperation", capture_bounded)
     # noinspection PyUnresolvedReferences
     monkeypatch.setattr(runtime_composition, "HistoryCollectionWorker", worker_factory)
+    reconciliation_poller = Mock(wraps=ReconciliationRoundService)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "ReconciliationRoundService", reconciliation_poller)
     factory = Mock(wraps=create_app)
     # noinspection PyUnresolvedReferences
     monkeypatch.setattr(runtime_composition, "create_app", factory)
@@ -329,7 +374,27 @@ def test_observation_composes_background_membership_and_independent_bounds(
     assert routes.ci_history_read.use_case._authorizer is administration._authorizer
     assert routes.ci_history_analytics.use_case._authorizer is administration._authorizer
     assert type(history_collection._attempts) is GitHubHistoryProvider
+    assert type(history_collection._access) is GitHubRepositoryAccess
     assert history_collection._access is observed["repository_access"]
+    pauses = history_collection._pauses
+    assert type(pauses) is GitHubInstallationPauses
+    assert resources.github is not None and resources.github._installation_pauses is pauses
+    provider = observed["provider"]
+    assert type(provider) is GitHubCiEconomicsSources
+    assert type(history_collection._discovery) is GitHubCiEconomicsSources
+    economics = bounded["ci_economics_collection"][1]
+    assert type(economics) is CiEconomicsCollectionService
+    assert type(economics._provider) is GitHubCiEconomicsProvider
+    assert reconciliation_poller.call_args.kwargs["poller"] is economics._provider._observer
+    for scheduled in (
+        provider._transport_factory,
+        history_collection._discovery._transport_factory,
+        history_collection._attempts._transport_factory,
+        history_collection._access._inventory._transport_factory,
+        economics._provider._observer._transport_factory,
+    ):
+        assert type(scheduled) is ScheduledGitHubTransportFactory
+        assert scheduled._pauses is pauses and scheduled._factory is resources.github
     assert history_collection._metrics is observed["metrics"]
     assert set(bounded) == {
         "activity_cleanup",
@@ -597,6 +662,7 @@ def test_oidc_claim_namespaces_flow_from_settings_through_composition_to_authent
         allowed_workflow_paths: tuple[str, ...] = (),
         allowed_job_workflow_paths: tuple[str, ...] = (),
         runtime_metrics: RuntimeMetrics | None = None,
+        repository_admission: RepositoryAdmission | None = None,
     ) -> RequestBoundActionsOidcAuthenticator:
         authenticator = authenticator_type(
             jwks_provider=jwks_provider,
@@ -607,6 +673,7 @@ def test_oidc_claim_namespaces_flow_from_settings_through_composition_to_authent
             allowed_workflow_paths=allowed_workflow_paths,
             allowed_job_workflow_paths=allowed_job_workflow_paths,
             runtime_metrics=runtime_metrics,
+            repository_admission=repository_admission,
         )
         authenticators.append(authenticator)
         return authenticator
@@ -743,6 +810,132 @@ def test_plan_and_report_routes_keep_workflow_authority_and_distinct_audiences(
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "planning_override",
+        "active_config_epoch",
+        "candidate_context",
+        "production_preauthorization",
+        "capacity_inputs",
+        "runner_snapshot",
+        "capacity_projection",
+        "production_authorization",
+        "reconciliation_registration",
+    ],
+)
+def test_every_planning_diagnostic_carries_the_identity_of_its_response(
+    monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    output = StringIO()
+    sink = logging.Logger("planning-identity-test")
+    sink.addHandler(logging.StreamHandler(output))
+    factory = Mock(wraps=create_app)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "create_app", factory)
+    monkeypatch.setattr(
+        runtime_composition,
+        "runtime_event_logger",
+        lambda observe: StructuredEventLogger(sink, observe_failure=observe),
+    )
+    app, resources = runtime_composition.compose_non_enforcing_dependencies(
+        _non_enforcing_settings()
+    )
+    service = factory.call_args.args[0].plan.use_case
+    assert type(service) is DynamicPlanService
+
+    def fail_now(*_: object, **__: object) -> Never:
+        raise LookupError("private planning detail")
+
+    async def fail(*_: object, **__: object) -> Never:
+        fail_now()
+
+    identity = replace(planning_fixture._identity(), workflow_sha=capacity_fixture.WORKFLOW_SHA)
+
+    async def authenticate(*_: object) -> TrustedActionsRun:
+        return identity
+
+    async def admit_candidate(*_: object) -> PreparedProductionAuthority:
+        return PreparedProductionAuthority(_production_grant(), None)
+
+    verified = planning_fixture._verified_plan()
+    projection = make_execution_projection(verified, free_slots=2, now=planning_fixture.NOW)
+    candidates, capacity = cast(Any, service._candidates), cast(Any, service._capacity)
+    collaborators: dict[str, object] = {
+        "_overrides": None,
+        "_active_epochs": planning_fixture._ActiveEpochs(_active_epoch()),
+        "_candidates": planning_fixture._Candidates(verified),
+        "_enforcement_authority": planning_fixture._authority(verified, identity=identity),
+        "_capacity": planning_fixture._Capacity(planning_fixture._planning(projection)),
+        "_reconciliation": planning_fixture._Reconciliation(True),
+        "_issuer": planning_fixture._RecordingIssuer(),
+    }
+    if stage == "planning_override":
+        collaborators["_overrides"] = SimpleNamespace(resolve=fail)
+    elif stage == "active_config_epoch":
+        collaborators["_active_epochs"] = SimpleNamespace(load_active=fail)
+    elif stage == "candidate_context":
+        candidates._contexts = SimpleNamespace(load=fail)
+        collaborators["_candidates"] = candidates
+    elif stage == "production_preauthorization":
+        collaborators["_enforcement_authority"] = SimpleNamespace(prepare=fail)
+    elif stage == "capacity_projection":
+        collaborators["_capacity"] = SimpleNamespace(project=fail)
+    elif stage in {"capacity_inputs", "runner_snapshot"}:
+        sharded = capacity_fixture._verified_plan()
+        collaborators["_candidates"] = planning_fixture._Candidates(sharded)
+        collaborators["_enforcement_authority"] = SimpleNamespace(prepare=admit_candidate)
+        capacity._inputs = capacity_fixture.StaticInputs(capacity_fixture._trusted_inputs(sharded))
+        broken = "_inputs" if stage == "capacity_inputs" else "_snapshots"
+        setattr(capacity, broken, SimpleNamespace(load=fail, capture=fail))
+        collaborators["_capacity"] = capacity
+    elif stage == "production_authorization":
+        monkeypatch.setattr(PreparedProductionAuthority, "authorize", fail_now)
+    else:
+        collaborators["_reconciliation"] = SimpleNamespace(register=fail)
+    for name, collaborator in collaborators.items():
+        monkeypatch.setattr(service, name, collaborator)
+    monkeypatch.setattr(RequestBoundActionsOidcAuthenticator, "authenticate", authenticate)
+
+    async def exercise() -> list[str]:
+        request = planning_fixture._request()
+        try:
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="https://example.test"
+            ) as client:
+                responses = [
+                    await client.post(
+                        "/api/v1/dynamic-ci/plan",
+                        json=request.identity_mapping(),
+                        headers={"authorization": "Bearer token"},
+                    )
+                    for _ in range(2)
+                ]
+            assert resources.diagnostics is not None
+            resources.diagnostics.unexpected_failure("reconciliation_round", LookupError())
+            assert [response.status_code for response in responses] == [503, 503]
+            return [response.headers["x-correlation-id"] for response in responses]
+        finally:
+            await resources.aclose()
+
+    first, second = asyncio.run(exercise())
+    rows = [json.loads(line) for line in output.getvalue().splitlines()]
+    failures = [
+        (row["stage"], row["exceptionType"], row["correlationId"])
+        for row in rows
+        if row["event"] == "unexpected_failure"
+    ]
+    assert first != second
+    assert failures[:2] == [(stage, "LookupError", first), (stage, "LookupError", second)]
+    assert [name for name, *_ in failures[2:]] == ["reconciliation_round"]
+    assert failures[2][2] not in {first, second}
+    assert [row["correlationId"] for row in rows if row["event"] == "http_request_completed"] == [
+        first,
+        second,
+    ]
+    assert "private planning detail" not in output.getvalue()
+
+
 def test_configured_identity_limits_reach_browser_and_machine_policies() -> None:
     settings = _non_enforcing_settings(control_plane_identity=True)
     assert settings.control_plane_identity is not None
@@ -830,6 +1023,212 @@ def test_production_receipt_must_outlive_one_request_and_its_issued_plan(
         runtime_composition.compose_enforcing_dependencies(settings)
 
 
+_APP_SCOPE_MODE = {
+    "CI_COORDINATOR_CONTROL_PLANE_SCOPE_ALLOWLIST": "",
+    "CI_COORDINATOR_CONTROL_PLANE_INVENTORY_MODE": "app",
+    "CI_COORDINATOR_CONTROL_PLANE_SCOPE_MODE": "app",
+}
+_OWNERS = "CI_COORDINATOR_REPOSITORY_OWNER_ALLOWLIST"
+_REQUESTER_PATH = "example/shared/.github/workflows/plan-request.yml"
+_REPOSITORY_ADMISSIONS = {
+    "restricted-unset": {},
+    "app-unset": _APP_SCOPE_MODE,
+    "restricted-scopes": {_OWNERS: ""},
+    "restricted-scopes-and-owner": {_OWNERS: "900"},
+    "app-owner": {**_APP_SCOPE_MODE, _OWNERS: "900"},
+}
+
+
+@pytest.mark.parametrize(
+    ("admission", "admitted_repositories"),
+    [
+        ("restricted-unset", {"listed", "owned", "foreign"}),
+        ("app-unset", {"listed", "owned", "foreign"}),
+        ("restricted-scopes", {"listed"}),
+        ("restricted-scopes-and-owner", {"listed", "owned"}),
+        ("app-owner", {"owned"}),
+    ],
+)
+def test_only_admitted_repositories_reach_the_delivery_store(
+    monkeypatch: pytest.MonkeyPatch,
+    admission: str,
+    admitted_repositories: set[str],
+) -> None:
+    commits, app, metrics, close = _composed_webhook_runtime(monkeypatch, admission)
+    repositories = {"listed": (100, 200, 901), "owned": (101, 201, 900), "foreign": (100, 202, 902)}
+    client = TestClient(app)
+    events = ("push", "pull_request", "workflow_run", "issues")
+    for event_name, (name, identity) in product(events, repositories.items()):
+        before = len(commits)
+        response = _deliver(client, event_name, _webhook_body(event_name, *identity))
+        assert response.status_code == 200
+        assert len(commits) == before + (name in admitted_repositories), (event_name, name)
+        if name not in admitted_repositories:
+            assert response.json() == {
+                "ok": True,
+                "duplicate": False,
+                "ignored": True,
+                "reason": "repository_not_admitted",
+            }
+    close()
+    unadmitted = prometheus_samples(metrics)[
+        ("ci_coordinator_webhook_unadmitted_deliveries_total", ())
+    ]
+    assert unadmitted == len(events) * (len(repositories) - len(admitted_repositories))
+
+
+@pytest.mark.parametrize(
+    "requester",
+    [
+        {"CI_COORDINATOR_OIDC_ALLOWED_JOB_WORKFLOW_REFS": f"{_REQUESTER_PATH}@refs/heads/main"},
+        {"CI_COORDINATOR_OIDC_ALLOWED_JOB_WORKFLOW_PATHS": _REQUESTER_PATH},
+    ],
+    ids=["refs", "paths"],
+)
+@pytest.mark.parametrize(
+    ("admission", "admitted_repositories"),
+    [
+        ("restricted-unset", {"listed", "owned", "foreign", "foreign-installation"}),
+        ("restricted-scopes", {"listed"}),
+        ("app-owner", {"owned"}),
+    ],
+)
+def test_only_admitted_repositories_receive_a_plan_through_a_shared_requester(
+    monkeypatch: pytest.MonkeyPatch,
+    requester: Mapping[str, str],
+    admission: str,
+    admitted_repositories: set[str],
+) -> None:
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    consulted: list[int] = []
+    saved: list[int] = []
+
+    class Jwks:
+        def __init__(self, *_: object, **__: object) -> None:
+            return None
+
+        async def get_key_set(self, _: str) -> ActionsOidcJwkSet:
+            return _oidc_key_set(private_key)
+
+        async def aclose(self) -> None:
+            return None
+
+    class Store(InMemoryIssuanceStore):
+        def __init__(self, _: object) -> None:
+            super().__init__()
+
+        async def save(
+            self, attempted: IssuedPlanRecord, guard: ProductionIssuanceGuard | None = None
+        ) -> IssuanceSaveResult:
+            saved.append(attempted.envelope.payload.repository.repository_id)
+            return await super().save(attempted, guard)
+
+    class NothingStored:
+        def __init__(self, *_: object) -> None:
+            return None
+
+        async def load_active(self, scope: RepositoryScope) -> None:
+            consulted.append(scope.repository_id)
+
+        async def resolve(self, command: DynamicPlanCommand) -> None:
+            consulted.append(command.request.repository_id)
+
+    factory = Mock(wraps=create_app)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", Jwks)
+    monkeypatch.setattr(runtime_composition, "TransactionalIssuanceStore", Store)
+    monkeypatch.setattr(runtime_composition, "TransactionalConfigEpochResolver", NothingStored)
+    monkeypatch.setattr(runtime_composition, "DurablePlanningOverrideResolver", NothingStored)
+    monkeypatch.setattr(runtime_composition, "create_app", factory)
+    app, resources = runtime_composition.compose_non_enforcing_dependencies(
+        _non_enforcing_settings(
+            overrides={
+                "CI_COORDINATOR_OIDC_ALLOWED_WORKFLOW_REFS": "",
+                "CI_COORDINATOR_OIDC_ALLOWED_JOB_WORKFLOW_REFS": "",
+                **requester,
+                **_REPOSITORY_ADMISSIONS[admission],
+            }
+        )
+    )
+    client = TestClient(app)
+    callers = {
+        "listed": (100, 200, 901),
+        "owned": (101, 201, 900),
+        "foreign": (999, 202, 902),
+        "foreign-installation": (100, 203, 902),
+    }
+    for name, (installation_id, repository_id, owner_id) in callers.items():
+        plan_request = replace(
+            _oidc_plan_request(), installation_id=installation_id, repository_id=repository_id
+        )
+        token = _oidc_token(
+            private_key,
+            plan_request,
+            job_workflow_ref=f"{_REQUESTER_PATH}@refs/heads/main",
+            owner_id=owner_id,
+        )
+        response = client.post(
+            "/api/v1/dynamic-ci/plan",
+            json=plan_request.identity_mapping(),
+            headers={"authorization": f"Bearer {token}"},
+        )
+        admitted = name in admitted_repositories
+        assert response.status_code == (200 if admitted else 403), name
+        # A refused repository reaches neither the planning reads nor the signed plan store.
+        assert (repository_id in consulted) is admitted, name
+        assert (repository_id in saved) is admitted, name
+        if not admitted:
+            assert response.json() == {"code": "forbidden"}
+    asyncio.run(resources.aclose())
+    rejections = prometheus_samples(factory.call_args.args[0].observability.metrics)[
+        ("ci_coordinator_invalid_oidc_total", (("reason", "repository_not_admitted"),))
+    ]
+    assert rejections == len(callers) - len(admitted_repositories)
+
+
+@pytest.mark.parametrize("admission", ["restricted-unset", "app-owner"])
+def test_events_without_a_repository_are_recorded_only_without_admission_except_ping(
+    monkeypatch: pytest.MonkeyPatch, admission: str
+) -> None:
+    commits, app, _, close = _composed_webhook_runtime(monkeypatch, admission)
+    client = TestClient(app)
+
+    lifecycle = _deliver(client, "installation", {"action": "created", "installation": {"id": 5}})
+    assert (lifecycle.status_code, len(commits)) == (200, int(admission == "restricted-unset"))
+    assert lifecycle.json()["reason"] == (
+        "unsupported_event" if admission == "restricted-unset" else "repository_not_admitted"
+    )
+    commits.clear()
+    ping = _deliver(client, "ping", {"zen": "bounded", "hook_id": 7, "hook": {"id": 7}})
+    assert (ping.status_code, ping.json()["reason"], len(commits)) == (200, "ignored_webhook", 1)
+    close()
+
+
+@pytest.mark.parametrize("admission", list(_REPOSITORY_ADMISSIONS))
+def test_startup_warns_once_only_while_repository_admission_is_unset(
+    monkeypatch: pytest.MonkeyPatch, admission: str
+) -> None:
+    output = StringIO()
+    sink = logging.Logger("repository-admission-test", logging.INFO)
+    sink.addHandler(logging.StreamHandler(output))
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(
+        runtime_composition, "runtime_event_logger", lambda _: StructuredEventLogger(sink)
+    )
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(
+        _non_enforcing_settings(overrides=_REPOSITORY_ADMISSIONS[admission])
+    )
+    asyncio.run(resources.aclose())
+
+    events = [json.loads(line) for line in output.getvalue().splitlines()]
+    warnings = [
+        (event["level"], event["setting"])
+        for event in events
+        if event["event"] == "repository_admission_unrestricted"
+    ]
+    assert warnings == ([("WARNING", _OWNERS)] if admission.endswith("unset") else [])
+
+
 @pytest.mark.parametrize("unsupported_algorithm", (False, True))
 def test_non_enforcing_runtime_rejects_invalid_cryptographic_material_without_leaking_it(
     unsupported_algorithm: bool,
@@ -884,6 +1283,25 @@ def test_unusable_private_keys_are_a_documented_composition_rejection(
 
     assert key_pem.splitlines()[1] not in "".join(traceback.format_exception(captured.value))
     assert compose_runtime_application(settings) == RuntimeCompositionRejection(
+        "runtime_dependencies_unavailable",
+        ("runtime_configuration",),
+    )
+
+
+def test_unusable_certificate_bundle_is_a_documented_composition_rejection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bundle = tmp_path / "ca-certificates.crt"
+    bundle.touch()
+    monkeypatch.setattr(outbound_tls, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(outbound_tls, "_LINUX_CA_FILES", (str(bundle),))
+    outbound_tls.outbound_tls_trust.cache_clear()
+    try:
+        result = compose_runtime_application(_non_enforcing_settings())
+    finally:
+        outbound_tls.outbound_tls_trust.cache_clear()
+
+    assert result == RuntimeCompositionRejection(
         "runtime_dependencies_unavailable",
         ("runtime_configuration",),
     )
@@ -950,6 +1368,25 @@ def test_configured_limits_reach_the_objects_that_enforce_them(
     readiness = routes.observability.readiness
     assert type(readiness) is RuntimeReadiness
     assert readiness._required_probes == (("oidc_jwks", resources.jwks),)
+    assert resources.diagnostics is routes.observability.diagnostics
+
+
+@pytest.mark.parametrize(("request_timeout_seconds", "wait"), [(20, 4), (3, 1.5)])
+def test_webhook_admission_starts_with_the_service_and_waits_within_its_deadline(
+    monkeypatch: pytest.MonkeyPatch, request_timeout_seconds: int, wait: float
+) -> None:
+    factory = Mock(wraps=create_app)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "create_app", factory)
+    _, resources = runtime_composition.compose_non_enforcing_dependencies(
+        replace(_non_enforcing_settings(), request_timeout_seconds=request_timeout_seconds)
+    )
+    asyncio.run(resources.aclose())
+
+    webhook = factory.call_args.args[0].webhook
+    assert type(webhook.webhook_ingress) is ProcessWebhookAdmission
+    assert webhook.webhook_ingress._maximum_wait_seconds == wait
+    assert [item for item in resources.additional_resources if item is webhook.webhook_ingress]
 
 
 def test_connected_composition_routes_github_and_jwks_through_one_proxy_snapshot(
@@ -1538,6 +1975,7 @@ def _non_enforcing_settings(
     outbound_proxy_url: str | None = None,
     control_plane_identity: bool = False,
     public_origin: str = "https://coordinator.example.test",
+    overrides: Mapping[str, str] | None = None,
 ) -> NonEnforcingRuntimeSettings:
     github_key = github_private_key or _private_key_pem(rsa.generate_private_key(65537, 2048))
     signing_key = _private_key_pem(ed25519.Ed25519PrivateKey.generate())
@@ -1588,6 +2026,7 @@ def _non_enforcing_settings(
                 "CI_COORDINATOR_GITHUB_APP_CLIENT_SECRET": "r" * 32,
             }
         )
+    mapping.update(overrides or {})
     result = admit_runtime_settings(mapping)
     assert isinstance(result, NonEnforcingRuntimeSettings)
     return result
@@ -1611,6 +2050,93 @@ def _production_grant() -> ProductionAdmissionGrant:
         _production_subject(),
         now=datetime(2026, 7, 17, 12, tzinfo=UTC),
     ).grant
+
+
+def _composed_webhook_runtime(
+    monkeypatch: pytest.MonkeyPatch, admission: str
+) -> tuple[list[PreparedDeliveryClaim], FastAPI, RuntimeMetrics, Callable[[], None]]:
+    commits: list[PreparedDeliveryClaim] = []
+
+    class Store:
+        def __init__(self, _: object) -> None:
+            return None
+
+        async def commit(
+            self, claim: PreparedDeliveryClaim, _: DurableWorkflowObservation | None
+        ) -> DeliveryIdempotencyResult:
+            commits.append(claim)
+            return DeliveryClaimed(claim.key)
+
+    async def inline(function: Callable[..., object], *arguments: object, **_: object) -> object:
+        return function(*arguments)
+
+    factory = Mock(wraps=create_app)
+    # noinspection PyUnresolvedReferences
+    monkeypatch.setattr(runtime_composition, "TransactionalWebhookIngestionStore", Store)
+    monkeypatch.setattr(runtime_composition, "create_app", factory)
+    monkeypatch.setattr(to_process, "run_sync", inline)
+    app, resources = runtime_composition.compose_non_enforcing_dependencies(
+        _non_enforcing_settings(overrides=_REPOSITORY_ADMISSIONS[admission])
+    )
+    metrics = factory.call_args.args[0].observability.metrics
+    return commits, app, metrics, lambda: asyncio.run(resources.aclose())
+
+
+def _webhook_body(
+    event_name: str, installation_id: int, repository_id: int, owner_id: int
+) -> dict[str, object]:
+    sha = f"{repository_id:040x}"
+    event: dict[str, dict[str, object]] = {
+        "push": {"ref": "refs/heads/main", "before": "a" * 40, "after": sha, "deleted": False},
+        "pull_request": {
+            "action": "labeled",
+            "number": 5,
+            "pull_request": {"base": {"sha": "a" * 40}, "head": {"sha": sha}},
+        },
+        "workflow_run": {
+            "action": "completed",
+            "workflow_run": {
+                "id": 7,
+                "run_attempt": 1,
+                "name": "CI",
+                "path": ".github/workflows/ci.yml",
+                "head_sha": sha,
+                "head_branch": "main",
+                "event": "push",
+                "workflow_id": 5,
+                "status": "completed",
+                "conclusion": "success",
+                "created_at": "2026-07-17T12:00:00Z",
+                "run_started_at": "2026-07-17T12:00:00Z",
+                "updated_at": "2026-07-17T12:01:00Z",
+            },
+        },
+        "issues": {"action": "opened", "issue": {"number": 5}},
+    }
+    return {
+        "installation": {"id": installation_id},
+        "repository": {
+            "id": repository_id,
+            "name": "repository",
+            "owner": {"login": "example", "id": owner_id},
+        },
+        **event[event_name],
+    }
+
+
+def _deliver(client: TestClient, event_name: str, payload: Mapping[str, object]) -> Response:
+    body = json.dumps(payload).encode()
+    signature = hmac.new(b"w" * 32, body, sha256).hexdigest()
+    return client.post(
+        "/webhooks/github",
+        content=body,
+        headers={
+            "content-type": "application/json",
+            "x-github-event": event_name,
+            "x-github-delivery": sha256(event_name.encode() + body).hexdigest(),
+            "x-hub-signature-256": f"sha256={signature}",
+        },
+    )
 
 
 def _private_key_pem(key: rsa.RSAPrivateKey | ed25519.Ed25519PrivateKey) -> str:
@@ -1657,6 +2183,7 @@ def _oidc_token(
     job_workflow_ref: str,
     workflow_ref: str = "workflow-a",
     audience: str = "ci-coordinator",
+    owner_id: int = 901,
 ) -> str:
     now = datetime.now(UTC)
     return jwt.encode(
@@ -1667,6 +2194,7 @@ def _oidc_token(
             "nbf": int((now - timedelta(minutes=1)).timestamp()),
             "repository": f"{request.owner}/{request.repository}",
             "repository_id": str(request.repository_id),
+            "repository_owner_id": str(owner_id),
             "ref": request.ref,
             "run_id": str(request.workflow_run_id),
             "run_attempt": str(request.run_attempt),

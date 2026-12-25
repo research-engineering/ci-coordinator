@@ -23,6 +23,7 @@ from ci_coordinator.ci_economics.history_ports import (
     HistoryCollectionStore,
     HistoryDeferral,
     HistoryTransition,
+    ProviderPauses,
 )
 from ci_coordinator.ci_economics.history_rechecks import HistoryRecheckClaim
 from ci_coordinator.ci_economics.history_scan import HistoryClaim, HistoryScanLane
@@ -36,16 +37,29 @@ from ci_coordinator.operator_controls.auth import (
     RepositoryAccessUnavailable,
 )
 
-HISTORY_PROVIDER_DEADLINE_SECONDS: Final = 20
+# One request may use its whole ten-second limit and still leave time to read smaller pages.
+HISTORY_PROVIDER_DEADLINE_SECONDS: Final = 35
+HISTORY_REFUSED_ARCHIVE_SECONDS: Final = 60
 type HistoryLane = Literal["backfill", "recent", "repair"]
 HISTORY_LANES: Final[tuple[HistoryLane, ...]] = ("backfill", "recent", "repair")
 type HistoryWorkLane = HistoryLane | Literal["discovery"]
 HISTORY_WORK_LANES: Final[tuple[HistoryWorkLane, ...]] = (*HISTORY_LANES, "discovery")
 type HistoryItemOutcome = (
     HistoryTransition
-    | Literal["aborted", "busy", "none_due", "recovered", "store_unavailable", "unexpected_error"]
+    | Literal[
+        "aborted",
+        "busy",
+        "capacity_blocked",
+        "none_due",
+        "recovered",
+        "store_unavailable",
+        "unexpected_error",
+    ]
 )
-type _ReadFailure = Literal["aborted", "access_unavailable", "timed_out", "provider_unavailable"]
+type _ReadFailure = Literal[
+    "aborted", "access_unavailable", "timed_out", "provider_unavailable", "rate_limited"
+]
+_QUOTA_AMBIGUOUS: Final = frozenset({"access_unavailable", "timed_out", "provider_unavailable"})
 
 
 class CiHistoryCollectionService:
@@ -59,6 +73,7 @@ class CiHistoryCollectionService:
         worker_id: str,
         metrics: RuntimeMetrics,
         diagnostics: RuntimeDiagnosticObserver | None = None,
+        provider_pauses: ProviderPauses | None = None,
     ) -> None:
         validate_observation_worker_id(worker_id)
         self._store = store
@@ -68,6 +83,8 @@ class CiHistoryCollectionService:
         self._worker_id = worker_id
         self._metrics = metrics
         self._diagnostics = diagnostics
+        self._pauses = provider_pauses
+        self._refused_archives: dict[RepositoryScope, float] = {}
 
     async def run(self, abort_signal: asyncio.Event) -> tuple[HistoryItemOutcome, ...]:
         async with asyncio.TaskGroup() as group:
@@ -101,13 +118,17 @@ class CiHistoryCollectionService:
         if abort.is_set():
             return "aborted"
         with self._metrics.ci_history_stage(lane, "claim"):
-            work = await self._store.claim_history(worker_id=self._worker_id, lane=lane)
+            work = await self._store.claim_history(
+                worker_id=self._worker_id,
+                lane=lane,
+                paused_installations=self._paused_installations(),
+            )
         if abort.is_set():
             return "aborted"
         if work is None:
             return "none_due"
-        if work == "busy":
-            return "busy"
+        if isinstance(work, str):
+            return _unclaimed(work)
         dataset, claim = work
         if (
             type(dataset) is not HistoryDataset
@@ -174,6 +195,10 @@ class CiHistoryCollectionService:
             result = ProviderAttemptDeferred("provider_malformed")
         self._observe_provider(lane, result)
         with self._metrics.ci_history_stage(lane, "completion"):
+            if result == "rate_limited":
+                return await self._store.postpone_history(
+                    claim, wait_seconds=self._provider_wait(claim.state.scope) or 1
+                )
             if isinstance(result, str | ProviderAttemptDeferred):
                 reason = result.reason if isinstance(result, ProviderAttemptDeferred) else result
                 return await self._store.defer_history(claim, _deferral(reason))
@@ -201,13 +226,18 @@ class CiHistoryCollectionService:
         if abort.is_set():
             return "aborted"
         with self._metrics.ci_history_stage(lane, "claim"):
-            claim = await self._store.claim_recheck(worker_id=self._worker_id, source=lane)
+            claim = await self._store.claim_recheck(
+                worker_id=self._worker_id,
+                source=lane,
+                paused_installations=self._paused_installations(),
+                refused_archives=self._current_refused_archives(),
+            )
         if abort.is_set():
             return "aborted"
         if claim is None:
             return "none_due"
         if isinstance(claim, str):
-            return claim
+            return _unclaimed(claim)
         if (
             type(claim) is not HistoryRecheckClaim
             or claim.state.lease is None
@@ -223,25 +253,44 @@ class CiHistoryCollectionService:
             return "aborted"
         self._observe_provider(lane, result)
         with self._metrics.ci_history_stage(lane, "completion"):
-            observation = _unpack_attempt_observation(result)
-            if observation is not None:
-                statistics, detail = observation
-                admitted_detail = _admit_detail_sidecar(statistics, detail)
-                if admitted_detail is None:
-                    return await self._store.record_recheck_statistics(claim, statistics)
-                return await self._store.record_recheck_statistics(
-                    claim, statistics, detail=admitted_detail
-                )
-            if isinstance(result, ArchivedAttemptStatistics):
-                return await self._store.record_recheck_statistics(claim, result)
-            if (
-                isinstance(result, ProviderAttemptDeferred)
-                and result.reason == "provider_not_terminal"
-            ):
-                return await self._store.wait_for_history_attempt(claim)
-            return await self._store.record_recheck_failure(
-                claim, missing=isinstance(result, HistoryAttemptNotFound)
+            outcome = await self._complete_recheck(claim, result)
+        if outcome == "capacity_reached":
+            # The other due runs of this archive would most likely be read in vain as well.
+            self._refused_archives[hint.cursor.scope] = (
+                asyncio.get_running_loop().time() + HISTORY_REFUSED_ARCHIVE_SECONDS
             )
+        return outcome
+
+    async def _complete_recheck(
+        self, claim: HistoryRecheckClaim, result: HistoryAttemptResult | _ReadFailure
+    ) -> HistoryTransition:
+        if result == "rate_limited":
+            return await self._store.postpone_history_attempt(
+                claim, wait_seconds=self._provider_wait(claim.state.hint.cursor.scope) or 1
+            )
+        observation = _unpack_attempt_observation(result)
+        if observation is not None:
+            statistics, detail = observation
+            admitted_detail = _admit_detail_sidecar(statistics, detail)
+            if admitted_detail is None:
+                return await self._store.record_recheck_statistics(claim, statistics)
+            return await self._store.record_recheck_statistics(
+                claim, statistics, detail=admitted_detail
+            )
+        if isinstance(result, ArchivedAttemptStatistics):
+            return await self._store.record_recheck_statistics(claim, result)
+        if isinstance(result, ProviderAttemptDeferred) and result.reason == "provider_not_terminal":
+            return await self._store.wait_for_history_attempt(claim)
+        return await self._store.record_recheck_failure(
+            claim, missing=isinstance(result, HistoryAttemptNotFound)
+        )
+
+    def _current_refused_archives(self) -> frozenset[RepositoryScope]:
+        now = asyncio.get_running_loop().time()
+        self._refused_archives = {
+            scope: until for scope, until in self._refused_archives.items() if until > now
+        }
+        return frozenset(self._refused_archives)
 
     async def _read_attempt(
         self,
@@ -284,7 +333,31 @@ class CiHistoryCollectionService:
                 return ProviderAttemptDeferred("provider_binding_mismatch")
         return result
 
+    def _paused_installations(self) -> frozenset[int]:
+        return frozenset() if self._pauses is None else self._pauses.paused_installations()
+
+    def _provider_wait(self, scope: RepositoryScope) -> int | None:
+        return None if self._pauses is None else self._pauses.wait_seconds(scope.installation_id)
+
     async def _read[T](
+        self,
+        lane: HistoryWorkLane,
+        scope: RepositoryScope,
+        operation: Callable[[], Awaitable[T]],
+        abort: asyncio.Event,
+    ) -> T | _ReadFailure:
+        """Read under one deadline; a failure during a provider wait belongs to the wait."""
+        result = await self._read_before_deadline(lane, scope, operation, abort)
+        failure = result.reason if isinstance(result, ProviderAttemptDeferred) else result
+        if (
+            isinstance(failure, str)
+            and failure in _QUOTA_AMBIGUOUS
+            and self._provider_wait(scope) is not None
+        ):
+            return "rate_limited"
+        return result
+
+    async def _read_before_deadline[T](
         self,
         lane: HistoryWorkLane,
         scope: RepositoryScope,
@@ -324,6 +397,13 @@ class CiHistoryCollectionService:
         else:
             outcome = str(result)
         self._metrics.ci_history_provider_result(lane, outcome)
+
+
+def _unclaimed(
+    reason: Literal["recovered", "capacity_reached", "busy"],
+) -> HistoryItemOutcome:
+    # Nothing was read: only full archives have due work. A refused read differs.
+    return "capacity_blocked" if reason == "capacity_reached" else reason
 
 
 def _unpack_attempt_observation(

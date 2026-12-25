@@ -15,6 +15,7 @@ MAX_HISTORY_WAITING_REPAIR_OCCUPANCY: Final = 96
 MAX_HISTORY_RECHECK_ACQUISITIONS: Final = 3
 HISTORY_RECHECK_BACKOFF_SECONDS: Final = 60
 MAX_HISTORY_RECHECK_JITTER_SECONDS: Final = 60
+MAX_HISTORY_PROVIDER_WAIT_SECONDS: Final = 3_600
 type HistoryRecheckSource = Literal["recent", "repair"]
 type HistoryRecheckOutcome = Literal[
     "recorded", "unavailable", "deferred", "retry_exhausted", "capacity_reached", "waiting"
@@ -250,6 +251,7 @@ def finish_history_recheck(
     now: datetime,
     outcome: Literal["recorded", "unavailable", "deferred", "capacity_reached", "waiting"],
     jitter_seconds: int = 0,
+    wait_seconds: int | None = None,
 ) -> HistoryRecheckTransition | None:
     if outcome not in {"recorded", "unavailable", "deferred", "capacity_reached", "waiting"}:
         raise ValueError("unsupported history recheck completion")
@@ -258,6 +260,12 @@ def finish_history_recheck(
         or not 0 <= jitter_seconds <= MAX_HISTORY_RECHECK_JITTER_SECONDS
     ):
         raise ValueError("history recheck jitter exceeds its bound")
+    if wait_seconds is not None and (
+        outcome != "waiting"
+        or type(wait_seconds) is not int
+        or not 1 <= wait_seconds <= MAX_HISTORY_PROVIDER_WAIT_SECONDS
+    ):
+        raise ValueError("only a waiting recheck admits one bounded provider wait")
     now = utc_time(now)
     if (
         not current_history_recheck(dataset, state, claim, now)
@@ -272,7 +280,11 @@ def finish_history_recheck(
                 lease=None,
                 acquisition_count=state.acquisition_count - 1,
                 next_attempt_at=now
-                + timedelta(seconds=HISTORY_RECHECK_BACKOFF_SECONDS + jitter_seconds),
+                + timedelta(
+                    seconds=HISTORY_RECHECK_BACKOFF_SECONDS + jitter_seconds
+                    if wait_seconds is None
+                    else wait_seconds
+                ),
             ),
             outcome,
         )

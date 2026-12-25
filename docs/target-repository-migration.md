@@ -109,6 +109,8 @@ Platform administration must provide:
   scope;
 - plan-signing key custody and a distributed public verification key;
 - an OIDC audience and exact workflow-ref allowlist;
+- a [limit on the served repositories](how-to/configure-provider-identity.md#limit-the-served-repositories)
+  that covers this repository;
 - readiness, metrics collection, alert ownership, and bounded rollback.
 
 Exit proof: the deployed artifact reports ready, the exact schema and principal

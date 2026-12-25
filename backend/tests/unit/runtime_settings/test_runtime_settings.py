@@ -593,6 +593,80 @@ def test_enforcing_inventory_never_bootstraps_without_command_scopes(
     assert result.field_name == "CI_COORDINATOR_CONTROL_PLANE_SCOPE_ALLOWLIST"
 
 
+@pytest.mark.parametrize("runtime_mode", ["non_enforcing", "enforcing"])
+@pytest.mark.parametrize(
+    ("value", "admitted"),
+    [
+        (None, None),
+        ("", frozenset[int]()),
+        ("9007199254740991, 7", frozenset({7, 9_007_199_254_740_991})),
+        (",".join(str(value) for value in range(1, 1025)), frozenset(range(1, 1025))),
+    ],
+    ids=["absent", "empty", "two", "maximum"],
+)
+def test_repository_owner_allowlist_distinguishes_absence_from_an_empty_grant(
+    runtime_mode: str, value: str | None, admitted: frozenset[int] | None
+) -> None:
+    mapping = _non_enforcing_mapping() if runtime_mode == "non_enforcing" else _enforcing_mapping()
+    if value is not None:
+        mapping["CI_COORDINATOR_REPOSITORY_OWNER_ALLOWLIST"] = value
+
+    result = admit_runtime_settings(mapping)
+
+    assert isinstance(result, NonEnforcingRuntimeSettings | EnforcingRuntimeSettings)
+    assert result.repository_owner_allowlist == admitted
+    count = redacted_settings_projection(result).repository_owner_count
+    assert count == (None if admitted is None else len(admitted))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        " ",
+        "0",
+        "-1",
+        "01",
+        "+1",
+        "1.0",
+        "example",
+        "1:2",
+        "1,",
+        "1,1",
+        "9007199254740992",
+        "\u0661",
+        ",".join(str(value) for value in range(1, 1026)),
+    ],
+)
+def test_invalid_repository_owner_allowlist_is_rejected_by_name(value: str) -> None:
+    mapping = _non_enforcing_mapping()
+    mapping["CI_COORDINATOR_REPOSITORY_OWNER_ALLOWLIST"] = value
+
+    assert admit_runtime_settings(mapping) == RuntimeSettingsRejection(
+        "invalid_setting_value", "CI_COORDINATOR_REPOSITORY_OWNER_ALLOWLIST"
+    )
+
+
+@pytest.mark.parametrize(("value", "admitted"), [("", False), ("7", True)])
+def test_repository_admission_must_be_able_to_admit_a_repository(
+    value: str, admitted: bool
+) -> None:
+    mapping = _non_enforcing_mapping()
+    mapping["CI_COORDINATOR_CONTROL_PLANE_INVENTORY_MODE"] = "app"
+    mapping["CI_COORDINATOR_CONTROL_PLANE_SCOPE_ALLOWLIST"] = ""
+    mapping["CI_COORDINATOR_REPOSITORY_OWNER_ALLOWLIST"] = value
+
+    result = admit_runtime_settings(mapping)
+
+    if admitted:
+        assert isinstance(result, NonEnforcingRuntimeSettings)
+        with pytest.raises(ValueError, match="at least one repository"):
+            replace(result, repository_owner_allowlist=frozenset())
+    else:
+        assert result == RuntimeSettingsRejection(
+            "invalid_setting_value", "CI_COORDINATOR_REPOSITORY_OWNER_ALLOWLIST"
+        )
+
+
 @pytest.mark.parametrize("profile_id", ["A" * 64, "a" * 63, "g" * 64])
 def test_non_enforcing_mode_requires_a_canonical_rollout_profile_id(
     profile_id: str,

@@ -464,6 +464,11 @@ stay inside one statement; fresh ACL/schema admission and transaction fencing ar
 unchanged. Native plan evidence and post-deployment throughput measurements are
 separate obligations, not a claim that burst capacity is already qualified.
 
+Until this design is qualified, one worker verifies deliveries one at a time behind
+a [bounded and timed queue](docs/architecture/modules/api-http.md#4-input-completeness-rules).
+The queue absorbs ordinary bursts of one push; it is not durable, not fair between
+repositories and not a capacity claim, so the obligations below stay open.
+
 1. Measure the complete arrival population: webhook deliveries per run/job,
    bursts across installations/repositories, payload distributions, retries,
    backfill, foreground API requests and provider limits. Derive explicit

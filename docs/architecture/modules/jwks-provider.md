@@ -62,12 +62,13 @@ before materializing more than the byte bound. The provider rechecks response
 status, content type, JSON object shape, `keys` array, and public-RSA JWK
 admission before caching anything.
 
-Environment isolation means `trust_env=False`, not a requirement for direct
-network egress. Runtime composition may supply the single canonical
-credential-free outbound proxy URL admitted by `runtime_settings`; the fixed
-HTTPS endpoint, TLS verification, redirect prohibition, timeout, byte bounds,
-and response admission remain unchanged. A custom test transport and the live
-proxy are mutually exclusive.
+Environment isolation means `trust_env=False` and the shared
+[explicit certificate trust](../cross-cutting/security-and-oidc.md#51-outbound-proxy-trust),
+not a requirement for direct network egress. Runtime composition may supply the
+single canonical credential-free outbound proxy URL admitted by
+`runtime_settings`; the fixed HTTPS endpoint, TLS verification, redirect
+prohibition, timeout, byte bounds, and response admission remain unchanged. A
+custom test transport and the live proxy are mutually exclusive.
 
 The key array is bounded before entry admission. For each object entry, the
 provider retains only `alg`, `e`, optional `key_ops`, `kid`, `kty`, `n`, and

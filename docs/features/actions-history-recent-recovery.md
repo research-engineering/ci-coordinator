@@ -45,10 +45,31 @@ discovery lane begins at `T`, captured in the same configuration transaction.
 Its interval and page remain frozen throughout a cycle, independently from
 backfill. Every completed cycle records its exact `completed_through` frontier.
 
-The initial recovery profile schedules another cycle after60 seconds with a
-300-second overlap. These named bounds are a conservative starting policy,
-not measured optimality or a guarantee about GitHub visibility latency.
-Revisit them after measuring API budget, source visibility and freshness.
+The recovery profile schedules another cycle after 300 seconds with a 300-second
+overlap. A cycle that finds no run doubles the time that it covered, up to
+1,200 seconds; the next found run restores 300 seconds. The covered time follows
+from the two frontiers, so no idle counter is stored.
+
+```text
+Interval = 300 s                                       if the cycle found a run
+Interval = clamp(2 * (Through - PreviousThrough), 300 s, 1,200 s)     otherwise
+```
+
+One cycle of an idle archive spends three requests of the installation quota: a
+page of the repository list, the repository and the list of runs. The list page
+is read again for every operation, because repository access is never cached. The
+former 60-second interval therefore spent about 170 requests an hour on each idle
+archive, and a few dozen archives could use the whole quota. With these bounds
+the idle archives of one installation, up to the service limit of 256, spend at
+most a quarter of its hourly quota when the installation sees no more than those
+repositories. An installation that sees many more repositories reads more list
+pages for each cycle, so this share is not a bound for it.
+
+The price is latency for a lost webhook only: discovery finds such a run within
+one cycle, at most 1,200 seconds plus the worker's idle wait. Verified workflow
+events still enter the recheck queue directly. An App without workflow events
+depends on this interval alone. These named bounds are measured against a
+simulated GitHub, not against its real latency or visibility.
 
 ```text
 NextCycleEnd = floor_to_second(trusted database time)
@@ -180,6 +201,8 @@ remain part of the same owner change.
 - Verify pause/resume catch-up, A-to-B-to-A selection, rescan, generation change,
   concurrent workers and lease expiry after a held SQL lock. Old claims cannot
   update either lane or the other lane's state.
+- Hold up to 256 idle archives of one installation under a quarter of its hourly
+  quota, and still find a run whose webhook was lost within one idle cycle.
 - Preserve a frozen interval over restart and delays longer than seven days;
   reject foreign/malformed pages and retain all accessible saturated pages.
 - While at most three quarters of the queue limit are occupied, a run remains

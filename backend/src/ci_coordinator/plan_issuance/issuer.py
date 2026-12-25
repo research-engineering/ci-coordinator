@@ -44,15 +44,12 @@ _UNKNOWN_PATHS_REASON = "unknown changed paths: "
 
 @dataclass(frozen=True, slots=True)
 class PlanIssuanceContext:
-    repository: RepositoryBinding
     verified_plan: VerifiedPlan | None
     production_admission: AuthorizedProductionAdmission | None
     forced_fallback_reason: str | None = None
     execution_projection: TrustedExecutionProjection | None = None
 
     def __post_init__(self) -> None:
-        if type(self.repository) is not RepositoryBinding:
-            raise TypeError("issuance context requires an exact repository binding")
         if self.verified_plan is not None and type(self.verified_plan) is not VerifiedPlan:
             raise TypeError("issuance context requires an exact verified plan or none")
         if self.production_admission is not None and (
@@ -90,8 +87,6 @@ class SignedPlanIssuer:
         binding_error = bind_trusted_identity(request, identity)
         if binding_error is not None:
             return IssuanceRejected(binding_error)
-        if context.repository != _repository(request):
-            return IssuanceRejected("plan_repository_not_configured")
         payload = _payload(request, identity, context)
         not_after = (
             context.production_admission.not_after
@@ -104,7 +99,6 @@ class SignedPlanIssuer:
             fallback = _fallback_payload(
                 request,
                 identity,
-                context.repository,
                 "production_admission_expired",
             )
             envelope = self._signer.sign(fallback)
@@ -128,7 +122,6 @@ class SignedPlanIssuer:
             payload = _fallback_payload(
                 request,
                 identity,
-                context.repository,
                 "production_revalidation_failed",
             )
             envelope = self._signer.sign(payload)
@@ -164,12 +157,11 @@ def _payload(
         or context.execution_projection is None
     ):
         reason = _fallback_reason(context, verified)
-        return _fallback_payload(request, identity, context.repository, reason)
+        return _fallback_payload(request, identity, reason)
     if not _plan_binds_request(verified, request):
         return _fallback_payload(
             request,
             identity,
-            context.repository,
             "verified_plan_request_mismatch",
         )
     if not context.production_admission.binds(
@@ -184,14 +176,13 @@ def _payload(
         return _fallback_payload(
             request,
             identity,
-            context.repository,
             "production_admission_mismatch",
         )
     execution = SelectedExecution.project(verified, context.execution_projection)
     return SignedPlanPayload(
         schema_version=SIGNED_PLAN_PAYLOAD_SCHEMA_VERSION,
         plan_id=verified.execution_plan_id,
-        repository=context.repository,
+        repository=_repository(request),
         request=request,
         authenticated_run=_authenticated_run(identity),
         verified_plan_id=verified.execution_plan_id,
@@ -228,14 +219,13 @@ def _planner_reason_code(reason: str) -> str:
 def _fallback_payload(
     request: PlanRequest,
     identity: TrustedActionsRun,
-    repository: RepositoryBinding,
     reason: str,
 ) -> SignedPlanPayload:
     return SignedPlanPayload(
         schema_version=SIGNED_PLAN_PAYLOAD_SCHEMA_VERSION,
         plan_id="fallback_plan_"
         + hash_object({"request": request.identity_mapping(), "reason": reason})[:32],
-        repository=repository,
+        repository=_repository(request),
         request=request,
         authenticated_run=_authenticated_run(identity),
         verified_plan_id=None,

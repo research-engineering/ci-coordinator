@@ -232,8 +232,8 @@ and one verification. The route then applies the profile-owned raw-body maximum
 before signature verification, preserves the received bytes and duplicate header
 field-lines, rejects any `Content-Encoding`, and admits only the exact JSON
 media contract. Signature verification, body hashing, strict JSON parsing,
-event-family binding, and normalization execute in one cancellable no-queue
-worker process per backend process. The runtime worker composes
+event-family binding, and normalization execute in one cancellable worker process
+per backend process, one delivery at a time. The runtime worker composes
 `identity_admission` with the capability-owned `github_ingestion`
 preparation function; the HTTP boundary owns only the immutable ingress command
 and result port, and no application pass-through owns the same call. Its
@@ -242,6 +242,31 @@ invalid trust input is `401`, body-limit failure is `413`, delivery conflict is
 `409`, busy or unavailable admission is `503`, and an unexpected route failure
 is `500`. A webhook failure never adopts the dynamic plan route's response
 schema.
+
+One push makes GitHub send many deliveries at almost the same time, and GitHub does
+not repeat a refused one. An admitted delivery may therefore wait for the worker in
+arrival order. This queue holds at most 32 deliveries, and the wait for the worker ends
+after half of the route deadline, so the other half remains for admission and the
+commit. A delivery over either bound is refused as `busy`. The runtime starts the
+worker before the application serves requests, because a cold start can take longer
+than that wait. At most 8 deliveries commit at once, so a longer queue does not take
+more database connections than before. A prepared delivery has left the queue; if all
+8 commits are in use, it waits for one of them until the route deadline.
+
+Waiting deliveries hold their body permits. The webhook lane therefore admits 48
+requests instead of the common 8, which is more than the queue, the worker and the
+running commits hold together. While commits keep up with the worker, an overflow of
+the queue thus reaches the admission and is counted there. With a slow store, the
+deliveries that wait for a commit fill the lane instead. The full lane refuses new
+ones before the admission, and a delivery without a finished commit ends at the route
+deadline. Both answers are `503` without a refusal reason and appear only in the HTTP
+`5xx` count. They are not counted as `busy`, because `busy` alone does not raise
+`CIWebhookDeliveryUnavailable` and would hide the slow store.
+
+All webhook bodies together may retain at most the route maximum of 25 MiB; a body
+over this share is also refused before the admission. At the default process budget of
+32 MiB this leaves at least 7 MiB to plan requests and the other routes, whatever
+number of webhooks wait.
 
 The HMAC authenticates body bytes, not the delivery or event headers. Durable
 idempotency therefore admits the body hash as replay identity and uses delivery
@@ -265,7 +290,7 @@ listens, instead of being recorded here and marked as failed there.
 Every non-liveness HTTP route is inside one runtime-owned absolute deadline.
 Body-bearing routes additionally require an exact method-and-path byte maximum,
 a path-isolated no-queue body lane, and one process-wide weighted retained-body
-lease. A full path lane rejects before reading. The weighted lease starts at
+lease; a route policy can also cap its own part of that budget. A full path lane rejects before reading. The weighted lease starts at
 zero for both declared and absent lengths and grows atomically by each valid
 received increment before retention or copying. Invalid length headers and
 oversized declarations retain their pre-read 400/413 precedence. For received

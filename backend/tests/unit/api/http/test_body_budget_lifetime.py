@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Never
 
 import pytest
@@ -96,8 +97,11 @@ async def test_cancellation_preserves_ownership_until_unwind_and_refunds_both_pe
     restored.assert_response(204, b"")
 
 
+@pytest.mark.parametrize("route_share", (None, 8))
 @pytest.mark.parametrize("cause", ("disconnect", "receive-error", "downstream-error", "send-error"))
-async def test_disconnect_and_unexpected_errors_do_not_orphan_resources(cause: str) -> None:
+async def test_disconnect_and_unexpected_errors_do_not_orphan_resources(
+    cause: str, route_share: int | None
+) -> None:
     failing = True
     initial = BodyExchange((body_message(b"ab", more=True), {"type": "http.disconnect"}))
     complete = BodyExchange((body_message(b"12345678"),))
@@ -123,7 +127,7 @@ async def test_disconnect_and_unexpected_errors_do_not_orphan_resources(cause: s
 
     middleware = RequestBodyLimitMiddleware(
         downstream,
-        policies=(body_policy("/body"),),
+        policies=(replace(body_policy("/body"), maximum_retained_bytes=route_share),),
         max_concurrent_requests=1,
         maximum_retained_body_bytes=8,
     )

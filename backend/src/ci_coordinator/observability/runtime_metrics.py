@@ -213,6 +213,7 @@ _OIDC_REASONS: Final = frozenset(
         "ref_mismatch",
         "repository_id_mismatch",
         "repository_mismatch",
+        "repository_not_admitted",
         "run_identity_mismatch",
         "signature_invalid",
         "signing_key_invalid",
@@ -313,6 +314,7 @@ _HISTORY_ITEM_OUTCOMES: Final = frozenset(
         "applied",
         "claim_lost",
         "capacity_reached",
+        "capacity_blocked",
         "aborted",
         "busy",
         "none_due",
@@ -332,6 +334,7 @@ _HISTORY_PROVIDER_OUTCOMES: Final = frozenset(
         "unavailable_attempt",
         "access_unavailable",
         "timed_out",
+        "rate_limited",
         "provider_unavailable",
         "provider_binding_mismatch",
         "provider_malformed",
@@ -453,6 +456,11 @@ class RuntimeMetrics:
             "ci_coordinator_webhook_refusals_total",
             "GitHub webhook deliveries refused as unavailable by bounded reason.",
             ("reason",),
+            registry=prometheus,
+        )
+        self._webhook_unadmitted = Counter(
+            "ci_coordinator_webhook_unadmitted_deliveries_total",
+            "GitHub webhook deliveries ignored without a record by repository admission.",
             registry=prometheus,
         )
         self._config_activations = Counter(
@@ -712,6 +720,9 @@ class RuntimeMetrics:
 
     def webhook_refused(self, reason: str) -> None:
         self._safe_increment(self._webhook_refusals, _member(reason, set(_WEBHOOK_REFUSAL_REASONS)))
+
+    def webhook_unadmitted(self) -> None:
+        self._safe_increment(self._webhook_unadmitted)
 
     def config_activation(self, result: str) -> None:
         category = result if result in _CONFIG_ACTIVATION_RESULTS else "other"

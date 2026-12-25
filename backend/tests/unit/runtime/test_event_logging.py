@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import socket
 from collections.abc import Callable
 from io import StringIO
 from typing import Any, cast
@@ -201,6 +203,29 @@ def test_server_record_never_renders_exception_args_extras_or_cached_text(
     record.exc_info = None
     logging.getLogger("uvicorn.error").handle(record)
     assert json.loads(server_output.getvalue())["reason"] == "unclassified_server_event"
+
+
+def test_occupied_listener_address_is_named_by_its_exception_class(
+    server_output: StringIO,
+) -> None:
+    import uvicorn
+
+    async def app(scope: Any, _receive: Any, _send: Any) -> None:
+        raise AssertionError(scope)
+
+    event_logging.configure_runtime_server_logging()
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        address = occupied.getsockname()
+        config = uvicorn.Config(
+            app, host=address[0], port=address[1], lifespan="off", log_config=None, access_log=False
+        )
+        with pytest.raises(SystemExit):
+            asyncio.run(uvicorn.Server(config).serve())
+    rows = [json.loads(line) for line in server_output.getvalue().splitlines()]
+    assert [row["exceptionType"] for row in rows if row["level"] == "ERROR"] == ["OSError"]
+    assert str(address[1]) not in server_output.getvalue()
 
 
 @pytest.mark.parametrize(

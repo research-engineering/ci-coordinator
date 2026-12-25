@@ -35,7 +35,6 @@ from ci_coordinator.plan_issuance import (
     IssuanceResult,
     PlanIssuanceContext,
     PlanRequest,
-    RepositoryBinding,
     SelectedExecution,
     SignedProfileExecution,
 )
@@ -221,12 +220,6 @@ class DynamicPlanService:
             request,
             command.identity,
             PlanIssuanceContext(
-                repository=RepositoryBinding(
-                    installation_id=request.installation_id,
-                    repository_id=request.repository_id,
-                    owner=request.owner,
-                    repository=request.repository,
-                ),
                 verified_plan=verified_plan,
                 production_admission=self._reauthorize(
                     scope,
