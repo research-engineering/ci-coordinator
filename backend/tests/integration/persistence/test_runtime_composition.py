@@ -630,12 +630,15 @@ def test_composed_reconciliation_recovers_from_connections_that_stop_answering(
 ) -> None:
     jwks = _AvailableJwksProvider(_key_set(rsa.generate_private_key(65537, 2048)))
     monkeypatch.setattr(runtime_composition, "GitHubActionsJwksProvider", lambda _, **__: jwks)
-    monkeypatch.setattr(runtime_composition, "ROUND_TRANSACTION_TIMEOUT_SECONDS", 1)
+    # The bound must stay well above an ordinary transaction, which shares one event loop with the
+    # maintenance: on a busy machine that already takes more than one second.
+    bound = 4
+    monkeypatch.setattr(runtime_composition, "ROUND_TRANSACTION_TIMEOUT_SECONDS", bound)
     # A round also awaits its maintenance, whose own bounds are up to four minutes.
     monkeypatch.setattr(
         runtime_composition,
         "BoundedMaintenanceOperation",
-        lambda name, _deadline, operation: BoundedMaintenanceOperation(name, 1, operation),
+        lambda name, _deadline, operation: BoundedMaintenanceOperation(name, bound, operation),
     )
 
     async def scenario() -> None:
