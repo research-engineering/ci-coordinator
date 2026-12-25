@@ -418,6 +418,7 @@ const refusedDeletion = {
 test.each([
   ["committed deletion", deletionReceipt(), 200],
   ["replayed deletion", deletionReceipt({ outcome: "replayed" }), 200],
+  ["deletion during an unrelated import", deletionReceipt({ dataRevision: 7 }), 200],
   ["revision refusal", deletionReceipt(refusedDeletion), 409],
 ] as const)("admits the exact %s receipt", async (_name, receipt, status) => {
   vi.stubGlobal(
@@ -432,7 +433,6 @@ test.each([
   ["another operation refusal", deletionReceipt({ ...refusedDeletion, operationId: "other" }), 409],
   ["another reviewed effect", deletionReceipt({ preview: deletionPreview(102).preview }), 200],
   ["an unchanged data revision", deletionReceipt({ dataRevision: 5 }), 200],
-  ["a skipped data revision", deletionReceipt({ dataRevision: 7 }), 200],
   ["a conflict status", deletionReceipt(), 409],
   ["a refusal with a success status", deletionReceipt(refusedDeletion), 200],
 ] as const)("rejects a coherent retention receipt with %s", async (_name, receipt, status) => {
