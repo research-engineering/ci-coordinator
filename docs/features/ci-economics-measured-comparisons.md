@@ -587,6 +587,9 @@ it does not evict evidence or discard another source. Legacy rows are not
 deleted to fit the new quota, and this independent-source quota does not prove
 total legacy or organization-wide database capacity.
 
+[Repository observation](repository-observation.md#7-capacity-retention-and-cost)
+later raised the initial limit of 1,000 independent sources to 10,000.
+
 Independent registration holds a domain-separated, per-repository transaction
 lock across its bounded population check and insertion, reading database time
 after acquiring the lock. Equal sources replay without refreshing any timestamp;

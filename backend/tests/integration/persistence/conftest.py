@@ -23,7 +23,7 @@ from ci_coordinator.persistence.runtime_principal_access import (
 )
 
 POSTGRES_IMAGE = (
-    "postgres:18.6-trixie@sha256:86c951e05bf56c93d95d397747fb8820ac76cc3bedb78f43abd83eedbe3666ae"
+    "postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579"
 )
 ALEMBIC_CONFIG_PATH = Path(__file__).parents[3] / "alembic.ini"
 RUNTIME_ROLE = "ci_coordinator_runtime_test"

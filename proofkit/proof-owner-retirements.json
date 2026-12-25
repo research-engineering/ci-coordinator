@@ -486,6 +486,30 @@
       }
     },
     {
+      "transitionId": "ci-coordinator.unused-coordinator-check-helpers",
+      "baselineVariants": [
+        {
+          "bindingState": "bound",
+          "bindingSetSha256": "f31576b56a394034abfda8097edc57203bdf9645d623ebec54861fd386104d6f",
+          "affectedRequirementIds": [
+            "REQ-CI-RUNTIME-003"
+          ]
+        }
+      ],
+      "paths": [
+        "backend/src/ci_coordinator/integrations/github/checks_client.py",
+        "backend/src/ci_coordinator/reconciliation/check_summary.py"
+      ],
+      "disposition": {
+        "kind": "obsolete",
+        "authorityRefs": [
+          "REQ-CI-PROOFKIT-007",
+          "REQ-CI-RUNTIME-003"
+        ],
+        "rationale": "No component publishes a coordinator check, so the check summary and the check-run client had no production caller. Reconciliation classification, its observer and every native witness of the requirement remain bound; a future publisher needs its own admitted contract."
+      }
+    },
+    {
       "transitionId": "ci-coordinator.vendor-contained-runtime-repair-retirement",
       "baselineVariants": [
         {

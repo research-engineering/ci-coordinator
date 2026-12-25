@@ -194,6 +194,7 @@ function AdmittedRepositoryActivationControl({
         </div>
         <CurrentConfiguration
           active={expectedActive}
+          unproved="Current configuration is unproved."
           loading={snapshotLoading}
           onRefresh={onRefreshSnapshot}
         />
@@ -212,21 +213,12 @@ function AdmittedRepositoryActivationControl({
 
   return (
     <div className="proposal-activation-flow">
-      {!baselineReady ? (
-        <div className="proposal-activation-notice" role="status">
-          <span>A fresh active configuration read is required before a new command.</span>
-          <button
-            type="button"
-            className="icon-button"
-            onClick={onRefreshSnapshot}
-            title="Refresh active configuration"
-            aria-label="Refresh active configuration"
-            disabled={snapshotLoading}
-          >
-            <RefreshCw aria-hidden="true" />
-          </button>
-        </div>
-      ) : null}
+      <CurrentConfiguration
+        active={baselineReady ? expectedActive : undefined}
+        unproved="A fresh active configuration read is required before a new command."
+        loading={snapshotLoading}
+        onRefresh={onRefreshSnapshot}
+      />
       <div className="proposal-activation-step">
         <span className="proposal-activation-index">1</span>
         <div>
@@ -376,10 +368,12 @@ function hasRole(session: ControlPlaneSession, role: ControlPlaneRole): boolean 
 
 function CurrentConfiguration({
   active,
+  unproved,
   loading,
   onRefresh,
 }: {
   readonly active: ExpectedActiveEpoch | null | undefined;
+  readonly unproved: string;
   readonly loading: boolean;
   readonly onRefresh: () => void;
 }) {
@@ -387,7 +381,7 @@ function CurrentConfiguration({
     <div className="proposal-activation-notice" role="status">
       <div>
         {active === undefined ? (
-          "Current configuration is unproved."
+          unproved
         ) : active === null ? (
           "No active configuration was observed."
         ) : (

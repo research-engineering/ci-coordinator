@@ -91,18 +91,44 @@ WorkflowBinding := {
   requiredJobIds
 }
 
-ShardId := "ci_shard_" + short(H("ci-shard/v1", verifiedPlanId, profileId, canonicalWorkItems))
-DerivedShardSignal := H("ci-provider-signal/v1", profileId, shardId)
-DeclaredNativeSignal := H(
-  "declared-native-provider-signal/v1",
-  workflowPath,
-  gateJobId,
-  gateSignalName
-)
+ManifestId := "test_manifest_" + H({
+  verifiedPlanId,
+  targetRegistryHash,
+  catalogHash,
+  selectedWitnessIds,
+  tests: [{testId, witnessId}]
+})[0:32]
+
+ShardId := "ci_shard_" + H({manifestId, profileId, testIds})[0:32]
+
+DerivedShardSignal := {
+  signalId: "provider_signal_" + D[0:32],
+  jobName: "ci/" + profileId + "/" + D[0:20]
+}
+where D = H({
+  schemaVersion: "provider-signal/v1",
+  executionProfileId: profileId,
+  shardId
+})
+
+DeclaredNativeSignal := {
+  signalId: "provider_signal_" + H({
+    schemaVersion: "declared-native-provider-signal/v1",
+    workflowPath,
+    jobId: gateJobId,
+    jobName: gateSignalName
+  })[0:32],
+  jobName: gateSignalName
+}
 ```
 
-`H` is canonical SHA-256 identity construction. Identifiers are nominal and
-cannot be substituted merely because their string bytes happen to match.
+`H` is the lowercase hexadecimal SHA-256 of the canonical JSON object with exactly
+the named keys, and `[0:n]` takes its first `n` characters. Identifiers are nominal
+and cannot be substituted merely because their string bytes happen to match.
+`selectedWitnessIds` and `tests` are in canonical identifier order, and `testIds` is
+the canonically ordered test list of the shard. `expectedSeconds` is an input of the
+shard optimizer and is a key of none of these objects. A shard identity binds its plan
+through `ManifestId`; the manifest and shard objects carry no version key.
 
 ## 3. Laws
 

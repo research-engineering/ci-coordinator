@@ -17,7 +17,6 @@ domain ports without owning semantic success or planning decisions.
 ```text
 ActionsClient
 AppIdentityClient
-ChecksClient
 DiffClient
 GitHubProviderInventory
 GitHubWorkflowSnapshotReader
@@ -189,7 +188,6 @@ Primary owned files:
 ```text
 ci_coordinator/integrations/github/app_client.py
 ci_coordinator/integrations/github/actions_client.py
-ci_coordinator/integrations/github/checks_client.py
 ci_coordinator/integrations/github/diff_client.py
 ci_coordinator/integrations/github/runner_client.py
 ci_coordinator/integrations/github/runner_capacity.py
@@ -284,12 +282,12 @@ operation identities: `app_identity.get_installation` at
 bounded page query. All use GET. Every other request fails before JWT
 construction or provider I/O; these are not installation-token operations.
 The installation binding mints and caches only a finite grant of its own
-installation identity and admitted purpose. Before credential acquisition, it admits only the
-closed set of read operations consumed by the repository, Actions, checks,
-diff, runner, workflow-catalog, workflow-discovery, and provider-inventory
-clients. Each operation is bound to `GET`, an exact canonical path shape, an
-exact query name/order/value contract, and an empty body. An unknown operation
-or a mismatched request fails without reading credentials or performing
+installation identity and admitted purpose. Before credential acquisition, it admits
+only the closed set of read operations in
+[Closed Installation Grants](#closed-installation-grants). Each operation is bound
+to `GET`, an exact canonical path shape, an exact query name/order/value contract,
+and an empty body. An unknown operation or a mismatched request fails without
+reading credentials or performing
 provider I/O. Canonical path admission is performed before URL construction;
 raw or decoded dot segments, non-canonical encoding, oversized paths, and path
 shapes that an HTTP client could normalize into another endpoint are rejected.
@@ -379,8 +377,11 @@ chunk size remains an HTTP-client and network-transport fact.
 
 Every row retains its existing exact GET/path/query/empty-body grammar; this
 table selects credentials, not new endpoints. P below always means `P: read`.
-The 30 operation identities are closed, including admitted low-level operations
-without a current production caller.
+The 30 operation identities are closed by `REQ-CI-RUNTIME-008`, including two that
+have no production caller today. No client builds `checks.list_check_runs`, and
+nothing calls the client method of `workflow_catalog.get_workflow`. The service
+therefore requests no `checks` token, although the operation stays admitted and the
+App profile still grants `Checks: read`.
 
 | Operation | P | Actual grant K |
 | --- | --- | --- |

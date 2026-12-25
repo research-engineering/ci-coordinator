@@ -77,9 +77,11 @@ different operation id for a different logical command.
 | Activate | `POST /api/v1/production/activations` | `activate`  | `drainEnvelope`                         |
 
 For stage, `envelope` and `evidence` are UTF-8 strings containing the exact
-canonical signed receipt and evidence bytes, including their final newline.
+canonical signed receipt and evidence bytes. The receipt includes its final
+newline; the evidence bundle has none and is rejected with one.
 `providerPaths` is the complete admitted array of workflow paths, not a sample;
-it includes the workflows that are disabled in GitHub.
+it includes the workflows that are disabled in GitHub. It holds 1 to 64 unique
+paths in ascending order; another order or a repeated path is `invalid_evidence`.
 Use a structured JSON encoder, such as `jq --rawfile`, rather than shell
 interpolation. The evidence must fit within 3 MiB of canonical bytes, and the
 complete HTTP body, including escaping and metadata, within 8 MiB. Replay has a
@@ -106,7 +108,50 @@ observation cannot precede latch application; its validity interval is at most
 300 seconds. A boolean assertion without the owner signature is not a receipt.
 The API does not produce or independently observe these external facts.
 
-Submit that canonical signed envelope as `drainEnvelope`. Activation also checks
+The [drain envelope schema](../specs/ci-coordinator-runtime/production-drain-envelope.schema.v1.json)
+defines every field. This example is formatted for reading:
+
+```json
+{
+  "schemaVersion": "ci-coordinator.production-drain-envelope/v1",
+  "algorithm": "EdDSA",
+  "keyId": "production-key-1",
+  "statement": {
+    "schemaVersion": "ci-coordinator.production-drain-statement/v1",
+    "installationId": 100,
+    "repositoryId": 200,
+    "authorityId": "production_admission_00000000000000000000000000000000",
+    "admissionSubjectDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+    "generation": 1,
+    "predecessorGeneration": 0,
+    "expectedScopeRevision": 2,
+    "latchOverrideId": "override_00000000000000000000000000000000",
+    "observedAt": "2026-09-06T12:00:00.000Z",
+    "expiresAt": "2026-09-06T12:05:00.000Z",
+    "oldReplicasUnroutable": true,
+    "oldReplicaRequestsCompleted": true,
+    "predecessorExecutionsEnded": true
+  },
+  "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+}
+```
+
+- `algorithm` is `EdDSA`. The production receipt names the same Ed25519
+  signature `Ed25519`; that value is rejected here.
+- `keyId` is the configured `CI_COORDINATOR_PRODUCTION_ADMISSION_KEY_ID`, and the
+  signature must verify with the configured production-admission public key.
+- `admissionSubjectDigest` and `generation` come from the staged receipt: the
+  scope grant and its `relation`. `predecessorGeneration`,
+  `expectedScopeRevision` and `latchOverrideId` are `generation`, `revision` and
+  `latchOverrideId` of the scope state after begin.
+- Times are UTC with exactly three fractional digits and `Z`. `observedAt` is
+  not earlier than the state's `latchAppliedAt` and not in the future.
+- `signature` is the unpadded base64url signature of the canonical JSON, with
+  sorted members and no insignificant whitespace, of the envelope without
+  `signature` and without a final newline.
+
+Submit the signed envelope as `drainEnvelope`: a UTF-8 string with its canonical
+JSON and exactly one final newline, at most 16 KiB. Activation also checks
 local reconciliation state, retained leases, unexpired signed plans, fresh
 provider evidence, and active configuration under the generation fence.
 A terminal reconciliation result alone does not prove that its signed plan has

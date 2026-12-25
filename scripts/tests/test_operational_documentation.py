@@ -9,13 +9,23 @@ import stat
 import sys
 import tomllib
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from markdown_it import MarkdownIt
+from ruamel.yaml import YAML
 from scripts.bounded_process import CommandResult, spawn
+from scripts.python_witness import _COVERAGE_TIMEOUT_SECONDS
 
 from ci_coordinator.api.http.routers.control_plane_identity import KEYCLOAK_LOGIN_START_PATH
+from ci_coordinator.ci_economics.sources import MAX_PROVIDER_SOURCES_PER_REPOSITORY
+from ci_coordinator.config_control import ValidatedEpochDraft, admit_policy_document
+from ci_coordinator.config_control.planning_projection import project_dynamic_ci_planning
+from ci_coordinator.control_plane_identity.activity_query import BUSINESS_ACTIONS
+from ci_coordinator.persistence.connection import validate_postgres_url
+from ci_coordinator.planning_core.omission_proof import catalog_permits_omission
+from ci_coordinator.repo_context.dependency_graph_codec import DEPENDENCY_GRAPH_PATH
+from ci_coordinator.runtime_settings.admission import _CONNECTED_FIELDS, _ENFORCING_FIELDS
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICY_GUIDE = "manage-repository-policy.md"
@@ -79,14 +89,16 @@ sys.exit(int(os.environ.get("HTTP_EXIT", "0")))
 """
 
 
-def _blocks(name: str, heading: str | None = None) -> list[str]:
+def _blocks(name: str, heading: str | None = None, *, language: str = "sh") -> list[str]:
     tokens = MarkdownIt("commonmark").parse((ROOT / "docs/how-to" / name).read_text())
     section = ""
     blocks: list[str] = []
     for index, token in enumerate(tokens):
         if token.type == "heading_open" and token.tag == "h2":
             section = tokens[index + 1].content
-        if token.type == "fence" and token.info == "sh" and (heading is None or section == heading):
+        if token.type != "fence" or token.info != language:
+            continue
+        if heading is None or section == heading:
             blocks.append(token.content)
     assert blocks
     return blocks
@@ -227,6 +239,25 @@ def test_local_guide_mise_floor_matches_manifest() -> None:
     assert "[`mise.toml`](../../mise.toml)" in guide
 
 
+def test_workflow_guide_states_the_coverage_limit_of_the_full_check() -> None:
+    guide = " ".join((ROOT / "docs/how-to/development-workflows.md").read_text().split())
+    assert f"stops after {_COVERAGE_TIMEOUT_SECONDS:,.0f} seconds" in guide
+    assert f"`timed out after {_COVERAGE_TIMEOUT_SECONDS:g} seconds`" in guide
+
+
+def test_documentation_index_links_every_guide() -> None:
+    index = (ROOT / "docs/INDEX.md").read_text()
+    guides = {path.name for path in (ROOT / "docs/how-to").glob("*.md")}
+    assert guides
+    assert guides == set(re.findall(r"\]\(how-to/([^)#]+)\)", index))
+
+
+@pytest.mark.parametrize("name", ["measure-and-compare-ci.md", "observe-repository-runs.md"])
+def test_guides_state_the_admitted_source_limit(name: str) -> None:
+    guide = (ROOT / "docs/how-to" / name).read_text()
+    assert f"{MAX_PROVIDER_SOURCES_PER_REPOSITORY:,} retained" in " ".join(guide.split())
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -250,6 +281,35 @@ def test_guides_state_that_a_dynamic_policy_cannot_be_activated_yet(path: str) -
     )
     # Closing CI-018 must remove the limit from every guide above.
     assert "\n| CI-018 | **open** " in (ROOT / "ROADMAP.md").read_text()
+
+
+def test_shadow_pilot_names_the_policy_that_can_omit_a_check() -> None:
+    guide = (ROOT / "docs/how-to/run-shadow-pilot.md").read_text()
+    policy = YAML(typ="safe").load((ROOT / "config.example.yaml").read_text())
+    obligations = policy["repository"]["dynamicCi"]["obligations"]
+    assert "`config.example.yaml` does not qualify" in guide
+    assert not _permits_omission(policy)
+
+    for setting in ("`omitAllowed: false`", "`omitAllowed: true`", f"`{DEPENDENCY_GRAPH_PATH}`"):
+        assert setting in guide
+    responsibility = {"paths": [DEPENDENCY_GRAPH_PATH], "riskClasses": []}
+    obligations.append(
+        {**obligations[0], "obligationId": "graph", "responsibility": responsibility}
+    )
+    assert not _permits_omission(policy)
+    obligations[0]["omitAllowed"] = True
+    assert _permits_omission(policy)
+
+    assert "`planningEnabled: true`" in guide
+    policy["repository"]["dynamicCi"]["planningEnabled"] = False
+    assert not _permits_omission(policy)
+
+
+def _permits_omission(policy: object) -> bool:
+    draft = admit_policy_document(json.dumps(policy).encode(), "json")
+    assert isinstance(draft, ValidatedEpochDraft)
+    planning = project_dynamic_ci_planning(draft)
+    return planning is not None and catalog_permits_omission(planning.validation_catalog)
 
 
 @pytest.mark.parametrize(
@@ -447,3 +507,67 @@ def test_sign_in_probe_reports_the_login_redirect_without_following_it(
     arguments = cast(list[str], request["argv"])
     assert arguments[arguments.index("--write-out") + 1] == "%{http_code} %{redirect_url}\\n"
     assert not {"--location", "--insecure"} & set(arguments)
+
+
+def test_database_dsn_examples_verify_the_server() -> None:
+    sources = [*(ROOT / "docs/how-to").glob("*.md"), ROOT / ".env.example"]
+    examples = {
+        path.name: dsns
+        for path in sources
+        if (dsns := re.findall(r"postgresql\+psycopg://[^'`\s]+", path.read_text()))
+    }
+    assert {"deploy-container.md", ".env.example"} <= examples.keys()
+    for name, dsns in examples.items():
+        for dsn in dsns:
+            query = validate_postgres_url(dsn).query
+            assert query.get("sslmode") == "verify-full", f"{name}: {dsn}"
+            assert str(query.get("sslrootcert")).startswith("/"), f"{name}: {dsn}"
+    [migration, runtime] = [
+        validate_postgres_url(dsn).query["sslrootcert"] for dsn in examples["deploy-container.md"]
+    ]
+    assert migration == runtime
+    commands = [
+        block
+        for block in _blocks("deploy-container.md")
+        if "--env CI_COORDINATOR_MIGRATION_DATABASE_DSN" in block
+    ]
+    assert len(commands) == 3
+    assert all(f"dst={migration},readonly" in command for command in commands)
+
+
+def test_emergency_restart_lists_every_setting_that_only_enforcing_mode_admits() -> None:
+    [settings] = _blocks("deploy-container.md", "9. Stop Or Roll Back", language="text")
+    assert sorted(settings.split()) == sorted(_ENFORCING_FIELDS - _CONNECTED_FIELDS)
+
+
+def test_activity_contract_lists_every_business_event_type() -> None:
+    contract = (ROOT / "docs/features/administrator-activity-product.md").read_text()
+    assert "\n```text\n" + "\n".join(BUSINESS_ACTIONS) + "\n```\n" in contract
+
+
+def test_trigger_policy_lists_the_events_of_every_workflow() -> None:
+    policy = (ROOT / "docs/features/ci-trigger-policy.md").read_text()
+    table = policy.split("\n## Decision\n\n")[1].split("\n\n")[0]
+    documented = {
+        name: set(automatic.split(", ")) | {explicit}
+        for name, automatic, explicit in (
+            [cell.strip() for cell in row.replace("`", "").strip("|").split("|")]
+            for row in table.splitlines()[2:]
+        )
+    }
+    actual = {}
+    for path in (ROOT / ".github/workflows").glob("*.yml"):
+        workflow = YAML(typ="safe").load(path.read_text())
+        started = {name: value for name, value in workflow["on"].items() if name != "workflow_call"}
+        labels = {_event_label(name, value) for name, value in started.items()}
+        if labels:
+            actual[workflow["name"]] = labels if len(labels) > 1 else labels | {"None"}
+    assert documented == actual
+
+
+def _event_label(name: str, filters: Any) -> str:
+    if name == "workflow_dispatch" or not filters:
+        return name
+    [entry] = filters if isinstance(filters, list) else [filters]
+    [value] = entry.values()
+    return f"{name}: {value if isinstance(value, str) else ', '.join(value)}"

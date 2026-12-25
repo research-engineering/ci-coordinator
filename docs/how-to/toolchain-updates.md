@@ -38,7 +38,9 @@ cached workflow snapshot.
 
 | Native owner                                                   | Relationship checked                                                                                               |
 |----------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
-| `mise.toml`, `mise.lock`                                       | Literal Python/Node/uv/pnpm patch versions; one matching locked version and selector per tool                      |
+| `mise.toml`, `mise.lock`                                       | Literal Python/Node/uv/pnpm/Gitleaks patch versions; one matching locked version and selector per tool             |
+| `mise.toml` install tasks                                      | Exact locked tool set of each task; the full install also runs Gitleaks and compares its version                   |
+| `mise.lock`, `.github/actions/secret-scan/scanner.py`          | Gitleaks source, archive URLs, checksum format and platform set; the scanner action pins the same version          |
 | Root and frontend `package.json`                               | Node/pnpm engines match mise; root packageManager has the exact pnpm version plus native sha512 pin; any frontend override equals that full spec |
 | `backend/pyproject.toml`, `backend/uv.lock`                    | Exact Python requirement matches mise; mypy/Ruff target the corresponding minor line                               |
 | Canonical and packaged `python-runtime-profile.v1.json`        | Current single admitted patch, requirement, container version and static minor target match                        |
@@ -108,12 +110,14 @@ See the upstream [configuration](https://pnpm.io/settings) and
 3. In the authorized GitHub maintenance environment, regenerate the applicable
    locks with the selected tools. The current native platform owner requires
    Linux arm64/x64 and macOS arm64/x64 for Node/Python/uv, and Linux arm64/x64 plus
-   macOS arm64 for pnpm. Preserve that asymmetric set; adding a platform needs
-   its own admission. For a coordinated update the explicit commands are:
+   macOS arm64 for pnpm and Gitleaks. Preserve that asymmetric set; adding a
+   platform needs its own admission. A Gitleaks update also changes the version,
+   archive name and checksums in `.github/actions/secret-scan` and the version test
+   of the install task. For a coordinated update the explicit commands are:
 
    ```sh
    mise lock node python uv --platform linux-arm64,linux-x64,macos-arm64,macos-x64
-   mise lock pnpm --platform linux-arm64,linux-x64,macos-arm64
+   mise lock pnpm gitleaks --platform linux-arm64,linux-x64,macos-arm64
    mise exec -- uv lock --project backend
    mise exec -- uv export --project backend --all-groups --format requirements.txt \
      --output-file backend/requirements-dev.lock --no-emit-project --frozen

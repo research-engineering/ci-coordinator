@@ -169,8 +169,8 @@ remaining scope-sensitive claims. Apply incrementally with touched batches.
   singleton 3.13.15 owner. Preserve historical Proofkit/PostgreSQL/Python witness
   values and all existing design/plan tree entries. Add a successor when current
   normative prose actually needs to change.
-- Keep PostgreSQL 18.6 and the owner-selected Python 3.13.15 stack until an
-  admitted update. Review security patches and toolchain compatibility through
+- Keep the PostgreSQL 18.6 image pin and the owner-selected Python 3.13.15 stack
+  until an admitted update. Review security patches and toolchain compatibility through
   one current machine profile and checked projections, not newest-number rules.
 - Confirm CodeQL scan/alert state and existing dependency admission; add Action
   advisory coverage only if no existing owner closes it. Document disclosure,
@@ -202,11 +202,11 @@ be admitted afresh for the public deployment. A synthetic pilot profile is not
 installation authority. No live probe, repair, target PR or successful selected
 execution is authorized merely by this plan.
 
-| External stage    | Evidence required before completion                                                                                                                                                                                                                                                                                                    |
-|-------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| E1: Environment   | Working administrator-provided ingress/webhook and installations, exact App permissions, current immutable Swarm artifact, PostgreSQL 18.6 migration/ACL/TLS/primary policy, Keycloak admin access, secrets/signing, aggregate admission, termination, backup/restore, retention, alerting and measured capacity. Start non-enforcing. |
-| E2: Product pilot | pilot target signed FullCI and representative shadow cases with the native gate retained, then paired selected/full measurements and fallback/rollback faults. Bind source, runner, cache, attempt, target and policy identities; extend to the other repositories with authorization.                                                        |
-| E3: Activation    | Non-vacuous external receipts, completed successor relation/persistence, exact generation fencing, old-authority/execution/replica drain, independent gate evidence and explicit gradual activation with a kill switch.                                                                                                                |
+| External stage    | Evidence required before completion                                                                                                                                                                                                                                                                                                                                                       |
+|-------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| E1: Environment   | Working administrator-provided ingress/webhook and installations, exact App permissions, current immutable Swarm artifact, the current PostgreSQL 18 maintenance release (at least 18.7) with migration/ACL/TLS/primary policy, Keycloak admin access, secrets/signing, aggregate admission, termination, backup/restore, retention, alerting and measured capacity. Start non-enforcing. |
+| E2: Product pilot | pilot target signed FullCI and representative shadow cases with the native gate retained, then paired selected/full measurements and fallback/rollback faults. Bind source, runner, cache, attempt, target and policy identities; extend to the other repositories with authorization.                                                                                                    |
+| E3: Activation    | Non-vacuous external receipts, completed successor relation/persistence, exact generation fencing, old-authority/execution/replica drain, independent gate evidence and explicit gradual activation with a kill switch.                                                                                                                                                                   |
 
 A shared deployed control plane can use one database for its replicas and
 client deployment environments. Independent test coordinators require isolated

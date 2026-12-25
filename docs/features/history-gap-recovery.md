@@ -106,8 +106,10 @@ is scoped to the current page, repository and generation. Checkboxes and one
 labelled retry command use the existing scoped-command/unknown-outcome pattern.
 Only gaps with complete durable retry operands can be selected. Report queued
 intervals, not successful collection; refresh the existing status and archive
-views after a confirmed receipt. Authentication or scope replacement discards
-foreign state, while an uncertain command retains its exact retry identity.
+views after a confirmed receipt. Within one admitted session an uncertain command
+retains its exact retry identity across tabs. Authentication or scope replacement
+discards it unsent, as [session recovery](browser-session-recovery.md) requires;
+the page then asks to check the durable state before repeating an action.
 
 ## Alternatives And Revision Triggers
 

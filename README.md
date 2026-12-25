@@ -175,7 +175,7 @@ separate in the [roadmap](ROADMAP.md).
 | Develop and verify changes                 | [Developer workflows](docs/how-to/development-workflows.md), [testing and Proofkit](docs/architecture/cross-cutting/testing-and-proofkit.md)                                                    |
 | Investigate security or audit evidence     | [Security boundaries](docs/architecture/cross-cutting/security-and-oidc.md), [audit replay](docs/how-to/replay-audit-evidence.md)                                                               |
 
-Browse the [complete documentation index](docs/INDEX.md) or the
+Browse the [documentation index](docs/INDEX.md) or the
 [product roadmap](ROADMAP.md). Exact dependency versions are owned by the
 [Python manifest](backend/pyproject.toml), [frontend manifest](frontend/package.json)
 and their lockfiles; the README does not maintain a second version inventory.

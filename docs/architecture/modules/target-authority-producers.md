@@ -1,17 +1,23 @@
 # Target Authority Producers
 
-Status: as-built dormant Stage B capability
+Status: as-built Stage B capability without authority of its own
 
 Implemented requirement: `REQ-CI-RUNTIME-032`
 
-Deferred production-successor requirement: `REQ-CI-RUNTIME-030`
+Active production consumer: `REQ-CI-RUNTIME-030`, owned by
+[production admission](../cross-cutting/production-admission.md#21-current-relation-and-generation-predicate)
 
 ## 1. Responsibility
 
 `target_authority_producers` builds separately attributed registration and
-observation inputs for the dormant target-authority relation. It cannot compare
+observation inputs for the target-authority relation. It cannot compare
 the final relation, persist a receipt, activate omission, read providers, read
 clocks, or obtain credentials.
+
+Production admission runs this package in two places: staging replays both
+producer results from the retained bundle, and `ProviderAuthoritySources` is the
+form of the current provider observation at activation and for each selected
+request. No runtime path enumerates a target and builds a new bundle.
 
 The accepted Stage B design is intentionally asymmetric:
 
@@ -243,7 +249,8 @@ executable policy.
 This capability does not capture the native Phase-0 baseline, provide complete
 live GitHub governance, persist evidence, sign a receipt, fence a generation,
 activate omission, mutate a repository, deploy code, or prove production
-readiness. `REQ-CI-RUNTIME-030` remains deferred.
+readiness. `REQ-CI-RUNTIME-030` is active and owns persistence, the signed receipt,
+generation fencing and activation.
 
 Revise this contract if a source group, candidate family, projection rule,
 stable/provenance identity, producer boundary, evidence class, or target

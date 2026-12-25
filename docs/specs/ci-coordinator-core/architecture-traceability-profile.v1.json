@@ -621,8 +621,12 @@
       ],
       "lawIds": ["MS-10", "MS-7", "MS-8"],
       "contractPaths": [
-        "docs/features/proof-workbench-ui.md",
-        "docs/features/workflow-discovery-ui.md"
+        "docs/architecture/modules/governance-comparison.md",
+        "docs/architecture/modules/governance-observation.md",
+        "docs/architecture/modules/provider-inventory.md",
+        "docs/architecture/modules/workbench-read-models.md",
+        "docs/architecture/modules/workflow-discovery.md",
+        "docs/features/operator-recovery-and-feedback.md"
       ]
     },
     {
@@ -658,7 +662,10 @@
       "traceId": "ui.05-accessibility",
       "requirementIds": ["REQ-CI-UI-005"],
       "lawIds": ["MS-10"],
-      "contractPaths": ["docs/features/proof-workbench-ui.md"]
+      "contractPaths": [
+        "docs/features/operator-navigation.md",
+        "docs/features/operator-visual-system.md"
+      ]
     },
     {
       "traceId": "ui.06-production-quality-closure",

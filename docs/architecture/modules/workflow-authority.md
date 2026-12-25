@@ -1,8 +1,12 @@
 # Workflow Authority
 
-Status: as-built dormant evidence capability
+Status: as-built evidence capability without authority of its own
 
 Implemented requirement: `REQ-CI-RUNTIME-032`
+
+Active production consumer: `REQ-CI-RUNTIME-030`. Activation and each selected
+request read the current workflow source through this capability and compare it with
+the [admitted relation](../cross-cutting/production-admission.md#21-current-relation-and-generation-predicate).
 
 ## 1. Responsibility
 

@@ -197,7 +197,7 @@ def admit_fresh_receipt(
         if (
             not isinstance(command, dict)
             or type(command.get("exitCode")) is not int
-            or command.get("exitCode") not in ({0, 2} if scope == "released-image" else {0})
+            or command["exitCode"] != 0
             or (command.get("processError") is not False or command.get("failureKind") is not None)
             or command.get("admissionError") is not None
         ):

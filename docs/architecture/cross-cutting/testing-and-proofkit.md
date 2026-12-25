@@ -57,7 +57,7 @@ constructed locally.
 
 ## 4. Proofkit Boundary
 
-The [current dependency decision](../../decisions/proofkit-0-14-consumer-admission.md)
+The [current release admission](../../specs/ci-coordinator-proofkit-adoption/overview.md#proofkit-01418-revalidation)
 owns the exact Proofkit pin. Its active
 inputs are:
 

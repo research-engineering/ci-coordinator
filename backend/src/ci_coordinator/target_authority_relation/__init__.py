@@ -1,4 +1,4 @@
-"""Dormant pure target-authority relation capability."""
+"""Pure target-authority relation capability."""
 
 from .codec import (
     decode_baseline,

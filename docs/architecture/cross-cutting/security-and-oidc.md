@@ -71,10 +71,14 @@ receive only bounded plan chunks or a bounded fallback reason.
 ### 2.2 Control-Plane Repository Action
 
 ```text
+AdministratorScope(scope) =
+  (RestrictedScopeMode and ScopeAllowlisted(scope))
+  or (AppScopeMode and CurrentAppMembership(scope))
+
 ValidControlPlaneRead(actor, scope) =
   UnexpiredKeycloakPrincipal(actor)
   and HasReadRole(actor)
-  and ScopeAllowlisted(scope)
+  and AdministratorScope(scope)
 
 ValidRepositoryAttestation(actor, proposal) =
   KeycloakHuman(actor)
@@ -91,6 +95,10 @@ ValidActivation(actor, proposal) =
   and CurrentReviewerPermissionRecheck
   and CurrentActiveBaselineMatchesReviewedBaseline
 ```
+
+The scope mode is [process wiring](../modules/runtime-settings.md#3-public-api) and
+defaults to restricted. In App scope mode a listed repository also needs current App
+membership; the allowlist is not a fallback. Break-glass always uses the allowlist.
 
 Keycloak OAuth state, PKCE, exact callback binding, ID-token admission, and an
 opaque server-side session establish control-plane identity. They do not

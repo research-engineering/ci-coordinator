@@ -12,15 +12,28 @@ bounded contexts.
 
 ## 2. Public API
 
+Each use case is a typed protocol that its caller receives, with one service behind
+it. The main ones are:
+
 ```text
-request_dynamic_plan(command) -> PlanResponse
-record_shadow_candidate(command) -> ShadowRecordResult
-activate_config_epoch(command) -> ActivationResult
-force_full_ci(command) -> OverrideResult
-read_run_view(query) -> RunView
-read_proof_view(query) -> ProofView
-append_audit_event(command) -> AuditAppendResult
+DynamicPlanUseCase.request_dynamic_plan(command) -> IssuanceResult
+ConfigManagementUseCase.register(command) -> ConfigRegistrationOutcome
+ConfigManagementUseCase.activate(command) -> ConfigActivationOutcome
+ConfigManagementUseCase.rollback(command) -> ConfigActivationOutcome
+GovernanceBaselineUseCase.read_active(actor, scope) -> GovernanceBaselineReadOutcome
+GovernanceBaselineUseCase.accept(command) -> GovernanceBaselineApprovalOutcome
+ProductionCutoverUseCase.inspect | evidence | stage | begin | activate
+RepositoryAttestationUseCase, CiObservationUseCase, CiHistory*UseCase, CiEconomics*UseCase
+ReconciliationRoundService(abort_signal), run by the background service
+append_audit_event(event_input, unit_of_work_factory) -> AuditAppendResult
 ```
+
+`append_audit_event` is a library operation for one event without a state
+transition; no runtime path calls it. Shadow evidence has no command of its own:
+the reconciliation round records it together with the terminal result. Operator
+controls and workbench reads involve one capability each, so
+[`operator_controls`](operator-controls.md) and
+[`workbench_read_models`](workbench-read-models.md) own their use cases.
 
 ## 3. Private Boundary
 
@@ -136,13 +149,15 @@ environment variables
 
 ## 9. Implementation Mapping
 
-As-built owner files:
+Each use case has its own file in `ci_coordinator/app/`. The planning, configuration
+and convergence paths are:
 
 ```text
 ci_coordinator/app/dynamic_plan.py
 ci_coordinator/app/dynamic_plan_service.py
 ci_coordinator/app/candidate_planning.py
 ci_coordinator/app/capacity_planning.py
+ci_coordinator/app/production_request_evidence.py
 ci_coordinator/app/config_management.py
 ci_coordinator/app/reconciliation_*.py
 ci_coordinator/app/override_resolution.py

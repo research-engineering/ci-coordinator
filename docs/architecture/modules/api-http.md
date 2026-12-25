@@ -131,8 +131,10 @@ GitHub API adaptation.
 
 ### Representation Models
 
-Every public Pydantic DTO derives from the request or response policy in
-`api/http/model_contracts.py`. Where wire and Python names differ, request
+Every public Pydantic DTO of this module derives from the request or response policy
+in `api/http/model_contracts.py`. Economics and archive routes also use payload
+models that `ci_economics` shares between retained and HTTP forms; they keep the
+strict `EconomicsPayloadModel` policy. Where wire and Python names differ, request
 models admit only an explicit canonical validation alias and reject the
 Python-name alternative. Only the plan request retains serialization aliases
 because its exact parser path consumes a serialized projection. Response
@@ -143,9 +145,9 @@ record attributes for an exhaustive DTO inventory. The historical readiness
 key `unavailable_dependencies` is no longer part of the public readiness DTO;
 that response contains only `ok` and `status`. Dependency identifiers remain
 behind the private diagnostics and protected metrics boundary.
-The two profile-capacity discriminator fields retain explicit
-`executionKind` aliases solely because FastAPI uses field alias metadata for
-OpenAPI discriminator names; alias validation remains disabled.
+Four discriminator fields retain explicit `executionKind` or `sourceKind` aliases
+solely because FastAPI uses field alias metadata for OpenAPI discriminator names;
+alias validation remains disabled.
 
 Both policies reject extras, undeclared scalar coercion, invalid defaults, and
 non-finite numbers. Request and response models are shallow frozen; response
@@ -159,7 +161,8 @@ unowned or aliased Pydantic imports, Pydantic module imports,
 escape or shadowing of admitted Pydantic policy callables,
 `populate_by_name`, Pydantic field aliases outside the exact discriminator
 inventory, redundant strict scalar wrappers, and direct model dumping outside
-the owner module. Generated OpenAPI and TypeScript remain exact consumer
+the owner module. A second witness follows the mounted routes and checks the shared
+payload models. Generated OpenAPI and TypeScript remain exact consumer
 projections. The design and alternatives are owned by
 [HTTP Model Contracts](../../features/http-model-contracts.md).
 

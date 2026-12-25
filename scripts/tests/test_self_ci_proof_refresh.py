@@ -261,8 +261,35 @@ def test_new_or_missing_members_reject_before_generation_and_publication(
                 )
             )
         stack.enter_context(_replace_file(sources.root, path, content))
-        with pytest.raises((OSError, ValueError)):
+        with pytest.raises((OSError, ValueError)) as rejected:
             generator.render_proof_refresh(sources.root)
+    if mutation in {"new", "ignored-new"}:
+        message = str(rejected.value)
+        assert f"new ['{path}'] missing []" in message
+        assert DISPOSITION_PATH in message and BUNDLED_DISPOSITION_PATH in message
+
+
+def test_a_new_member_is_admitted_after_both_dispositions_declare_it(
+    sources: ProofSources,
+) -> None:
+    path = ".ci-coordinator/new-owner-document.v1.json"
+    document = json.loads(sources.read(DISPOSITION_PATH))
+    [row] = [row for row in document["sources"] if row["sourceId"] == "generated.documents"]
+    row["memberIds"] = sorted([*row["memberIds"], path])
+    declared = _json(document)
+    with ExitStack() as stack:
+        stack.enter_context(_replace_file(sources.root, path, b"{}\n"))
+        stack.enter_context(_replace_file(sources.root, DISPOSITION_PATH, declared))
+        with pytest.raises(ValueError, match="cannot change disposition declarations or members"):
+            generator.render_proof_refresh(sources.root)
+        stack.enter_context(_replace_file(sources.root, BUNDLED_DISPOSITION_PATH, declared))
+        _sources, outputs = generator.render_proof_refresh(sources.root)
+    [row] = [
+        row
+        for row in json.loads(outputs[DISPOSITION_PATH])["sources"]
+        if row["sourceId"] == "generated.documents"
+    ]
+    assert path in row["memberIds"]
 
 
 @pytest.mark.parametrize("mutation", ["selector", "command", "mode", "path", "state"])

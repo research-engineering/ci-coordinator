@@ -24,16 +24,40 @@ Persistent budgets: [design](../../features/economics-budget-policies.md),
 `REQ-CI-RUNTIME-044` owns stored policies and atomic retained signals;
 `REQ-CI-UI-018` owns their browser administration and evidence admission.
 
-Proposed continuous observation: [design](../../features/repository-observation.md)
-and [implementation plan](../../features/repository-observation-implementation-plan.md).
-These add durable enable/pause and discovery progress; they are not implemented
-by the existing manual source and attempt-collection contracts.
+Continuous observation: [design](../../features/repository-observation.md).
+`REQ-CI-RUNTIME-045` owns the durable configuration of a repository, the
+background discovery that the runtime schedules, its progress, and its gaps.
+Discovery registers sources; the attempt collection above stays unchanged.
+`REQ-CI-UI-019` owns the browser view.
+
+Permanent archive: [population](../../features/actions-history-population.md),
+[storage](../../features/actions-history-storage.md),
+[retention](../../features/actions-history-retention.md),
+[collection workers](../../features/history-worker-progress.md),
+[administration](../../features/actions-history-administration.md),
+[reads](../../features/archive-read-retention-product.md) and
+[gap recovery](../../features/history-gap-recovery.md). `REQ-CI-RUNTIME-046` to
+`REQ-CI-RUNTIME-051`, `REQ-CI-RUNTIME-054` and `REQ-CI-RUNTIME-055` own its
+import, persistence, administration, collection, reads and recovery;
+`REQ-CI-UI-020` and `REQ-CI-UI-021` own its browser views.
+
+Archive analytics and forecasts:
+[design](../../features/archive-analytics-product.md) under
+`REQ-CI-RUNTIME-052`, and
+[purpose settings](../../features/analytics-purpose-configuration.md) under
+`REQ-CI-RUNTIME-053`; `REQ-CI-UI-022` and `REQ-CI-UI-025` own their browser views.
+
+The connected runtime always provides observation and the archive. A repository
+collects only after an administrator enables it, and neither capability is evidence
+of complete upstream history.
 
 ## 1. Owned Invariant
 
-The module owns bounded collection state, immutable provider attempt evidence,
-deterministic measurement, and finite evidence retention for one exact GitHub
-Actions run attempt.
+The module owns two kinds of evidence. Active evidence is the bounded collection
+state, the immutable provider attempt, its deterministic measurement and its
+finite retention for one exact GitHub Actions run attempt. The archive holds
+permanent attempt and job statistics of one repository, with separate optional
+detail; Sections 3 to 5 state how the two differ.
 
 ```text
 ExactCollectionSource
@@ -93,7 +117,19 @@ replays preserve the original evaluation. Signal retention follows the report,
 not the current policy. The v3 storage capability retires v2 writers through a
 fenced forward transition; it does not replace the existing v2 source wire API.
 
-Collection states are closed:
+Continuous observation adds the repository configuration, its recent and
+backfill lanes, revision-fenced scan claims, progress and gap values. It has no
+authority over planning.
+
+The archive adds exact dataset and configuration revisions, a resumable scan with
+a recheck queue, attempt and job statistics, optional job and step detail, gap
+recovery, authenticated read cursors and retention commands. Analytics is a pure
+read-only projection of one archive snapshot: it summarizes statistics, assesses
+degradation against an explicit baseline, and gives a forecast only when its
+holdout check supports one. An archive record is not a collection source and can
+never make active evidence eligible again.
+
+Collection states of active evidence are closed:
 
 ```text
 pending -> leased -> captured
@@ -169,6 +205,12 @@ Purged(x) => K >= x.tombstoneRetainUntil
 Purged(x) -/-> EligibleAgain(x)
 ```
 
+These bounds cover active evidence only. Archived attempt and job statistics have
+no retention period: no component deletes them because of their age, so a
+repository quota on records and bytes limits their growth. Only their job and step
+detail expires, by default 365 days after its first import; a repository can
+choose another period, keep the detail forever, or not store it.
+
 ## 6. Ownership Projection
 
 | Surface                                                      | Responsibility                                                               |
@@ -183,11 +225,18 @@ Purged(x) -/-> EligibleAgain(x)
 | `budget_policy.py`, `budget_commands.py`, `budget_signal.py` | selector/configuration, CAS command identity and immutable report evaluation |
 | `payload_model.py`, `budget_payload.py`                      | shared strict Pydantic boundary and closed budget wire admission             |
 | `budget_ports.py`, `app/ci_economics_budgets.py`             | capability-owned storage contract and current scope authorization            |
-| `profile.py` and bundled JSON                                | strict resource and retention policy                                         |
+| `observation*.py`, `app/ci_observation*.py`                  | repository observation configuration, scan lanes, claims, progress and gaps   |
+| `history_*.py`, `app/ci_history_*.py`                        | archive scan, recheck queue, administration, reads and gap recovery          |
+| `archive_statistics.py`, `archive_refinement.py`             | permanent attempt and job statistics and their conflict-preserving updates   |
+| `archive_detail.py`, `archive_retention*.py`                 | optional job and step detail and its lifetime                                |
+| `archive_analytics*.py`, `analytics_configuration.py`        | read-only archive summaries, degradation, forecasts and purpose settings     |
+| `profile.py` and bundled JSON                                | strict resource and retention policy of active evidence                      |
 | `app/ci_economics.py`                                        | cross-capability collection and query sequencing                             |
 | `app/ci_economics_access.py`                                 | shared scope authorization, deadline and declared-unavailability boundary    |
 | `integrations/github/ci_economics_provider.py`               | bounded stable provider reads                                                |
 | `persistence/ci_economics_*`                                 | immutable evidence, claim CAS, retention, and attestation                    |
+| `persistence/ci_observation_*`, `persistence/ci_history_*`   | observation and archive state, statistics, leases, quota and attestation     |
+| `runtime/history_collection_worker.py`                       | independent archive collection lanes                                         |
 | `api/http` projections                                       | authenticated bounded transport only                                         |
 | `target_artifacts/resources/ci_measurement_reporter.py`      | separately exported, bounded, optional command measurement/upload client     |
 | `runtime/maintenance_round.py`                               | independent operation deadlines and outcomes only                            |

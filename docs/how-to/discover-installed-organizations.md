@@ -77,5 +77,16 @@ adoption. Tokens and App private keys remain server-side.
 The default `restricted` mode uses the existing explicit installation allowlist.
 An empty restricted list performs no provider I/O. To revert App-wide visibility,
 set inventory mode to `restricted`, scope mode to `restricted`, and configure
-the intended IDs; command grants remain separate.
+the intended IDs; command grants remain separate:
+
+```dotenv
+CI_COORDINATOR_CONTROL_PLANE_INVENTORY_MODE=restricted
+CI_COORDINATOR_CONTROL_PLANE_SCOPE_MODE=restricted
+CI_COORDINATOR_CONTROL_PLANE_INVENTORY_INSTALLATION_ALLOWLIST=INSTALLATION_ID
+CI_COORDINATOR_CONTROL_PLANE_SCOPE_ALLOWLIST=INSTALLATION_ID:REPOSITORY_ID
+```
+
+Fill the scope allowlist before the restart. It may be empty only with App
+inventory; in restricted mode startup then fails with `missing_required_setting`
+for `CI_COORDINATOR_CONTROL_PLANE_SCOPE_ALLOWLIST`.
 App mode plus a nonempty inventory allowlist is rejected as contradictory.

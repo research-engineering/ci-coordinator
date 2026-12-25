@@ -14,11 +14,18 @@ does not read runner capacity.
 ## 2. Public API
 
 ```text
-capture_runner_snapshot(plan_request, capacity_class_selectors) -> RunnerSnapshot | unknown
-build_test_manifest(selected_witnesses, complete_test_inventory) -> TestManifest
+bind_capacity_class_selectors(registry, workflow_inventory) -> CapacityClassSelector[]
+project_runner_snapshot(selectors, repository_runners, groups, observed_at,
+                        freshness_ttl_seconds) -> RunnerSnapshot | None
+build_test_manifest(verified_plan_id, target_registry_hash, selected_witness_ids,
+                    tests, catalog) -> TestManifest
 manifest_fits_shard_bounds(manifest) -> bool
-optimize_shards(manifest, snapshot, policy, history) -> ShardPlan
+optimize_shards(manifest, snapshot?, history, now) -> ShardPlan
 ```
+
+These functions are pure. The provider reads behind a snapshot belong to
+`GitHubRunnerSnapshotProvider.capture(request, selectors)` in
+`integrations/github/runner_capacity.py`.
 
 ## 3. Objective
 

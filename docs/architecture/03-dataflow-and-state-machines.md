@@ -27,11 +27,8 @@ flowchart TD
   COMPLETE -- "no" --> FALLBACK["Signed FullCI fallback"]
   COMPLETE -- "yes" --> PLAN["Deterministic planner"]
   PLAN --> VERIFY["Verifier recomputes plan"]
-  VERIFY --> ADVICE{"Agent advice monotonic?"}
-  ADVICE -- "no" --> IGNORE["Reject advice"]
-  ADVICE -- "yes" --> ESCALATE["Escalate plan only"]
-  IGNORE --> SHARDS["Runner shard optimizer"]
-  ESCALATE --> SHARDS
+  VERIFY --> SHARDS["Runner shard optimizer"]
+  ADVICE["Agent risk advice, optional and not connected"] -. "may only escalate" .-> VERIFY
   SHARDS --> AUTH{"Exact production authority binds candidate?"}
   AUTH -- "no" --> FALLBACK
   AUTH -- "yes" --> SIGN["Sign selected candidate envelope"]
@@ -47,8 +44,12 @@ flowchart TD
   SELECTED --> AGGREGATE["Aggregator with always-run semantics"]
   FULL --> AGGREGATE
   AGGREGATE --> GATE["Stable required gate"]
-  AGGREGATE --> OBSERVE["Observation and audit replay"]
+  AGGREGATE --> OBSERVE["Observation and audit evidence"]
 ```
+
+The verifier can admit [agent risk advice](modules/agent-risk-advice.md) that keeps or
+increases the deterministic plan. The input is optional, and no runtime path supplies
+it: the application verifies every candidate without advice.
 
 The local fallback after an invalid credential or unavailable identity provider
 is owned by the adopted target workflow. It is not a server-signed plan. A
@@ -162,7 +163,7 @@ The first flow authenticates one process-lifetime capability. The second
 linearizes every durable selected effect against current database-owned facts.
 Neither flow implies that the external signer followed its evidence procedure.
 
-### 5.1 Dormant Target-Authority Evidence Retention
+### 5.1 Unactivated Target-Authority Evidence Retention
 
 ```mermaid
 flowchart TD
@@ -418,7 +419,7 @@ modification. `matches` is byte equality against one approved expected state,
 not compliance, provider snapshot truth, enforcement, release readiness, or
 omission authority.
 
-### 7.4 Dormant Target-Authority Producers
+### 7.4 Target-Authority Producers
 
 ```mermaid
 flowchart TB
@@ -447,9 +448,10 @@ ObservationEnumeration does not consume B, D, U, R, or their keys.
 Any unknown or mismatch prevents later relation closure.
 ```
 
-The current flow is pure and dormant. It does not capture a production
-baseline, persist evidence, sign a receipt, fence a cutover generation, or
-activate omission.
+This flow is pure. It does not capture a production baseline, persist evidence,
+sign a receipt, fence a cutover generation, or activate omission. Production
+admission replays its retained result and owns
+[those effects](cross-cutting/production-admission.md#21-current-relation-and-generation-predicate).
 
 ## 8. Runner Shard Dataflow
 
@@ -477,20 +479,20 @@ Runner capacity cannot alter the selected validation set.
 
 ```mermaid
 flowchart TD
-  A["Subject id"] --> B["Load audit events"]
-  B --> C["Verify hash chain before filtering"]
-  C --> D{"Chain valid?"}
-  D -- "no" --> E["Replay failed"]
-  D -- "yes" --> F["Select the subject events"]
-  F --> G["Verify the selected events again"]
-  G --> H{"Same events as before?"}
-  H -- "yes" --> I["Replay passed"]
-  H -- "no" --> E
+  A["Filter: all, one subject, or one event"] --> B["Freeze the ledger head"]
+  B --> C["Verify the hash chain page by page"]
+  C --> D{"Chain valid up to the head?"}
+  D -- "no" --> E["invalid-ledger, no events"]
+  D -- "yes" --> F{"Is the filter all, or does an event match?"}
+  F -- "no" --> G["not-found"]
+  F -- "yes" --> H["Verify each page again and output matching events"]
+  D -. "optional library call" .-> I["Checkpoint candidate of the verified head"]
 ```
 
 Hash-chain verification must happen before subject filtering. Otherwise a
 corrupted event outside the filtered view could be hidden from replay.
 
-Replay does not recompute a plan: the ledger identifies the planning inputs by hash
-and does not contain them. [Audit Replay](modules/audit-replay.md#1-owned-invariant)
-lists what is retained.
+Replay stops there: it neither rebuilds the inputs of a subject nor recomputes a
+plan, because the ledger identifies the diff and the graph only by hash.
+[Audit replay](modules/audit-replay.md#1-owned-invariant) lists what is retained and
+owns [this boundary](modules/audit-replay.md#3-replay-semantics).

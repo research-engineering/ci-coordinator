@@ -190,19 +190,16 @@ validation. Arrays visit children by ascending index. Objects visit values by
 Unicode scalar key order. Consequently the same admitted JSON tree has the same
 resource result independent of object insertion order.
 
-After recognizing an exact array or object host container, the traversal applies
-the profile-owned candidate-slot guard: declared array length or object own-key
-count is compared with the remaining node budget. For a canonical JSON
-container, every slot contributes at least one node, so overflow is inevitable.
-For a malformed container, the guard is a protective pre-validation precedence,
-not a claim that sparse positions, symbols, accessors, or non-enumerable
-properties are JSON nodes. It returns `json_max_nodes_exceeded` at the container
-pointer with `observed = MAX_JSON_NODES + 1` before descriptor expansion, key
-sorting, descendant-shape validation, or child validation. Therefore candidate
-slot exhaustion also precedes an invalid scalar or excess depth hidden below the
-container.
+After recognizing an exact `list` or `dict`, the traversal applies the
+profile-owned candidate-slot guard: the length of the container is compared with the
+remaining node budget. Every slot contributes at least one node, so overflow is
+inevitable. The guard returns `json_max_nodes_exceeded` at the container
+pointer with `observed = MAX_JSON_NODES + 1` before key validation, key
+sorting, or child validation. Therefore candidate
+slot exhaustion also precedes a key that is not a string, and an invalid scalar or
+excess depth hidden below the container.
 
-Both runtimes use an explicit traversal stack. Therefore every non-negative
+The traversal uses an explicit stack. Therefore every non-negative
 `max_depth` accepted by the parameterized Python kernel terminates with either
 canonical bytes or a typed domain failure; host recursion depth is not part of
 the public result.
@@ -279,11 +276,11 @@ planner modules
 | Canonical admission is snapshot-closed.                       | Canonical bytes parse into a value rejected by the kernel.                                                                                     |
 | Strings contain Unicode scalar values only.                   | An unpaired surrogate reaches hashing.                                                                                                         |
 | Host-language subclasses cannot widen JSON admission.         | An `IntEnum`, `int` subclass, or `float` subclass is admitted.                                                                                 |
-| Structural resources are bounded identically across runtimes. | A value at depth 65 or node 10,001 reaches hashing in either runtime.                                                                          |
+| Structural resources are bounded before hashing.              | A value at depth 65 or node 10,001 reaches hashing.                                                                                            |
 | Resource accounting is a tree measure.                        | An empty container counts as zero, an object key counts as a node, or an alias is counted only once.                                           |
 | Resource failure is deterministic.                            | Object insertion order changes the stable resource error code.                                                                                 |
-| Resource admission is host-stack independent.                 | An admitted parameterized depth produces `RecursionError`, `RangeError`, or process termination instead of canonical bytes or a typed failure. |
-| Candidate-slot exhaustion is rejected before child work.      | A container over the declared slot budget materializes all descriptors, sorts all keys, or validates an invalid tail scalar first.             |
+| Resource admission is host-stack independent.                 | An admitted parameterized depth produces `RecursionError` or process termination instead of canonical bytes or a typed failure.                |
+| Candidate-slot exhaustion is rejected before child work.      | A container over the declared slot budget validates or sorts its keys, or validates an invalid tail scalar first.                              |
 | Untrusted JSON bytes have one strict parser contract.         | A duplicate key, NaN, float overflow, invalid UTF-8, or unpaired surrogate reaches a provider decoder.                                         |
 | Clock use is injected.                                        | Pure domain module reads wall clock directly.                                                                                                  |
 | Result types preserve failure codes.                          | Error path raises untyped exception across context boundary.                                                                                   |

@@ -185,9 +185,20 @@ Security operation_ref is a journal-generated effect identity,
 not a captured HTTP correlation ID. Linking a callback's request correlation to
 its session transition is still a root-owned integration decision.
 
-The business projection currently admits exactly seven pair-owned event types:
-config registration, activation, rollback, history configuration, operator
-override applied, governance baseline approved and history retention applied.
+The business projection admits exactly the pair-owned event types of
+`BUSINESS_ACTIONS` in `control_plane_identity/activity_query.py`:
+
+```text
+config-epoch-registration/v1
+config-epoch-activation/v1
+config-epoch-rollback/v1
+ci-economics-history-configured/v1
+ci-economics-history-gaps-requeued/v1
+ci-economics-history-retention-applied/v1
+operator_override_applied
+governance-baseline-approved/v1
+```
+
 The retention projection reads the existing committed/replayed pair identity;
 it neither copies payloads nor creates another business journal. Other audit types remain
 retained by their owners but are not displayed here. Their payload revisions,

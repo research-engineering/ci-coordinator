@@ -137,9 +137,33 @@ Set `CI_COORDINATOR_INSTALLATION_ID` and `CI_COORDINATOR_PLAN_URL` repository
 variables to the reviewed deployment values. The endpoint is also the OIDC
 audience. Produce `.ci-coordinator/plan-trust-root.v1.json` separately with the
 existing `ci-coordinator-target-artifacts render-trust-root` command and the
-deployment owner's real public plan-signing key. Commit and review that public
-trust configuration at the workflow authority revision. The generator creates
-no private key, example trust root or synthetic installation identity.
+deployment owner's real public plan-signing key. The generator creates no private
+key, example trust root or synthetic installation identity.
+
+The trust root is a new file in `.ci-coordinator`, so Full Check rejects it until
+an owner classifies it and binds it to a requirement. In the same change:
+
+1. Add `.ci-coordinator/plan-trust-root.v1.json` to `memberIds` of the
+   `generated.documents` source, in sorted order, in
+   [`runtime-entrypoint-disposition.v1.json`](../specs/ci-coordinator-runtime/runtime-entrypoint-disposition.v1.json)
+   and in its packaged copy
+   `backend/src/ci_coordinator/runtime_settings/resources/runtime-entrypoint-disposition.v1.json`.
+   Both files must stay identical.
+2. Copy the row of `.ci-coordinator/test-manifest.v1.json`, in sorted order, in
+   `proofkit/routes/proofkit-adoption.v2.json` and in
+   `proofkit/required-binding-tuples.v1.json`. In the copy replace the path and,
+   in the route file, both identifiers. Then replace the SHA-256 of the route file
+   in `proofkit/requirement-bindings.json` with its new value.
+3. Refresh the projections as in [Regenerate And Check](#regenerate-and-check),
+   and commit the complete change.
+4. Check the binding, with `BASE_SHA` set to the commit that the branch starts from:
+
+   ```sh
+   PROOFKIT_BASE_REF="$BASE_SHA" PROOFKIT_HEAD_REF=HEAD \
+     backend/.venv/bin/python -m scripts.proofkit_plan_check
+   ```
+
+The owner reviews this change at the workflow authority revision.
 
 Before selected execution, complete the
 [production admission contract](../architecture/cross-cutting/production-admission.md)

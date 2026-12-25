@@ -51,7 +51,7 @@ ci_coordinator/
     outbound_tls.py            # one certificate trust for every provider client
   kernel/                      # minimal shared primitives
   observability/               # operational projection
-  operator_controls/           # monotonic operator controls
+  operator_controls/           # omission restrictions and their exact release
   persistence/                 # PostgreSQL adapters and transactions
   plan_issuance/               # signed target plan issuance
   planning_core/               # deterministic validation selection
@@ -67,7 +67,7 @@ ci_coordinator/
   shadow_evidence_cli/         # offline shadow evidence query adapter
   shadow_mode/                 # candidate-versus-baseline evidence
   target_artifacts/            # offline target-contract compiler
-  target_authority_evidence/   # replayable dormant evidence and offline publication
+  target_authority_evidence/   # replayable unactivated evidence and offline publication
   target_authority_producers/  # pure independent authority projections
   target_authority_relation/   # pure authority-transition relation
   validation_contract/         # closed obligation and depth algebra
@@ -217,7 +217,7 @@ Not every package is a DDD bounded context. `Kind` states why a boundary exists;
 | `identity_admission`                                                        | trust context                               | Convert untrusted webhook or Actions identity evidence into bounded trusted values.                                                                             | MS-5, MS-10, MS-11      |
 | `control_plane_identity`                                                    | trust context                               | Convert exact Keycloak evidence into role-bounded human or workload principals, opaque sessions, logout effects, and proposal-bound reviewer bindings.          | MS-7, MS-10, MS-11      |
 | `capacity_qualification`                                                    | external evidence context                   | Admit one exact signed capacity epoch and verify audit-storage retention prerequisites without deployment or deletion authority.                                | MS-3, MS-8, MS-11       |
-| `ci_economics`                                                              | evidence and measurement capability         | Collect bounded terminal attempt evidence, derive exact CI durations, and own finite retention without influencing omission safety.                             | MS-3, MS-8, MS-11       |
+| `ci_economics`                                                              | evidence and measurement capability         | Observe repositories, collect finite attempt evidence, keep the permanent CI history archive, and derive durations and forecasts without omission authority.    | MS-3, MS-8, MS-11       |
 | `config_control`                                                            | pure policy context                         | Convert bounded source bytes into a deterministic admitted policy draft or typed diagnostic.                                                                    | MS-9, MS-11             |
 | `config_epochs`                                                             | lifecycle context                           | Register, activate, and roll back immutable policy revisions.                                                                                                   | MS-8, MS-9, MS-11       |
 | `github_ingestion`                                                          | ingestion context                           | Normalize trusted provider events with immutable provenance.                                                                                                    | MS-8, MS-11             |

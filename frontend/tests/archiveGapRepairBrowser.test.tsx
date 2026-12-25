@@ -2,12 +2,15 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { ArchiveBrowser } from "../src/features/ciEconomics/ArchiveBrowser";
+import { WorkbenchPage } from "../src/features/workbench/WorkbenchPage";
 import { archiveGapPage } from "./archiveFixture";
 import { controlPlaneSessionFixture } from "./fixture";
 import { historyStatus } from "./historyFixture";
 
 afterEach(() => {
   cleanup();
+  sessionStorage.clear();
+  history.replaceState(null, "", "/workbench");
   vi.unstubAllGlobals();
 });
 function props() {
@@ -214,9 +217,8 @@ test.each([false, true])(
   },
 );
 
-test("unknown retry survives hidden tabs and CSRF rotation; exact replay refreshes evidence", async () => {
+test("unknown retry survives hidden tabs; exact replay refreshes evidence", async () => {
   const commands: unknown[] = [];
-  const csrf: (string | null)[] = [];
   let reads = 0;
   vi.stubGlobal(
     "fetch",
@@ -227,7 +229,6 @@ test("unknown retry survives hidden tabs and CSRF rotation; exact replay refresh
       }
       const command = (await request.json()) as { operationId: string };
       commands.push(command);
-      csrf.push(request.headers.get("x-csrf-token"));
       if (commands.length === 1) throw new TypeError("lost response");
       return Response.json({
         outcome: "replayed",
@@ -250,16 +251,59 @@ test("unknown retry survives hidden tabs and CSRF rotation; exact replay refresh
   view.rerender(<ArchiveBrowser {...input} active={false} />);
   await act(async () => {});
   expect(reads).toBe(readCount);
-  view.rerender(
-    <ArchiveBrowser {...input} session={{ ...input.session, csrfToken: "z".repeat(43) }} />,
-  );
+  view.rerender(<ArchiveBrowser {...input} />);
   await userEvent.click(screen.getByRole("button", { name: "Retry same request" }));
   await screen.findByText(/Archive retry admission confirmed/);
   expect(commands).toHaveLength(2);
   expect(commands[0]).toEqual(commands[1]);
-  expect(csrf[1]).toBe("z".repeat(43));
   expect(input.onChanged).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(reads).toBeGreaterThan(readCount));
+});
+
+test("the page keeps an unknown retry across tabs, and a renewed session discards it unsent", async () => {
+  history.replaceState(
+    null,
+    "",
+    "/workbench?installationId=1&repositoryId=2&limit=10&view=economics&economicsTab=history",
+  );
+  const { status } = props();
+  const session = controlPlaneSessionFixture({ roles: ["audit", "configure", "read"] });
+  const commands: string[] = [];
+  let renewed = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/api/v1/auth/session")
+        return Response.json(renewed ? { ...session, csrfToken: "z".repeat(43) } : session);
+      if (request.method === "POST") {
+        commands.push(await request.text());
+        if (commands.length === 1) throw new TypeError("lost response");
+        renewed = true;
+        return Response.json({ ok: false, error: "unauthenticated" }, { status: 401 });
+      }
+      if (pathname.endsWith("/history")) return Response.json(status);
+      if (pathname.endsWith("/archive/gaps")) return Response.json(archiveGapPage());
+      return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
+    }),
+  );
+  const openGaps = async () =>
+    userEvent.click(await screen.findByRole("radio", { name: "Collection gaps" }));
+  render(<WorkbenchPage />);
+  await openGaps();
+  await select();
+  await userEvent.click(screen.getByRole("button", { name: "Queue archive retries" }));
+  await screen.findByText(/The result is unknown/);
+
+  await userEvent.click(screen.getByRole("tab", { name: "Budgets" }));
+  await userEvent.click(screen.getByRole("tab", { name: "History" }));
+  await userEvent.click(screen.getByRole("button", { name: "Retry same request" }));
+  await screen.findByText(/Unsent input and unconfirmed commands .+ were not kept/);
+  await openGaps();
+  await screen.findByRole("checkbox", { name: "Select retryable gaps on this page" });
+  expect(screen.queryByText(/The result is unknown/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Retry same request" })).not.toBeInTheDocument();
+  expect(commands).toEqual([commands[0], commands[0]]);
 });
 
 test.each([

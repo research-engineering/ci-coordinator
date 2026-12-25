@@ -194,8 +194,18 @@ def entrypoint_projection(
             sources.root, profile.workflow_directories, suffixes={".yaml", ".yml"}
         ),
     }
-    if any(records[name].member_ids != paths for name, paths in members.items()):
-        raise ValueError("proof refresh cannot classify new or missing entrypoint members")
+    differences = [
+        _member_difference(name, records[name].member_ids, paths)
+        for name, paths in members.items()
+        if records[name].member_ids != paths
+    ]
+    if differences:
+        raise ValueError(
+            "proof refresh cannot classify new or missing entrypoint members: "
+            + "; ".join(differences)
+            + f". After an owner decision, update memberIds in {DISPOSITION_PATH}"
+            f" and {BUNDLED_DISPOSITION_PATH}"
+        )
     if any(
         {DISPOSITION_PATH, BUNDLED_DISPOSITION_PATH}.intersection(paths)
         for paths in members.values()
@@ -222,6 +232,12 @@ def entrypoint_projection(
         row["currentTarget"] = "sha256:" + digest
     projected = _projected_json(original, document)
     return {DISPOSITION_PATH: projected, BUNDLED_DISPOSITION_PATH: projected}
+
+
+def _member_difference(name: str, declared: tuple[str, ...], found: tuple[str, ...]) -> str:
+    new = sorted(set(found) - set(declared))
+    missing = sorted(set(declared) - set(found))
+    return f"{name} new {new} missing {missing}"
 
 
 def _directory_members(

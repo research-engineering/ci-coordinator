@@ -199,6 +199,13 @@ machine contract; in particular, declarative resources nested under production
 source roots remain declarative. Every observed path receives exactly one
 disposition, including paths outside the source cohorts.
 
+A source file must match an explicit rule. Image build and verification tools, lint
+configuration and the frontend development harness are production-like scripts. The
+`other` default holds only files without a source signal, such as license texts,
+images and word lists. A repository test fails when a Python, ECMAScript, shell, SQL
+or Go file reaches that default, because the queue would skip the file and still
+report itself complete.
+
 Production and test units use separate candidate cohorts. The default queue is
 unbounded; an explicit bounded review budget must report queue completeness and
 truncation, and every cap-deferred unit remains `ABSTAIN`.

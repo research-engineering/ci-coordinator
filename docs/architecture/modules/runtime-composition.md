@@ -33,7 +33,7 @@ provider, durable idempotency, or policy-projection adapter is absent.
 | `non_enforcing` before adapter closure          | no ASGI process                                                                  | typed startup rejection with sorted adapter identifiers | partial route mounting, in-memory durability substitute, selected dispatch |
 | `non_enforcing` after adapter closure           | the complete candidate route set                                                 | derived from concrete dependency facts                  | selected dispatch or omitted-check success                                 |
 | `enforcing` without production admission        | no ASGI process                                                                  | typed startup rejection                                 | selected dispatch, partial authority, fallback suppression                 |
-| `enforcing` after admission and adapter closure | complete route set with receipt-bound selected issuance only for admitted scopes | derived from concrete dependency facts, not receipt age | unscoped omission, receipt-free selected plans, override bypass            |
+| `enforcing` after admission and adapter closure | complete route set with receipt-bound selected issuance only for active scopes   | derived from concrete dependency facts, not receipt age | unscoped omission, receipt-free selected plans, override bypass            |
 
 The second row is a deliberate safety boundary. Mounting only a subset of
 stateful routes would make the deployment appear available while silently
@@ -86,7 +86,7 @@ does not transfer an external caller.
 `disabled` constructs only observability routes. `non_enforcing` constructs one
 typed graph containing PostgreSQL units of work, GitHub App transport, bounded
 OIDC JWKS retrieval, request-bound authentication, signed fallback issuance,
-hot config registration and activation, monotonic operator controls, capacity
+hot config registration and activation, audited operator controls, capacity
 shaping, reconciliation, shadow evidence, provider inventory, exact-commit
 workflow discovery, readiness, and lifecycle ownership.
 The graph constructs exactly one shared workflow snapshot reader for direct
@@ -118,8 +118,9 @@ graph for these owned clients. At client construction, an injected test
 transport and an explicit proxy are mutually exclusive: `not (T and P)`.
 This is at most one, not exclusive-or; `T = false, P = false` is the
 ordinary direct-client case.
-The graph sets `enforcement_enabled=False`; it has no selected-dispatch or
-successful omitted-check publisher capability.
+The graph receives no production request authority, so the planning service can issue
+only FullCI. It has no selected-dispatch or successful omitted-check publisher
+capability.
 
 `enforcing` is a separate composition path. Before allocating provider clients
 or the serving engine it reads one bounded final-component-no-symlink canonical receipt,
@@ -229,7 +230,7 @@ the [close-outcome design](../../features/http-close-outcome.md) and its
 
 ```text
 ConstructedNonEnforcingRuntime
-and EnforcementEnabled = false
+and ProductionRequestAuthority = absent
 and NoSelectedDispatchCapability
 and NoOmittedSuccessPublisher
 => RunnableShadowCandidate
@@ -238,13 +239,21 @@ and not AuthoritativeDynamicCI
 
 ```text
 ConstructedEnforcingRuntime
-and ValidProductionAdmissionReceipt
 and RepositoryScopeAdmitted
-and not ForceFullCI(RepositoryScope)
+and ActiveScopeGeneration(RepositoryScope, Receipt)
+and ValidProductionAdmissionReceipt(Receipt)
+and CurrentSourceAndProviderObservationEquals(Receipt)
+and not ForceFullCI(Subject)
+and not DisableOmission(RepositoryScope)
 => SelectedExecutionMayBeIssued
 
 otherwise => FullCI
 ```
+
+`Receipt` is the retained receipt that the active generation of the scope names; it
+is verified again for each request. Registering a receipt at startup activates no
+generation. [Production admission](../cross-cutting/production-admission.md#6-request-and-issuance-admission)
+owns the transactional predicate and its time bound.
 
 Constructive evidence is the typed graph plus native unit, PostgreSQL restart,
 HTTP/OIDC, readiness, lifecycle, and full-composition witnesses. The

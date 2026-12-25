@@ -25,14 +25,14 @@
       "rejectedArgument": "The ledger-head lock is intrinsically an architecture bug and should be replaced with per-repository chains.",
       "scope": "The current complete-ledger total-order and paired-state audit contract, not the measured cost of its implementation.",
       "ownerReferences": [
-        {"path": "docs/architecture/modules/audit-replay.md", "sha256": "59941c7d46bb518c1ca9748be6db86ccdeafb2d0779b0ab74eea09e4e7421f42"}
+        {"path": "docs/architecture/modules/audit-replay.md", "sha256": "e02ba9a26d326f806a5fd65059dd6f6279f37640f6d36ff5de120f9e2e8b04b9"}
       ],
       "assumptions": ["One retained total order remains an owner requirement.", "No measured capacity result proves the current serialization budget unacceptable."],
       "protectedObservations": ["Subject filtering cannot hide corruption elsewhere in the frozen chain.", "An audit event and its owning state transition commit atomically."],
       "simplestAlternative": "Partition audit order by repository with a new cross-chain verification and checkpoint contract.",
       "rationale": "Partitioning changes the proof relation rather than preserving the same contract faster. Such a transition needs explicit owner admission and witnesses.",
-      "acceptedCost": "Audit appends serialize on the ledger head; throughput and contention still require measurement.",
-      "falsifiers": ["A reachable deadlock or excessive lock duration violates the admitted lifecycle.", "Measured representative load exceeds the capacity budget."],
+      "acceptedCost": "Audit appends serialize on the ledger head, and one complete verification reads every retained event of every repository. Throughput, contention and verification time still require measurement.",
+      "falsifiers": ["A reachable deadlock or excessive lock duration violates the admitted lifecycle.", "Measured representative load exceeds the capacity budget.", "One complete verification of a representative ledger exceeds its admitted time budget."],
       "revisionTriggers": ["The audit owner no longer requires one total order.", "Contention measurements or deployment topology justify a versioned alternative."],
       "residualReview": "Review lock ordering, transaction duration, cancellation, throughput, retention and checkpoint integrity. Do not report capacity as proved by this record."
     },
@@ -42,7 +42,7 @@
       "rejectedArgument": "Canonical audit payload text should unconditionally be replaced by JSONB because JSONB is the modern PostgreSQL JSON type.",
       "scope": "The durable byte identity used by audit hashing and replay, not auxiliary analytical projections.",
       "ownerReferences": [
-        {"path": "docs/architecture/modules/audit-replay.md", "sha256": "59941c7d46bb518c1ca9748be6db86ccdeafb2d0779b0ab74eea09e4e7421f42"}
+        {"path": "docs/architecture/modules/audit-replay.md", "sha256": "e02ba9a26d326f806a5fd65059dd6f6279f37640f6d36ff5de120f9e2e8b04b9"}
       ],
       "assumptions": ["Prepared canonical payload bytes remain authoritative for the retained hash.", "Queries do not require replacing that byte authority with normalized database JSON."],
       "protectedObservations": ["Persistence writes the exact prepared payload used to derive its hash, without rereading or recanonicalizing caller data."],
@@ -59,7 +59,7 @@
       "rejectedArgument": "A file is a blockable god-file solely because its line count, exports or fan-out exceed a threshold.",
       "scope": "Metric-only severity assignment under the current repository module-ownership policy.",
       "ownerReferences": [
-        {"path": "docs/architecture/cross-cutting/module-ownership-and-decomposition.md", "sha256": "43214f42980369bcad82b9c66f459c3f5329b9fac4e2c64420c72cdf6a78affa"}
+        {"path": "docs/architecture/cross-cutting/module-ownership-and-decomposition.md", "sha256": "3a0c159e0b156487ee40add41bd33ac6bfc89864d5ec45bab73129d26393b8c7"}
       ],
       "assumptions": ["The finding provides only selection metrics, not a closed forbidden-coownership proof."],
       "protectedObservations": ["Production and test cohorts remain distinct.", "Real boundary defects remain reviewable even in small files."],
@@ -76,7 +76,7 @@
       "rejectedArgument": "The service requires an internal broker, separate CQRS database or microservices solely to qualify as an enterprise architecture.",
       "scope": "Internal deployment boundaries of the current modular monolith; external provider recovery is a separate obligation.",
       "ownerReferences": [
-        {"path": "docs/decisions/backend-architecture-style.md", "sha256": "8a4e47a035a3a77d9bd5259fd6bd3083568f1dff190ddecc5d2dcd90d24ff8c5"}
+        {"path": "docs/decisions/backend-architecture-style.md", "sha256": "dc7d9d3bfc4bc3a18e314cba4acf2761bba3afbdf4ee9ef34b72b76351748993"}
       ],
       "assumptions": ["One deployable backend and transactional database still satisfy the admitted context.", "No independent internal consumer or deployment boundary has been required."],
       "protectedObservations": ["Local state and audit changes remain atomic.", "Provider timeout, ambiguity and recovery remain explicit rather than treated as local calls."],

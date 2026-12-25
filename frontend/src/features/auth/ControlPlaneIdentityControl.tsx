@@ -34,14 +34,17 @@ export function ControlPlaneIdentityControl({
   if (result.kind === "authenticated") {
     const user = result.session.user;
     const name = user.displayName ?? user.preferredUsername ?? "Administrator";
-    const detail = user.preferredUsername ?? `${result.session.roles.length} assigned roles`;
+    const roles = result.session.roles;
     return (
       <div className="identity-stack">
         <div className="identity-control" title={name}>
           <CircleUserRound aria-hidden="true" />
           <span className="identity-copy">
             <strong>{name}</strong>
-            <span>{detail}</span>
+            {user.preferredUsername ? <span>{user.preferredUsername}</span> : null}
+            <span className="identity-roles">
+              {roles.length > 0 ? `Roles: ${roles.join(", ")}` : "No assigned roles"}
+            </span>
           </span>
           <button
             type="button"

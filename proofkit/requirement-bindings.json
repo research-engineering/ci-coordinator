@@ -10,7 +10,7 @@
     ["ci-coordinator.routes.operator-ui","proofkit/routes/operator-ui.v2.json","99dd8b664f09c6a1665ce589f094d915cbb1f9756a8ca8c34716f987e166ee29"],
     ["ci-coordinator.routes.proofkit-adoption","proofkit/routes/proofkit-adoption.v2.json","4c550cf35f9f87e271db73899e089a0b1f372263fe284880b276e8974223fc61"],
     ["ci-coordinator.routes.release","proofkit/routes/release.v2.json","dd4412daedd924e394a61e6b6a3b40e5e1684fe54c1b8009f2d94fefc8b4174f"],
-    ["ci-coordinator.routes.runtime","proofkit/routes/runtime.v2.json","1ea82116b1cba1c6fa92bc8757f5b9f04b9b9e3ca604b6fb960dc0acec2fc2a4"]
+    ["ci-coordinator.routes.runtime","proofkit/routes/runtime.v2.json","05171fb09b88c7297d57fc010cb59d7028475831e81731d6897635b12a5da51e"]
   ],
   "nonClaims": ["This index authenticates route-source bytes; final route admission remains owned by Agentic Proofkit."]
 }

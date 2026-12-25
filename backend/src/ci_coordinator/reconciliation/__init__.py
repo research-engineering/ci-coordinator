@@ -1,6 +1,5 @@
 """Pure reconciliation domain contracts and classification."""
 
-from ci_coordinator.reconciliation.check_summary import CheckSummary, summarize_check
 from ci_coordinator.reconciliation.contract import (
     CandidateEvidenceContext,
     OmittedSignalJobs,
@@ -100,7 +99,6 @@ __all__ = [
     "MAX_RECONCILIATION_LEASE_SECONDS",
     "RECONCILIATION_SUBJECT_SCHEMA_VERSION",
     "CandidateEvidenceContext",
-    "CheckSummary",
     "ConvergenceTerminalReason",
     "DrainResult",
     "ObservationAppend",
@@ -162,5 +160,4 @@ __all__ = [
     "record_result",
     "register_subject",
     "release_terminal_claim",
-    "summarize_check",
 ]

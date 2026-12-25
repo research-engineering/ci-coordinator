@@ -64,14 +64,23 @@ disabling only its rejection; a second manifest call alone is insufficient.
 
 ## Parser, Rules And Renderer
 
-Pin `@mermaid-lint/core` 0.53.1 and official Mermaid 11.17.2 independently.
-GitHub's viewscreen Mermaid bundle observed on 2026-09-19 identifies 11.17.2;
-its source digest is `0803a3a20192d3b75d92e034cdde89ba572a3656c2789310144a71136e9a44a1`.
-The bundle is `mermaidMarkdown-0cdab810ac992b6822c1.js` from
+Pin `@mermaid-lint/core` 0.53.1 and official Mermaid 12.0.0 independently; the
+[checked profile](../specs/ci-coordinator-proofkit-adoption/documentation-diagrams-profile.v1.json)
+owns both versions.
+GitHub's viewscreen Mermaid bundle observed on 2026-12-25 identifies 12.4.1;
+its source digest is `57e06fab2e25e35504f03968976e8960d7e346eb832c1429476daa64bc702cad`.
+The bundle is `mermaidMarkdown-9e46e8e14943a4be413a.js` from
 `https://viewscreen.githubusercontent.com/static/assets/`.
-Core currently depends on Mermaid 11.16.1. Mermaid 12 and mmdc 11.17.0
-are different version contracts; do not silently override dependencies or infer
-GitHub compatibility from the newest release number.
+On 2026-09-19 GitHub still served 11.17.2. The pin stays on major version 12
+because GitHub now uses that version too.
+The bundle sets no layout, so GitHub uses `elk`, the default of version 12. The
+profile sets `layout: dagre`, `look: classic` and `theme: default`: this check
+proves that a diagram renders, not how GitHub lays it out. Observe the bundle
+again and choose the pin anew when GitHub fails to render a diagram that this
+check admits, or before a change of the major version.
+Core currently depends on Mermaid 11.16.1. That version, Mermaid 12 and mmdc
+11.17.0 are different version contracts; do not silently override dependencies or
+infer GitHub compatibility from the newest release number.
 
 Use the observed GitHub initialization settings in a declared checked profile:
 `securityLevel: antiscript`, `startOnLoad: false`, flowchart padding 48, sequence
@@ -134,7 +143,7 @@ between bodies. Produce actionable source-line diagnostics and optional SVGs.
 
 After initialization, read the pinned renderer's effective `maxTextSize` and
 require a positive safe integer. Reject an original body above that UTF-16 limit
-before calling render. In Mermaid 11.17.2, preprocessing before the fallback
+before calling render. In Mermaid 12.0.0, preprocessing before the fallback
 check only preserves or reduces code length; metadata titles are separate from
 that code, and admitted sources cannot override configuration. Thus
 `preprocessed.length <= original.length <= effectiveLimit` excludes the fallback

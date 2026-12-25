@@ -5,7 +5,7 @@ Last verified: 2026-09-04
 
 ## 1. Owned Invariant
 
-The [admitted Proofkit release](../../decisions/proofkit-0-14-12-consumer-admission.md)
+The [admitted Proofkit release](../../specs/ci-coordinator-proofkit-adoption/overview.md#proofkit-01418-revalidation)
 owns reusable proof mechanics; its exact installed version is pinned in the
 [backend lock](../../../backend/uv.lock).
 CI Coordinator owns product meaning, native witness execution, evidence
@@ -106,8 +106,10 @@ fail-closed semantics and record the gap as upstream feedback.
 
 The pinned release is admissible only when the registry identity, supported
 wheel set, consumer contract surface, and repository-owned witnesses agree.
-This specification owns the current Proofkit release identity and supported
-wheel snapshot. It supersedes only those version-specific facts in the accepted
+The [adoption package](../../specs/ci-coordinator-proofkit-adoption/overview.md#proofkit-01418-revalidation)
+owns the current release identity and the comparison of the consumed contracts; the
+backend lock owns the wheel hashes, and `scripts/proofkit_dependency.py` checks
+them. They supersede only those version-specific facts in the accepted
 Python tooling decision; that decision retains the Python-only tooling,
 distribution-channel, platform-class, and admission-rationale authority.
 
@@ -120,7 +122,11 @@ AdmittedProofkitVersion(v) iff
   and RepositoryProofRoutesPass(v)
 ```
 
-For `0.6.0`, the current capability disposition is:
+The following capability disposition was decided for `0.6.0`, and its reasons
+describe that release. It still applies: every later admission kept the same seven
+consumed commands and adopted no further surface. The
+[0.14.18 revalidation](../../specs/ci-coordinator-proofkit-adoption/overview.md#proofkit-01418-revalidation)
+owns the current contract comparison.
 
 | Surface                                                         | Disposition               | Reason                                                                                                                                                                                               |
 |-----------------------------------------------------------------|---------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -145,8 +151,9 @@ The normalized v1 projection remains large because it materializes every exact
 requirement, path, scenario, witness, command-set, and environment-set route.
 JSON whitespace is not the semantic owner of that growth. The tracked v2
 source-set declarations are the compact authority; the v1 graph is an ephemeral
-compatibility projection submitted to Proofkit. Version 0.6.0 still cannot
-infer the consumer-owned positive/falsification pairing.
+compatibility projection submitted to Proofkit. The positive/falsification pairing
+stays consumer-owned: this repository declares it and does not expect Proofkit to
+infer it.
 
 ```text
 V2RouteAuthorityAdmitted iff

@@ -427,25 +427,83 @@ rolling transition.
 
 ## 9. Failure Algebra
 
-The implementation exposes stable typed compatibility failures, not PostgreSQL
-or Alembic exception text:
+The implementation raises typed exceptions with fixed messages, not PostgreSQL or
+Alembic exception text. The exception class is the stable identity of a failure.
+`DatabaseCompatibilityError` in `persistence/errors.py` is the base class of the
+others:
+
+| Exception                                 | Cause                                                                    | Profile label                                |
+|-------------------------------------------|--------------------------------------------------------------------------|----------------------------------------------|
+| `DatabaseCompatibilityTimeout`            | SQLSTATE `55P03` while the fence is acquired                             | `database_compatibility_fence_timeout`       |
+| `DatabaseQueryCancelled`                  | SQLSTATE `57014` while the fence is acquired                             | `database_query_cancelled`                   |
+| `DatabaseCompatibilityTransactionTimeout` | SQLSTATE `25P04` while the fence is acquired                             | `database_compatibility_transaction_timeout` |
+| `DatabaseCompatibilityOutcomeUnknown`     | connection loss, SQLSTATE class `08`, while the fence is acquired        | `database_compatibility_outcome_unknown`     |
+| `DatabaseCapabilityUnavailable`           | the current revision has no declaration or lacks a required capability   | `database_capability_unavailable`            |
+| `DatabaseCapabilityUnavailable`           | schema, principal, or grant facts differ from a required capability      | `database_schema_capability_mismatch`        |
+| `DatabaseCapabilityUnavailable`           | seeded or retained row facts differ from a required capability           | `database_data_capability_mismatch`          |
+| `DatabaseCompatibilityError`              | the effective transaction isolation is wrong                             | `database_isolation_mismatch`                |
+| `DatabaseCompatibilityError`              | more capability rows than the profile admits                             | `database_declaration_bounds_exceeded`       |
+| `DatabaseCompatibilityError`              | any other unreadable, ambiguous, or malformed head, declaration, or fact | none                                         |
+
+The profile label is the name that the machine contract gives to the failure. The
+exceptions do not carry it. Three labels are also emitted elsewhere:
+`database_capability_unavailable` is a readiness reason, and
+`database_declaration_bounds_exceeded` and `database_declaration_replay_conflict` are
+contract codes. The bounded workbench read reports every failure of its snapshot as
+`WorkbenchReadError`, also a wrong isolation or read-only state, whose label is
+`database_snapshot_read_isolation_mismatch`.
+
+Pure declaration checks raise `CompatibilityContractError` instead, which has a
+stable `code`. When retained rows fail such a check, the reader wraps it in one of
+the exceptions above and keeps it as the cause. It passes unchanged only for
+code-owned input: a declaration, replay, or downgrade target that a migration
+proposes, or the required capability set of an operation. The complete set of codes
+is:
 
 ```text
-database_compatibility_fence_timeout
-database_query_cancelled
-database_compatibility_transaction_timeout
-database_compatibility_outcome_unknown
-database_isolation_mismatch
-database_migration_head_invalid
-database_declaration_missing
-database_declaration_invalid
+database_capability_definition_unknown
+database_capability_descriptor_invalid
+database_capability_descriptor_rewritten
+database_capability_identifier_duplicate
+database_capability_identifier_invalid
+database_capability_identifier_too_large
+database_declaration_bootstrap_invalid
+database_declaration_bootstrap_required
 database_declaration_bounds_exceeded
-database_capability_unavailable
-database_schema_capability_mismatch
-database_data_capability_mismatch
-database_privilege_mismatch
-database_compatibility_store_unavailable
+database_declaration_capabilities_empty
+database_declaration_capabilities_unordered
+database_declaration_contract_invalid
+database_declaration_duplicate_bootstrap
+database_declaration_expand_invalid
+database_declaration_generation_gap
+database_declaration_generation_invalid
+database_declaration_hash_mismatch
+database_declaration_lineage_invalid
+database_declaration_parent_invalid
+database_declaration_protocol_invalid
+database_declaration_replay_conflict
+database_declaration_revision_invalid
+database_declaration_successor_invalid
+database_declaration_transition_invalid
+database_downgrade_target_invalid
+database_required_capabilities_bounds_exceeded
+database_required_capabilities_empty
 ```
+
+Readiness projects these failures to fixed reasons:
+
+| Readiness reason                  | Cause                                                                                                        |
+|-----------------------------------|--------------------------------------------------------------------------------------------------------------|
+| `code_migration_unavailable`      | the packaged migration directory cannot be read                                                              |
+| `code_migration_heads_not_unique` | the packaged migrations have no single head                                                                  |
+| `database_capability_unavailable` | `DatabaseCapabilityUnavailable`, no ledger head row, or a capability of the complete runtime is not declared |
+| `database_compatibility_invalid`  | any other `DatabaseCompatibilityError`, fence failures included                                              |
+| `store_unavailable_or_invalid`    | another database or persistence failure                                                                      |
+| `readiness_timeout`               | the readiness deadline ended first                                                                           |
+
+The remaining readiness reasons describe the
+[audit ledger](../modules/persistence.md#41-schema-compatibility), not
+compatibility.
 
 Commit cancellation or transport loss after a migration or application commit
 retains the existing unknown-outcome semantics. Compatibility admission does

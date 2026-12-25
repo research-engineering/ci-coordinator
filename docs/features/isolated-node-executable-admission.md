@@ -13,8 +13,10 @@ version, same-process guard, permission model and explicit consumer environment.
 
 Use the existing bounded subprocess primitive and a small `node_executable.py`
 adapter. When the resolved candidate and host `mise` are the same file, query
-`mise which node --tool core:node@24.20.0`. Do not execute the shim, auto-install,
-source a shell profile or fall back to a different version after rejection.
+`mise which node --tool core:node@<version>` for the one version that the
+[runtime decision](../decisions/lts-dependency-consolidation.md) admits. Do not
+execute the shim, auto-install, source a shell profile or fall back to a
+different version after rejection.
 The [mise command](https://mise.jdx.dev/cli/which.html) is read-only; its
 [versioned implementation](https://github.com/jdx/mise/blob/v2026.9.0/src/cli/which.rs)
 resolves an explicitly requested installed tool. A direct Node needs no mise.

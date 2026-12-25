@@ -46,7 +46,7 @@ value without relying on `HTTP_PROXY`, `HTTPS_PROXY`, or `NO_PROXY`. A different
 explicit value fails closed; run `mise run dev:reset` before deliberately
 changing the route.
 
-`dev:up` prepares the frozen backend Python graph, provisions PostgreSQL 18.6
+`dev:up` prepares the frozen backend Python graph, provisions PostgreSQL 18.7
 with separate migration and runtime principals, applies Alembic and exact ACLs,
 then starts the backend and browser UI. It prints JSON containing the actual
 loopback endpoints selected atomically by Docker. The frontend dependency graph is
@@ -176,6 +176,9 @@ witnesses run through the repository's GitHub workflows under the
 [same placement rule](../architecture/cross-cutting/testing-and-proofkit.md#6-required-gates-and-execution-placement).
 Use the [API campaign procedure](test-api-contracts.md#run-in-github-actions)
 for a targeted dispatch and verify the tested commit before using its result.
+The coverage run inside `mise run check` has a
+[time limit](development-workflows.md#choose-the-smallest-environment) that a slow host
+can exceed.
 
 ```sh
 mise run install
@@ -197,13 +200,43 @@ silently omitted, when its provider cannot be reached.
 
 Set `BASE_SHA` to the exact reviewed-base commit and `HEAD_SHA` to the exact
 current commit. `CI=true` is an explicit acknowledgement that this gate may
-create and remove isolated Docker resources; it is neither an execution-policy
-exception nor a readiness claim.
+create and remove isolated Docker resources, and that it leaves three stacks
+behind; it is neither an execution-policy exception nor a readiness claim.
+
+`development.stack` is made for a disposable Linux machine, such as a GitHub
+runner. It cannot pass on macOS, and neither can the full plan: at the latest, its
+first in-flight cancellation probe refuses the host with
+`native_watch_host_or_checkout_unqualified`, and the witness removes its own stack.
 
 If you interrupt this command while `development.stack` runs, the witness can be
 killed before it removes its containers, database volume, detached worktree and
 generated credentials. Find each `instance_recovery` line in the output and run
 its `commands` in order.
+
+### Remove The Retained Stacks
+
+A successful `development.stack` keeps three running stacks on purpose: one for each
+probe that kills a watch, debugger or startup controller. Each has its containers,
+database volume, detached worktree and generated credentials. A disposable runner
+removes them with the machine. On a machine that you keep, take `projectName`,
+`repoRoot`, `stateHome` and `tempRoot` from each `retainedFixture` in the JSON line
+that the witness prints on success. Run for each one, from the primary worktree:
+
+```sh
+docker compose --project-name "$PROJECT_NAME" down --volumes --remove-orphans
+git worktree remove --force "$REPO_ROOT"
+rm -rf "$STATE_HOME" && rmdir "$TEMP_ROOT"
+```
+
+The Compose client of the killed controller can still be working. If
+`docker ps --all --filter "label=com.docker.compose.project=$PROJECT_NAME"` lists a
+container after the first command, repeat that command before you continue.
+
+A failed or interrupted run names at most the stack of its last probe. Look for the
+others in the temporary directory as `ci-coordinator-watch-abandoned-*`,
+`ci-coordinator-debug-abandoned-*` and `ci-coordinator-up-abandoned-*`. The project
+name is the name of the directory in `state/instances`. These commands apply only to
+such probe stacks, never to an interactive instance.
 
 ## Direct Command Fallback
 

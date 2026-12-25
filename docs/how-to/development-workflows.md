@@ -39,6 +39,16 @@ not install and may share an admitted environment. If an installer fails or is
 interrupted, explicitly prepare the affected scope again. A later lint or test
 failure does not by itself make a completed installation stale.
 
+The full check is not guaranteed to complete on every host. It runs the whole Python
+suite with coverage in one process, and that run stops after 2,400 seconds. A complete
+[hosted serial run](../features/ci-assurance-convergence.md#failed-execution-and-mutation)
+needed 3,015 seconds for an earlier and smaller suite; the current time is not measured.
+A `timed out after 2400 seconds` error from pytest therefore reports this limit, not a
+failed test, and it is no successful verification either. The limit is
+[deliberate](../features/generation-fenced-production-authority.md#8-completion-boundary):
+do not raise it to make the check pass. Use the pull request checks instead, which split
+the same tests into shards.
+
 `status` keeps endpoint values as strings and omits unavailable endpoints. It
 reports stopped one-shot services and their exit codes. Exit zero means a complete
 observation; `dev:smoke` owns readiness. Partial or changing observations return
@@ -92,7 +102,8 @@ mise exec -- pnpm diagrams:check
 
 This bounded documentation witness is admitted locally. It reads the full current
 documentation corpus, uses CommonMark extraction, applies the explicit lint policy
-and renders every admitted block with Mermaid 11.17.2 in Playwright Chromium.
+and renders every admitted block in Playwright Chromium with the Mermaid version
+of the [diagram profile](../specs/ci-coordinator-proofkit-adoption/documentation-diagrams-profile.v1.json).
 It does not start application services. Errors identify the source path and line.
 Run `mise exec -- pnpm diagrams:check --artifacts /absolute/new-output-directory`
 to retain SVGs for visual review; use a fresh directory for each run.

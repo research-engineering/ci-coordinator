@@ -104,6 +104,18 @@ inventory, can be validated and registered with
 waits for [CI-018](../../ROADMAP.md): the service answers `409` with
 `attestation_invalid`, and rollback to it answers `409` with `coverage_unproven`.
 
+An active policy yields a candidate with an omission only when it has all of these
+settings in `dynamicCi`:
+
+- `planningEnabled: true`;
+- an obligation with `omitAllowed: false` whose responsibility paths contain
+  `.ci-coordinator/dependency-graph.v1.json`; its job
+  [checks the dependency graph](../bootstrap-workflow-contract.md#3-revision-separation);
+- at least one other obligation with `omitAllowed: true`.
+
+`config.example.yaml` does not qualify: its only obligation is always required.
+The rule mode `observe` does not replace these settings.
+
 Stop when any workflow identity, credential profile, runner class, dependency
 graph fact, or required check is unknown. Unknown evidence must resolve to
 FullCI, not an optimistic default.
@@ -115,8 +127,11 @@ and, for generated witness shards, the
 [Bootstrap Workflow Contract](../bootstrap-workflow-contract.md) as inputs to a
 repository-owned change. Prefer an in-place `native-job-set` adapter when the
 existing workflow already has stable static jobs and an aggregate gate. Bind
-the exact repository, installation, workflow ref, OIDC audience, signing key,
-plan URL, execution registry, and FullCI route.
+the exact repository, installation, OIDC audience, signing key, plan URL,
+execution registry, and FullCI route. Admit the workflow by path in
+`CI_COORDINATOR_OIDC_ALLOWED_WORKFLOW_PATHS`: an exact
+[workflow-ref allowlist](../architecture/modules/runtime-settings.md#3-public-api)
+rejects pull request and merge group runs, because each has its own ref.
 
 Do not add path filters, remove native triggers, change required checks, or
 grant the coordinator publication authority. Provider wiring requires a
@@ -124,8 +139,7 @@ repository or platform administrator.
 
 ## 4. Exercise the Failure Matrix
 
-For pull request, push, merge group when enabled, and manual smoke events,
-exercise:
+For pull request, push, and merge group when enabled, exercise:
 
 - valid OIDC and signed FullCI fallback;
 - missing or unreachable coordinator URL;
@@ -137,6 +151,9 @@ exercise:
 
 Every case must leave native validation unchanged. A failure that becomes a
 green optimized result invalidates the pilot.
+
+A manual run (`workflow_dispatch`) never requests a plan. Check only that it
+completes FullCI and the aggregate gate.
 
 ## 5. Observe Through Metrics And Durable Read Models
 
@@ -151,6 +168,13 @@ curl --include "${COORDINATOR_URL}/readyz"
 curl --fail-with-body --header @/run/secrets/ci-coordinator-metrics-header \
   "${COORDINATOR_URL}/metrics"
 ```
+
+Once a policy with `dynamicCi` is active, first prove that the pilot collects evidence.
+After a successful FullCI run for a change that the candidate only partly selects,
+`ci_coordinator_shadow_comparisons_total` must grow. If it does not, stop the
+observation window. `ci_coordinator_planner_omissions_total` at zero means that no
+admitted candidate omits a check: read `ci_coordinator_planner_fallbacks_total` and
+`ci_coordinator_full_ci_fallbacks_total` by reason, and check the settings in section 2.
 
 Inspect `ci_coordinator_shadow_comparisons_total` and
 `ci_coordinator_shadow_unsafe_omissions_total`. A red FullCI run is not by itself

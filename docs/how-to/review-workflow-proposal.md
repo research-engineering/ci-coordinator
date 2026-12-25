@@ -40,7 +40,8 @@ ACL, and startup order.
 1. Open `<PUBLIC_ORIGIN>/workbench`.
 2. Select **Sign in**.
 3. Complete the administrator login flow.
-4. Confirm that the session projection shows the expected identity and roles.
+4. Confirm that the account area in the sidebar shows the expected user and lists
+   the three roles above.
 
 The browser receives only an opaque HttpOnly session cookie and a session-bound
 CSRF proof. Keycloak tokens and provider credentials are discarded or retained
@@ -53,7 +54,9 @@ only inside their exact server-side operation; none enters browser storage.
 3. Select **Workflows** in the repository sidebar and run discovery at the
    current default-branch head.
 4. Inspect the exact provider revision, workflow graph, proven facts, unknowns,
-   generated policy, proposal manifest, target epoch, and active baseline.
+   generated policy, proposal manifest, and target epoch (**Admitted draft**).
+5. Read the active configuration above the two activation steps. It names the
+   revision and epoch that an activation replaces, or states that none is active.
 
 The review control appears only for a complete, locally re-admitted,
 current-head proposal. Historical revisions, incomplete graphs, ambiguous
@@ -65,7 +68,11 @@ topology, provider failures, and manifest mismatches remain non-reviewable.
 2. GitHub opens a proposal-bound authorization request.
 3. Select the GitHub identity that owns the repository decision.
 4. Return to the workbench after GitHub redirects to the exact callback.
-5. Wait until the workbench confirms the retained review.
+5. Select **Confirm review**. The workbench does not confirm it by itself. Step 1
+   then shows **reviewed**.
+
+Activate within five minutes after you selected **Verify authority**. The review
+expires then, or earlier if your administrator session ends.
 
 The callback query is navigation context, not authority. The service consumes
 one pending transaction, resolves immutable reviewer identity and current

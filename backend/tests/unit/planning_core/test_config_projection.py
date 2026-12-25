@@ -13,7 +13,7 @@ from ci_coordinator.config_control.planning_projection import (
     __all__ as planning_projection_public_symbols,
 )
 from ci_coordinator.config_control.planning_projection import project_dynamic_ci_planning
-from ci_coordinator.planning_core import PlanningPolicy
+from ci_coordinator.planning_core import AgentAdvicePolicy, PlanningPolicy
 
 from ._epoch_support import (
     admitted_dynamic_epoch as _admitted_dynamic_epoch,
@@ -112,6 +112,44 @@ def test_policy_rules_change_the_epoch_but_no_runtime_planning_fact(
     observe_only = admit_policy_document(json.dumps(document).encode(), "json")
     assert isinstance(observe_only, ValidatedEpochDraft)
     assert project_dynamic_ci_planning(observe_only) is None
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    ["model", "m" * 256, "\u00e9" * 129, "\U0001f600" * 256, "model\0suffix"],
+    ids=["short", "ascii-limit", "over-256-bytes", "four-byte-limit", "nul"],
+)
+def test_every_admitted_model_identifier_reaches_the_planning_policy(model_id: str) -> None:
+    draft = admit_policy_document(_source_with_model_id(model_id), "json")
+    assert isinstance(draft, ValidatedEpochDraft)
+    projection = project_dynamic_ci_planning(draft)
+    assert projection is not None
+
+    assert PlanningPolicy.from_projection(projection).agent_advice.model_id_allowlist == (model_id,)
+
+
+@pytest.mark.parametrize("model_id", ["", "m" * 257, "\U0001f600" * 257])
+def test_model_identifier_outside_the_policy_schema_stops_at_admission_and_at_planning(
+    model_id: str,
+) -> None:
+    rejected = admit_policy_document(_source_with_model_id(model_id), "json")
+
+    assert isinstance(rejected, tuple)
+    assert rejected[0].instance_pointer == ("/repository/dynamicCi/agentAdvice/modelIdAllowlist/0")
+    with pytest.raises(ValueError, match="model_id_allowlist"):
+        AgentAdvicePolicy(model_id_allowlist=(model_id,))
+
+
+def _source_with_model_id(model_id: str) -> bytes:
+    document = json.loads(_dynamic_policy_source())
+    document["repository"]["dynamicCi"]["agentAdvice"] = {
+        "enabled": True,
+        "modelIdAllowlist": [model_id],
+        "promptHashAllowlist": ["a" * 64],
+        "minConfidence": 0.7,
+        "promptInjectionEvalRequired": True,
+    }
+    return json.dumps(document).encode()
 
 
 def test_projection_rejects_compiled_catalog_with_copied_epoch_identity() -> None:

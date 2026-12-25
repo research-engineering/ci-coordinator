@@ -486,7 +486,7 @@ this change does not claim rolling coexistence with the predecessor ACL.
 Gap insertion and replay use the already-held transaction-scoped repository
 lock and locked dataset row. They must not request `FOR UPDATE` on the
 immutable gap child: PostgreSQL requires an UPDATE privilege for that clause,
-while the declared gap ACL deliberately allows only SELECT/INSERT/DELETE.
+while the declared gap ACL deliberately allows only SELECT/INSERT.
 All gap writers enter through scope-locking completion or recovery paths.
 The smallest correction therefore removes the redundant child lock, not the
 least-privilege boundary. A two-connection commit/rollback witness verifies

@@ -1,6 +1,6 @@
 # Target Authority Relation
 
-Status: implemented dormant contract; provider production and activation are deferred
+Status: as-built; production admission replays this relation, which itself activates nothing
 
 Date: 2026-08-31
 
@@ -8,7 +8,8 @@ Implemented requirement: `REQ-CI-RUNTIME-031`
 
 Implemented companion requirement: `REQ-CI-RUNTIME-032`
 
-Deferred production-successor requirement: `REQ-CI-RUNTIME-030`
+Active production consumer: `REQ-CI-RUNTIME-030`, owned by
+[production admission](../cross-cutting/production-admission.md#21-current-relation-and-generation-predicate)
 
 Implementation plan:
 [Target Authority Relation Implementation Plan](../../features/target-authority-relation-implementation-plan.md)
@@ -275,8 +276,8 @@ rejection under its own contract.
 ## 8. Canonicalization And Bounds
 
 All public artifacts have versioned schemas, strict exact-key decoders, exact
-runtime container types, canonical UTF-8 JSON, UTF-16 object-key ordering, and
-domain-separated SHA-256 identities. Aggregate constructors and codecs enforce
+runtime container types, canonical UTF-8 JSON, the kernel's Unicode-scalar
+object-key order, and domain-separated SHA-256 identities. Aggregate constructors and codecs enforce
 the same relation count and document bounds. Decoding first applies the byte
 bound and strict duplicate-key/scalar admission, then requires exact canonical
 bytes and the relation depth/node profile before constructing typed artifacts.
@@ -349,11 +350,17 @@ test execution. These witnesses are bounded counterexample checks, not a proof
 of producer independence, provider truth, production capacity, or universal
 correctness.
 
-## 11. Deferred Conjuncts
+## 11. Conjuncts Outside This Module
 
-The following remain outside this module and must be completed in order. The
-stable manifest, source binding, and pure Stage B producers are implemented by
-the companion modules governed by `REQ-CI-RUNTIME-032`.
+The stable manifest, source binding, and pure Stage B producers are implemented by
+the companion modules governed by `REQ-CI-RUNTIME-032`. Durable evidence retention,
+the successor receipt, generation-fenced persistence, the drain and the atomic
+cutover are implemented by
+[production admission](../cross-cutting/production-admission.md#21-current-relation-and-generation-predicate)
+under `REQ-CI-RUNTIME-030`.
+
+The product does not implement the following. An external owner must supply them,
+and each is a premise of a production activation:
 
 1. pre-adaptation native baseline capture from independent owner and provider
    inventories;
@@ -361,10 +368,8 @@ the companion modules governed by `REQ-CI-RUNTIME-032`.
    workflow and job facts that discovery always leaves unknown; until then the
    [built-in observation producer](target-authority-producers.md#4-observation-producer)
    cannot close this relation for any repository;
-3. durable evidence retention and dormant shadow comparison;
-4. successor receipt, generation-fenced persistence, replica drain, and atomic
-   production cutover; and
-5. pilot target shadow-canary wall-time, runner-occupancy, CPU-time, fallback, and
+3. the signature of the production receipt and the attested facts of the drain; and
+4. pilot target shadow-canary wall-time, runner-occupancy, CPU-time, fallback, and
    unsafe-omission evidence.
 
 No item may be inferred from the existence of this pure package. Revision is

@@ -1,6 +1,7 @@
 # Workspace Session Continuity
 
-Status: proposed successor for navigation presentation only.
+Status: implemented, for navigation presentation only; qualification of a deployed
+renewal is open under CI-015 in the [roadmap](../../ROADMAP.md).
 Owners: operator UI requirements 005, 009, 016, 017 and 023.
 Execution: [implementation plan](workspace-session-continuity-plan.md).
 

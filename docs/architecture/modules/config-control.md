@@ -202,8 +202,10 @@ strengthening: the escaped forms in a double-quoted scalar and the same characte
 in JSON strings keep their exact value.
 
 All collection cardinalities are schema-bounded. Under the kernel tree measure,
-the exact maximum normalized document contains 28,787 nodes; the profile limit
-32,768 admits the complete schema domain with 3,981 nodes of explicit slack.
+the largest document of the schema stays below the profile limit of 32,768 nodes.
+The [document profile](../../specs/ci-coordinator-core/config-document-profile.v1.json)
+states the exact maximum as `derivedMaximumNormalizedNodes` and the explicit slack as
+`nodeLimitSlack`; a test derives both from the schema.
 
 ## 6. Policy Semantics
 
@@ -490,7 +492,8 @@ environment, or clock owner.
 ## 12. Acceptance
 
 - JSON/YAML, defaults, Unicode scalar, duplicate-key, and resource boundaries;
-- exact 28,787-node schema maximum plus 32,768/32,769 preflight boundaries;
+- exact schema node maximum and slack of the profile, plus 32,768/32,769 preflight
+  boundaries;
 - exact admitted V1 semantics, first-match rule behavior, defaults,
   `policyHash`, and `configuredValidationCatalogHash`;
 - reviewed monotonic rejection triples only;

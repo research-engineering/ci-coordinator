@@ -711,14 +711,14 @@ def test_witness_provisions_proves_and_cleans_one_owned_container() -> None:
     ) in commands
     timeout_by_command = dict(runner.calls)
     assert timeout_by_command[commands[0]] == 600
-    assert timeout_by_command[commands[proof_index]] == 1_380
+    assert timeout_by_command[commands[proof_index]] == 1_800
     assert timeout_by_command[commands[node_index]] == 60
     plan = load_quality_plan()
     python_test = plan.commands["python.test"]
     assert python_test.timeout_ms == int((PYTHON_TEST_PROCESS_TIMEOUT_SECONDS + 60) * 1_000)
     maximum_portable_timeout_ms = max(command.timeout_ms for command in plan.portable_commands())
     assert timeout_by_command[commands[proof_index]] == (maximum_portable_timeout_ms / 1_000 + 240)
-    assert plan.commands["devcontainer.verify"].timeout_ms == (1_920 + 120 + 60 + 60) * 1_000
+    assert plan.commands["devcontainer.verify"].timeout_ms == (2_340 + 120 + 60 + 60) * 1_000
     assert disconnect_index < node_index < proof_index
     assert commands[-1] == ("docker", "rm", "--force", _CONTAINER_ID)
 
@@ -869,8 +869,8 @@ def test_cumulative_work_clips_proof_and_cleanup_discovery_consumes_its_reserve(
     with pytest.raises(RuntimeError, match="test timeout"):
         verify_devcontainer(runner=runner, witness_id="test-witness")
 
-    assert observed["proof_timeout"] < 1_380
-    assert observed["proof_started"] + observed["proof_timeout"] < 1_920
+    assert observed["proof_timeout"] < 1_800
+    assert observed["proof_started"] + observed["proof_timeout"] < 2_340
     assert observed["remove_started"] - observed["cleanup_started"] == 29
     assert 0 < observed["remove_timeout"] < 120 - 29
     assert now[0] < observed["cleanup_started"] + 120
@@ -947,8 +947,8 @@ def test_failure_preserves_bounded_channel_tails_and_primary_cause(
 def test_source_finalization_is_clipped_by_the_nonrenewable_outer_phase(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(devcontainer_witness, "monotonic", lambda: 2_050.0)
-    assert devcontainer_witness._finalization_deadline(1_920) == 2_100
+    monkeypatch.setattr(devcontainer_witness, "monotonic", lambda: 2_470.0)
+    assert devcontainer_witness._finalization_deadline(2_340) == 2_520
 
 
 def _main_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> InstanceIdentity:
@@ -993,14 +993,14 @@ def test_main_shares_work_deadline_and_finalizes_source_before_success(
         assert witness_id == identity.project_name
         assert workspace_root == identity.repo_root
         assert now[0] == 25
-        assert execution_deadline == 1_920
-        now[0] = 2_030
+        assert execution_deadline == 2_340
+        now[0] = 2_450
 
     monkeypatch.setattr(devcontainer_witness, "_git", git)
     monkeypatch.setattr(devcontainer_witness, "verify_devcontainer", witness)
     assert devcontainer_witness.main() == 0
-    assert git_deadlines == [1_920, 1_920, 2_090, 2_090]
-    assert now[0] == 2_050
+    assert git_deadlines == [2_340, 2_340, 2_510, 2_510]
+    assert now[0] == 2_470
     assert json.loads(capsys.readouterr().out)["state"] == "passed"
 
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
@@ -13,7 +15,9 @@ from ci_coordinator.audit_replay import (
     list_subject_events,
 )
 from ci_coordinator.audit_replay.event import (
+    AuditEventRecord,
     AuditJsonResourceFailure,
+    audit_event_input_from_mapping,
     audit_event_to_mapping,
 )
 from ci_coordinator.audit_replay.json_resources import AUDIT_JSON_MAX_NODES
@@ -131,6 +135,73 @@ def test_replay_includes_payload_only_when_requested() -> None:
 
     assert "payload" not in compact_mapping["events"][0]
     assert with_payload_mapping["events"][0]["payload"] == event["payload"]
+
+
+def test_replay_names_the_repository_scope_that_a_scoped_event_hashes() -> None:
+    fields: dict[str, Any] = {
+        "idempotencyKey": "history-configured:7:11:1",
+        "subjectType": "policy-decision",
+        "subjectId": "ci-history:7:11",
+        "eventType": "ci-economics-history-configured/v1",
+        "createdAt": "2026-06-06T00:00:00.000Z",
+        "actor": "ci-coordinator",
+        "payload": {"revision": 1},
+    }
+    scope = {"installationId": 7, "repositoryId": 11}
+    unscoped = build_audit_event(audit_event_input_from_mapping(fields), None)
+    scoped = build_audit_event(audit_event_input_from_mapping({**fields, **scope}), None)
+
+    [unscoped_row] = _replayed_events(unscoped)
+    [scoped_row] = _replayed_events(scoped)
+
+    assert unscoped_row.keys().isdisjoint(scope)
+    assert {name: scoped_row[name] for name in scope} == scope
+    for row, identity in ((unscoped_row, {}), (scoped_row, scope)):
+        payload_hash = _sha256_of_canonical_json(fields["payload"])
+        input_hash = _sha256_of_canonical_json(
+            {
+                "schemaVersion": "ci-audit-event/v1",
+                "idempotencyKey": fields["idempotencyKey"],
+                "subjectType": row["subjectType"],
+                "subjectId": row["subjectId"],
+                "eventType": row["eventType"],
+                "payloadHash": payload_hash,
+                **identity,
+            }
+        )
+        event_hash = _sha256_of_canonical_json(
+            {
+                "schemaVersion": "ci-audit-event/v1",
+                "idempotencyKey": fields["idempotencyKey"],
+                "subjectType": row["subjectType"],
+                "subjectId": row["subjectId"],
+                "eventType": row["eventType"],
+                "createdAt": row["createdAt"],
+                "actor": row["actor"],
+                "sequence": row["sequence"],
+                "previousEventHash": row["previousEventHash"],
+                "payloadHash": payload_hash,
+                "inputHash": input_hash,
+                **identity,
+            }
+        )
+        assert (row["payloadHash"], row["inputHash"], row["eventHash"]) == (
+            payload_hash,
+            input_hash,
+            event_hash,
+        )
+
+
+def _replayed_events(event: AuditEventRecord) -> Any:
+    report: Any = audit_replay_report_to_mapping(
+        replay_audit_evidence([event], AllAuditReplayFilter())
+    )
+    return report["events"]
+
+
+def _sha256_of_canonical_json(value: object) -> str:
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def test_replay_includes_json_null_payload_when_requested() -> None:

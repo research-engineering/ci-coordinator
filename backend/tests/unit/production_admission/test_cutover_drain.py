@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import base64
+import json
+import re
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from jsonschema import Draft202012Validator, FormatChecker
 from production_admission_support import make_production_admission_fixture
 
 from ci_coordinator.config_control import RepositoryScope
@@ -23,6 +27,8 @@ from ci_coordinator.production_admission.model import ProductionScopeGrant, Prod
 
 NOW = datetime(2026, 9, 6, tzinfo=UTC)
 KEY_ID = "production-drain-test"
+ROOT = Path(__file__).parents[4]
+SCHEMA_PATH = ROOT / "docs/specs/ci-coordinator-runtime/production-drain-envelope.schema.v1.json"
 
 
 @dataclass(frozen=True)
@@ -51,6 +57,12 @@ class DrainFixture:
         }
         signature = base64.urlsafe_b64encode(self.key.sign(canonical_json(unsigned))).rstrip(b"=")
         return canonical_json({**unsigned, "signature": signature.decode("ascii")}) + b"\n"
+
+
+def _published_schema() -> Draft202012Validator:
+    schema = json.loads(SCHEMA_PATH.read_bytes())
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema, format_checker=FormatChecker())
 
 
 @pytest.fixture
@@ -223,3 +235,59 @@ def test_drain_cannot_be_constructed_or_copied_without_signature_admission(
     assert admitted is not None
     with pytest.raises(TypeError, match="token"):
         replace(admitted, envelope_digest="0" * 64)  # type: ignore[call-arg]
+
+
+def test_published_drain_schema_and_example_match_the_admitted_envelope(
+    drain: DrainFixture,
+) -> None:
+    schema = _published_schema()
+    guide = ROOT / "docs/how-to/stage-and-activate-production-authority.md"
+    [example] = [
+        value
+        for block in re.findall(
+            r"^```json\n(.*?)^```$", guide.read_text("utf-8"), re.DOTALL | re.MULTILINE
+        )
+        if (value := json.loads(block))["schemaVersion"] == PRODUCTION_DRAIN_ENVELOPE_SCHEMA
+    ]
+
+    schema.validate(json.loads(drain.sign()))
+    schema.validate(example)
+    assert drain.admit(drain.sign(example["statement"], algorithm=example["algorithm"])) is not None
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ("algorithm", "Ed25519"),
+        ("unexpected", True),
+        ("statement.unexpected", True),
+        ("statement.schemaVersion", "ci-coordinator.production-drain-statement/v2"),
+        ("statement.oldReplicasUnroutable", False),
+        ("statement.expectedScopeRevision", 0),
+        ("statement.observedAt", "2026-09-06T00:00:00+00:00"),
+        ("statement.observedAt", "2026-09-06T00:00:00Z"),
+    ],
+)
+def test_published_drain_schema_rejects_what_admission_rejects(
+    drain: DrainFixture, path: str, value: object
+) -> None:
+    section, _, name = path.rpartition(".")
+    content = (
+        drain.sign({**drain.statement.to_mapping(), name: value})
+        if section
+        else drain.sign(**{name: value})
+    )
+
+    assert drain.admit(content) is None
+    assert not _published_schema().is_valid(json.loads(content))
+
+
+def test_published_drain_schema_requires_every_member(drain: DrainFixture) -> None:
+    schema = _published_schema()
+    envelope = json.loads(drain.sign())
+    for name in envelope:
+        assert not schema.is_valid({key: envelope[key] for key in envelope if key != name}), name
+    statement = envelope["statement"]
+    for name in statement:
+        incomplete = {key: statement[key] for key in statement if key != name}
+        assert not schema.is_valid({**envelope, "statement": incomplete}), name

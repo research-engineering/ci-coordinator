@@ -7,7 +7,7 @@ storeDir: .pnpm-store
 
 overrides:
   # Remove when typed-rest-client's native edge admits the patched qs release.
-  "typed-rest-client@2.3.1>qs": 6.16.0
+  "typed-rest-client@2.3.1>qs": 6.16.1
   # Remove with the minimatch compatibility patch when Redocly admits a patched native edge.
   "minimatch@5.1.9>brace-expansion": 5.0.12
   # Remove when Chevrotain admits the Lodash fixes for
@@ -18,6 +18,10 @@ overrides:
   # Remove when jsdom 26 leaves the diagram tooling; parse5 7 has no
   # GHSA-wp8c-jm64-5g84 fix.
   "jsdom@26.1.0>parse5": 8.1.1
+  # Remove when ESLint's native edges admit minimatch 11; 10 has no fix.
+  "minimatch@10.2.6": 11.0.8
+  # Remove when Mermaid's native edge admits KaTeX 0.18; 0.16 has no fix.
+  "katex@0.16.47": 0.18.2
   # TypeScript 6 preserves the 5.9 API consumed by openapi-typescript.
   "openapi-typescript@7.13.0>typescript": ">=5 <7"
 

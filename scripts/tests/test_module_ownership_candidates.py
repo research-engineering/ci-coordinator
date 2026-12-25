@@ -12,8 +12,9 @@ from scripts.module_ownership_candidates import (
     RepositoryPathSnapshot,
     classify_file_kind,
     fixture_candidate_inventory,
+    repository_path_snapshot,
 )
-from scripts.module_ownership_profile import load_profile
+from scripts.module_ownership_profile import REPO_ROOT, load_profile
 
 
 def _write(root: Path, relative: str, content: str) -> None:
@@ -52,6 +53,14 @@ def _canonical_json_bytes(value: object) -> bytes:
         ("scripts/conformance/contract_test.py", "test"),
         ("scripts/check.py", "production-like-script"),
         ("docker/development/entrypoint.sh", "production-like-script"),
+        ("docker/runtime/security/check_stdlib.py", "production-like-script"),
+        (".qodana/preflight.sh", "production-like-script"),
+        ("frontend/dev/server.ts", "production-like-script"),
+        ("frontend/dev/cli.mjs", "production-like-script"),
+        ("frontend/eslint.config.mjs", "production-like-script"),
+        ("tooling/actionlint/main.go", "production-like-script"),
+        ("tooling/actionlint/main_test.go", "test"),
+        (".ci-coordinator/ci-coordinator.cjs", "generated"),
         (
             "backend/src/ci_coordinator/resources/profile.json",
             "declarative",
@@ -63,6 +72,22 @@ def _canonical_json_bytes(value: object) -> bytes:
 )
 def test_file_kind_classification_is_ordered_and_total(path: str, expected: str) -> None:
     assert classify_file_kind(load_profile(), path) == expected
+
+
+def test_no_repository_source_file_falls_to_the_default_kind() -> None:
+    profile = load_profile()
+    source_suffixes = {".go", ".sh", ".sql"}.union(
+        *(metric.applicable_suffixes for metric in profile.review_metrics)
+    )
+
+    unclassified = [
+        path
+        for path in repository_path_snapshot(REPO_ROOT).paths
+        if Path(path).suffix in source_suffixes
+        and classify_file_kind(profile, path) == profile.default_file_kind
+    ]
+
+    assert unclassified == []
 
 
 def test_fixture_inventory_is_deterministic_incomplete_and_cohort_separated(

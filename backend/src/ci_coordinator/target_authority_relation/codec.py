@@ -1,4 +1,4 @@
-"""Canonical round-trip codecs for dormant relation artifacts."""
+"""Canonical round-trip codecs for target-authority relation artifacts."""
 
 from __future__ import annotations
 

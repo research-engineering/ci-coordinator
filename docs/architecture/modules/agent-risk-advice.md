@@ -72,6 +72,12 @@ Strict JSON rejects duplicate keys and non-finite numbers. Text and collections
 have explicit byte or cardinality bounds, and set-like arrays must be unique and
 UTF-16 canonically ordered.
 
+A model identifier has two bounds. The published policy schema admits 1 to 256
+Unicode scalars, and `PlanningPolicy` accepts exactly that domain, so every
+admitted policy can be planned. The executor envelope is narrower: at most 256
+UTF-8 bytes and no NUL. An allowlist entry outside the envelope domain therefore
+matches no advice; it never enables advice and never stops planning.
+
 ## 5. Allowed Effects
 
 - select a known omitted obligation at its policy-defined default depth;

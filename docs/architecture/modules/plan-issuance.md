@@ -12,11 +12,14 @@ workflow run, or it receives a signed FullCI fallback envelope.
 ## 2. Public API
 
 ```text
-parse_plan_request(raw_body) -> PlanRequest | RequestError
-issue_signed_plan(request, trusted_identity) -> SignedPlanEnvelope
-verify_issuance_idempotency(identity, request_hash) -> ExistingOrNewIssue
+parse_plan_request(value) -> PlanRequest | reason
+SignedPlanIssuer.issue(request, trusted_identity, context) -> Issued | IssuanceConflict | IssuanceRejected
+IssuanceStore.save(attempted, guard?) -> existing record | None | IssuanceGuardRejected
 verify_signed_plan(envelope, *, public_key_pem, expected_key_id, clock) -> reason | None
 ```
+
+Idempotency is a property of `IssuanceStore.save`: it inserts the attempted record or
+returns the record that already holds its idempotency key.
 
 ## 3. Envelope Binding
 

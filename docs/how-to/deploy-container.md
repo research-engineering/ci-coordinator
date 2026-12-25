@@ -42,18 +42,23 @@ its GHCR manifest reference by digest:
 
 ```sh
 export CI_COORDINATOR_IMAGE='ghcr.io/research-engineering/ci-coordinator@sha256:<digest>'
-docker pull "${CI_COORDINATOR_IMAGE}"
+docker pull --platform linux/amd64 "${CI_COORDINATOR_IMAGE}"
 ```
 
 This is a destination example, not a publication receipt. Resolve an admitted
 image and digest only after the new publisher has been independently qualified.
+
+The image is built and published only for `linux/amd64`. Deploy it on an x86-64
+Linux host; the commands in this guide name the platform. An ARM64 host can run
+it only under amd64 emulation, which is not a qualified deployment.
 
 Do not deploy a mutable tag as artifact identity. The same digest must be used
 for migration, runtime, rollback evidence, and external admission receipts.
 
 The authoritative publication procedure is specified by
 [Release Artifact Publication](../architecture/cross-cutting/release-artifact-publication.md).
-A local `docker build` remains useful for development but does not establish a
+A local `docker build --platform linux/amd64 .` remains useful for development;
+without the platform it fails on an ARM64 host. It does not establish a
 registry digest, provider attestation, or production artifact. Enforcing
 startup rejects a development build identity even when all process settings
 are present.
@@ -70,16 +75,31 @@ prove declarative synchronization.
 
 ## 2. Migrate With The Migration Principal
 
+The database server runs the current PostgreSQL 18 maintenance release, at least 18.7.
+An existing 18.x server moves to it
+[on its own data directory](../decisions/postgresql-platform-baseline.md#6-move-an-existing-deployment),
+without a dump.
+
 Supply the migration DSN through the deployment secret provider. It must use
 the `postgresql+psycopg` driver and a principal authorized for the migration
 protocol. Percent-encode reserved characters in the password, for example `%40`
 for `@`: a DSN with an unescaped `@` after the credentials is rejected, because
 the rest of the password would be read as a host name and printed in errors.
 
+Let the client verify the database server: set `sslmode=verify-full` and
+`sslrootcert` in the DSN. `sslrootcert` is the path inside the container of the CA
+certificate that issued the server certificate, and the DSN host must match a name in
+that server certificate. Without these parameters libpq uses `sslmode=prefer`: it
+accepts an unverified certificate and also a connection without encryption. The service
+does not report either case. Omit the parameters only if the deployment owner has
+accepted another protection of the connection, for example a Unix socket.
+
 ```sh
-export CI_COORDINATOR_MIGRATION_DATABASE_DSN='postgresql+psycopg://...'
+export CI_COORDINATOR_MIGRATION_DATABASE_DSN='postgresql+psycopg://<migration-role>:<password>@<host>:5432/<database>?sslmode=verify-full&sslrootcert=/run/secrets/database-ca.pem'
 docker run --rm \
+  --platform linux/amd64 \
   --env CI_COORDINATOR_MIGRATION_DATABASE_DSN \
+  --mount type=bind,src=/deployment-owned/runtime-secrets/database-ca.pem,dst=/run/secrets/database-ca.pem,readonly \
   --entrypoint alembic \
   "${CI_COORDINATOR_IMAGE}" upgrade head
 ```
@@ -168,7 +188,9 @@ with the same image digest:
 ```sh
 export CI_COORDINATOR_RUNTIME_DATABASE_ROLE='ci_coordinator_runtime'
 docker run --rm \
+  --platform linux/amd64 \
   --env CI_COORDINATOR_MIGRATION_DATABASE_DSN \
+  --mount type=bind,src=/deployment-owned/runtime-secrets/database-ca.pem,dst=/run/secrets/database-ca.pem,readonly \
   --entrypoint ci-coordinator-database-access \
   "${CI_COORDINATOR_IMAGE}" apply \
   --runtime-role "${CI_COORDINATOR_RUNTIME_DATABASE_ROLE}"
@@ -185,7 +207,9 @@ any database or deployment-policy change:
 
 ```sh
 docker run --rm \
+  --platform linux/amd64 \
   --env CI_COORDINATOR_MIGRATION_DATABASE_DSN \
+  --mount type=bind,src=/deployment-owned/runtime-secrets/database-ca.pem,dst=/run/secrets/database-ca.pem,readonly \
   --entrypoint ci-coordinator-database-access \
   "${CI_COORDINATOR_IMAGE}" check \
   --runtime-role "${CI_COORDINATOR_RUNTIME_DATABASE_ROLE}"
@@ -200,8 +224,15 @@ must never receive it.
 Inject the variables listed in [`.env.example`](../../.env.example) from the
 deployment secret and configuration owners. The resolved
 `CI_COORDINATOR_DATABASE_DSN` must identify the restricted runtime principal,
-not the migration principal. The runtime adds default limits that detect a
-vanished database peer. To change one, set the libpq parameter in the DSN query;
+not the migration principal. It needs the same `sslmode` and `sslrootcert`
+parameters as the migration DSN:
+
+```text
+postgresql+psycopg://<runtime-role>:<password>@<host>:5432/<database>?sslmode=verify-full&sslrootcert=/run/secrets/database-ca.pem
+```
+
+The runtime adds default limits that detect a vanished database peer. To change one,
+set the libpq parameter in the DSN query;
 [Persistence](../architecture/modules/persistence.md#4-failure-behavior) lists them.
 
 If the deployment requires a corporate egress proxy, set the one canonical
@@ -260,7 +291,8 @@ There is no generic `_FILE` expansion for other variables, including the
 separate Alembic migration DSN.
 
 Provision `/deployment-owned/runtime-secrets` outside the checkout with only
-this service's runtime files; never include the migration credential. Mount it
+this service's runtime files and the database CA certificate `database-ca.pem` that
+the DSN names; never include the migration credential. Mount it
 read-only at `/run/secrets` as below. The image runs as `10001:10001`; arrange
 directory traversal and file read access for that identity, for example files
 owned by that UID with mode `0400`. The
@@ -270,6 +302,19 @@ other write bits, bounded UTF-8 content and no NUL. It removes at most one final
 LF and retains embedded PEM newlines. Limits are 64 KiB for DSN/webhook/private
 keys, 4 KiB for bearer/client secrets, 64 bytes for the session-key text, and
 16 KiB for the admission public key; the resolved setting is validated again.
+
+The webhook secret, both bearer tokens and both client secrets must have at least
+32 bytes. The break-glass token admits only `A-Z`, `a-z`, `0-9`, `_` and `-`; the
+metrics token also admits `.` and `~`. Padded base64, such as the output of
+`openssl rand -base64 32`, is therefore rejected as a bearer token. Generate the
+webhook secret and each bearer token with a separate run of:
+
+```sh
+openssl rand -hex 32
+```
+
+The control-plane session key has its
+[own format](configure-provider-identity.md#4-supply-the-identity-block-and-scope).
 
 Choose exactly one direct or `_FILE` form for each setting, even if a direct
 value would be empty. Direct environment injection remains supported, but file
@@ -307,6 +352,7 @@ publication alone is not proof that every bypass path is closed.
 
 ```sh
 docker run --detach \
+  --platform linux/amd64 \
   --init \
   --stop-timeout 45 \
   --name ci-coordinator \
@@ -416,7 +462,10 @@ repository scopes.
 
 The production-admission owner signs the canonical envelope outside the
 service. Store the receipt as a read-only regular file and inject its Ed25519
-public key and exact binding inputs through the deployment configuration owner:
+public key and exact binding inputs through the deployment configuration owner.
+Write them to a copy of the Step 4 environment file and keep the original, with
+every later change of a shared setting, for the
+[emergency restart](#9-stop-or-roll-back):
 
 ```text
 CI_COORDINATOR_RUNTIME_MODE=enforcing
@@ -443,6 +492,7 @@ grace period strictly above the configured application budget:
 docker stop --time 45 ci-coordinator
 docker rm ci-coordinator
 docker run --detach \
+  --platform linux/amd64 \
   --init \
   --stop-timeout 45 \
   --name ci-coordinator \
@@ -483,7 +533,7 @@ additional permission is justified by an owned read or event.
 |----------------------------------|-------|-------------------------------------------------------------|
 | Actions                          | read  | workflow catalog, runs, attempt jobs, and `workflow_run`    |
 | Administration                   | read  | repository self-hosted runner inventory                     |
-| Checks                           | read  | check-run provenance                                        |
+| Checks                           | read  | an admitted check-run listing that nothing requests today   |
 | Contents                         | read  | contents, Git objects, comparisons, and `push`              |
 | Merge queues                     | read  | `merge_group`                                               |
 | Metadata                         | read  | repository identity and installation catalog                |
@@ -644,7 +694,21 @@ the reconciliation state. After database head `20261225_0019`, a return to such 
 needs the restore of the backup that was taken between the stop and the upgrade.
 
 For immediate CI safety, apply a repository `disable_omission` latch or restart
-the current compatible artifact with `CI_COORDINATOR_RUNTIME_MODE=non_enforcing`.
+the current compatible artifact in `non_enforcing` mode. For the restart, stop
+and remove the container and run the same image digest with the Step 4 command
+and its environment file. Changing only `CI_COORDINATOR_RUNTIME_MODE` in the
+enforcing file is not enough: startup exits with `invalid_setting_value` while
+any of these six settings, or the `_FILE` form of the key, is still present:
+
+```text
+CI_COORDINATOR_PRODUCTION_ADMISSION_RECEIPT_PATH
+CI_COORDINATOR_PRODUCTION_ADMISSION_KEY_ID
+CI_COORDINATOR_PRODUCTION_ADMISSION_PUBLIC_KEY_PEM
+CI_COORDINATOR_DEPLOYED_ARTIFACT_DIGEST
+CI_COORDINATOR_ENVIRONMENT_ID
+CI_COORDINATOR_ENFORCEMENT_SCOPE_ALLOWLIST
+```
+
 Neither action requires deleting retained authority evidence. Re-enabling a
 latch requires an audited exact-target `enable_omission` command plus
 still-valid production admission.
@@ -678,8 +742,11 @@ Finish the restore with the same image digest that served the source database:
 2. run `check` from Step 3;
 3. verify the retained ledger with a
    [complete audit replay](replay-audit-evidence.md);
-4. start the service with `CI_COORDINATOR_RUNTIME_MODE=non_enforcing` and wait
-   for readiness as in Step 5;
+4. start the service in `non_enforcing` mode with the command and the environment
+   file of [Step 4](#4-start-non-enforcing-runtime), and wait for readiness as in
+   Step 5. An enforcing file in which only `CI_COORDINATOR_RUNTIME_MODE` changed
+   does not start; [Step 9](#9-stop-or-roll-back) lists the six settings that must
+   be absent;
 5. before you return to `enforcing`, send again every repository
    `disable_omission` latch that must still hold, as in
    [emergency controls](emergency-controls.md), and repeat a production cutover

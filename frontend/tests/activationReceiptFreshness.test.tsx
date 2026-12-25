@@ -295,6 +295,21 @@ test.each(["baseline", "review", "role", "expiry"] as const)(
   },
 );
 
+test("the baseline that an activation replaces is shown before any command", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const view = render(<RepositoryActivationControl {...controlProps()} />);
+  expect(screen.getByText(/Current observed revision 1, epoch/)).toBeVisible();
+  await userEvent.click(screen.getByLabelText(`Inspect identifier ${shortIdentity(A1.epochId)}`));
+  expect(screen.getByText(A1.epochId)).toBeVisible();
+  view.rerender(<RepositoryActivationControl {...controlProps()} expectedActive={null} />);
+  expect(screen.getByText("No active configuration was observed.")).toBeVisible();
+  view.rerender(<RepositoryActivationControl {...controlProps()} expectedActive={undefined} />);
+  expect(screen.getByText(/fresh active configuration read is required/)).toBeVisible();
+  expect(screen.queryByText(/active configuration was observed|observed revision/)).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 test("receipt is historical while the separately observed current configuration is C/3", async () => {
   vi.stubGlobal(
     "fetch",

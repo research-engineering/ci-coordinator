@@ -182,6 +182,18 @@ function SessionShell({ readOnMount = false }: { readonly readOnMount?: boolean 
   );
 }
 
+test.each([
+  [["activate", "configure", "read"], "Roles: activate, configure, read"],
+  [[], "No assigned roles"],
+] as const)("the account area lists the session roles: %j", async (roles, label) => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(controlPlaneSessionFixture({ roles: [...roles] }))),
+  );
+  render(<SessionShell />);
+  expect(await screen.findByText(label)).toBeVisible();
+});
+
 test("the first descendant passive request has a current recovery subscription", async () => {
   let challenged = false;
   let recoveryChecks = 0;
