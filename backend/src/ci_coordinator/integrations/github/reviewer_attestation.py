@@ -9,7 +9,11 @@ from urllib.parse import urlencode, urlsplit
 import httpx2 as httpx
 
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.control_plane_identity import GitHubReviewerEvidence, ReviewerPermission
+from ci_coordinator.control_plane_identity import (
+    GitHubReviewerEvidence,
+    ReviewerPermission,
+    is_github_login,
+)
 from ci_coordinator.integrations.github._client import GitHubProtocolClient
 from ci_coordinator.integrations.github._response_decoding import (
     json_object_or_none,
@@ -46,7 +50,6 @@ _MAX_OAUTH_RESPONSE_BYTES = 64 * 1024
 _MAX_TOKEN_LIFETIME_SECONDS = 86_400
 _MAX_CONCURRENT_EXCHANGES = 4
 _CLIENT_ID = re.compile(r"[A-Za-z0-9._-]{1,255}")
-_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 
 
 class _ReviewerClient(GitHubProtocolClient):
@@ -230,7 +233,7 @@ async def _resolve_identity(client: _ReviewerClient) -> tuple[int, str]:
     value = json_object_or_none(success.response.body)
     user_id = None if value is None else positive_safe_integer(value.get("id"))
     login = None if value is None else value.get("login")
-    if user_id is None or type(login) is not str or _LOGIN.fullmatch(login) is None:
+    if user_id is None or not is_github_login(login):
         raise GitHubReviewerUnavailable("GitHub reviewer identity is malformed")
     return user_id, login
 

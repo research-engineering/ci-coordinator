@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Final
 
 from sqlalchemy import text
@@ -147,6 +148,15 @@ _EXPECTED_CONSTRAINT_DEFINITIONS: Final = {
         "UNIQUE (installation_id, repository_id, proposal_manifest_id)"
     ),
 }
+_MANAGED_LOGIN_IDENTITY: Final = (
+    "CHECK (octet_length(attestation_transaction_digest) = 32 AND "
+    "octet_length(session_handle_digest) = 32 AND "
+    "initiating_actor::text ~ '^keycloak-human:v1:[0-9a-f]{64}$'::text AND "
+    "reviewer_user_id >= 1 AND reviewer_user_id <= '9007199254740991'::bigint AND "
+    "reviewer_login::text ~ "
+    "'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:_[A-Za-z0-9]{3,8})?$'::text AND "
+    "reviewer_permission::text ~ '^(admin|maintain)$'::text)"
+)
 _EXPECTED_ROUTINE: Final = (
     "reject_proposal_review_mutation",
     "",
@@ -184,7 +194,27 @@ def proposal_review_renewal_schema_matches_contract_sync(connection: Connection)
     return _schema_matches_contract(connection, renewal=True)
 
 
-def _schema_matches_contract(connection: Connection, *, renewal: bool) -> bool:
+async def proposal_review_v3_schema_matches_contract(connection: AsyncConnection) -> bool:
+    return await connection.run_sync(proposal_review_v3_schema_matches_contract_sync)
+
+
+def proposal_review_v3_schema_matches_contract_sync(connection: Connection) -> bool:
+    return _schema_matches_contract(
+        connection,
+        renewal=True,
+        definitions={
+            **_EXPECTED_CONSTRAINT_DEFINITIONS,
+            "ck_workflow_proposal_reviews_attestation_identity": _MANAGED_LOGIN_IDENTITY,
+        },
+    )
+
+
+def _schema_matches_contract(
+    connection: Connection,
+    *,
+    renewal: bool,
+    definitions: Mapping[str, str] = _EXPECTED_CONSTRAINT_DEFINITIONS,
+) -> bool:
     columns = tuple(
         connection.execute(
             text(RELATION_COLUMNS_SQL),
@@ -252,10 +282,7 @@ def _schema_matches_contract(connection: Connection, *, renewal: bool) -> bool:
             else _EXPECTED_CONSTRAINTS
         )
         and all(
-            _EXPECTED_CONSTRAINT_DEFINITIONS[row[0]] == row[2]
-            and row[3] is False
-            and row[4] is False
-            and row[5] is True
+            definitions[row[0]] == row[2] and row[3] is False and row[4] is False and row[5] is True
             for row in constraints
         )
         and table == ("r", "p", False, False, True, True)

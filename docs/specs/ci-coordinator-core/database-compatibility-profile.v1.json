@@ -304,6 +304,21 @@
   ],
   "implementationInventory": [
     {
+      "path": "backend/alembic/versions/20261225_0018_retire_unbounded_lookup_state.py",
+      "responsibility": "exclusive-fence retirement of audit-ledger V1, actions-history V1, proposal-review V2 and shadow-reconciliation V2 without changing stored rows",
+      "proofClass": "postgres"
+    },
+    {
+      "path": "backend/alembic/versions/20261225_0019_bounded_lookups_and_managed_logins.py",
+      "responsibility": "backfilled marks of finished reconciliation subjects and of jobs cancelled before a runner, partial lookup indexes and managed reviewer logins under audit-ledger V2, actions-history V2, proposal-review V3 and shadow-reconciliation V3",
+      "proofClass": "postgres"
+    },
+    {
+      "path": "backend/tests/integration/persistence/test_bounded_lookup_migration.py",
+      "responsibility": "mark backfill, retained-row preservation, atomic rollback, malformed-predecessor and retired-capability falsifiers",
+      "proofClass": "postgres"
+    },
+    {
       "path": "backend/alembic/versions/20260926_0016_retire_pending_review_authority.py",
       "responsibility": "exclusive-fence retirement of config/proposal V1 and invalidation of only unconsumed pending attestations",
       "proofClass": "postgres"

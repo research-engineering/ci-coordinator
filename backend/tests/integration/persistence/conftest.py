@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -9,10 +11,12 @@ import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from psycopg import sql
 from sqlalchemy.engine import make_url
 from testcontainers.community.postgres import PostgresContainer
 
+from ci_coordinator.persistence import runtime_principal_access
 from ci_coordinator.persistence.migration_settings import to_psycopg_connection_string
 from ci_coordinator.persistence.runtime_principal_access import (
     apply_runtime_principal_access,
@@ -154,7 +158,38 @@ def _provision_runtime_principal(database_url: str) -> None:
                     )
                 )
         wait_for_runtime_role_drain(database_url)
-        apply_runtime_principal_access(connection, RUNTIME_ROLE)
+        with _grants_of_the_installed_revision(database_url):
+            apply_runtime_principal_access(connection, RUNTIME_ROLE)
+
+
+@contextmanager
+def _grants_of_the_installed_revision(database_url: str) -> Iterator[None]:
+    """Leave out columns that a database behind the head does not have yet."""
+    head = ScriptDirectory.from_config(alembic_config(database_url)).get_current_head()
+    with psycopg.connect(to_psycopg_connection_string(database_url)) as connection:
+        installed = connection.execute("SELECT version_num FROM public.alembic_version").fetchone()
+        columns = set(
+            connection.execute(
+                "SELECT table_name, column_name FROM information_schema.columns "
+                "WHERE table_schema = 'ci_coordinator'"
+            ).fetchall()
+        )
+    with pytest.MonkeyPatch.context() as patch:
+        if installed != (head,):
+            grants = {
+                relation: tuple(
+                    replace(
+                        grant,
+                        columns=tuple(
+                            name for name in grant.columns if (relation, name) in columns
+                        ),
+                    )
+                    for grant in current
+                )
+                for relation, current in runtime_principal_access.RUNTIME_COLUMN_GRANTS.items()
+            }
+            patch.setattr(runtime_principal_access, "RUNTIME_COLUMN_GRANTS", grants)
+        yield
 
 
 def wait_for_runtime_role_drain(database_url: str) -> None:

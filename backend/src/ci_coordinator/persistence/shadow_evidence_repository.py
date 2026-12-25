@@ -5,14 +5,18 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 
-from sqlalchemy import select
+from sqlalchemy import literal, select
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ci_coordinator.persistence.canonical_row import CanonicalRowCodecError
 from ci_coordinator.persistence.errors import PersistenceInvariantViolation, StoreUnavailable
-from ci_coordinator.persistence.schema import reconciliation_subjects, shadow_evidence
+from ci_coordinator.persistence.schema import (
+    BLOCKING_SHADOW_EVIDENCE_SQL,
+    reconciliation_subjects,
+    shadow_evidence,
+)
 from ci_coordinator.persistence.shadow_evidence_codec import (
     decode_shadow_evidence_row,
     encode_shadow_evidence_row,
@@ -131,3 +135,37 @@ class _PostgresShadowEvidenceRepository:
         )
         row = result.mappings().one_or_none()
         return None if row is None else decode_shadow_evidence_row(dict(row), self._profile)
+
+
+async def retained_shadow_evidence_blocks(
+    connection: AsyncConnection,
+    *,
+    profile_id: str,
+    repository_id: int,
+    surfaces: tuple[str, ...],
+) -> bool:
+    """Tell whether any retained comparison of these surfaces is not safe.
+
+    The repository is selected by its numeric identity, as in ``list_records``, so neither
+    a rename nor a new installation hides a record. The read uses the partial index
+    ``ix_shadow_evidence_blocking``, so its cost follows the blocking records of the profile
+    and not the retained safe history.
+    """
+    if not surfaces:
+        return False
+    blocker = await connection.scalar(
+        select(literal(1))
+        .select_from(shadow_evidence)
+        .join(
+            reconciliation_subjects,
+            reconciliation_subjects.c.subject_id == shadow_evidence.c.event,
+        )
+        .where(
+            shadow_evidence.c.profile_id == profile_id,
+            BLOCKING_SHADOW_EVIDENCE_SQL,
+            shadow_evidence.c.surface.in_(surfaces),
+            reconciliation_subjects.c.repository_id == repository_id,
+        )
+        .limit(1)
+    )
+    return blocker is not None

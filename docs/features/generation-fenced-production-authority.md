@@ -192,7 +192,7 @@ Staging a future generation may coexist with an active one, but cannot change
 its authority. The diagram describes the activation lifecycle, not an
 exclusive storage enum for all retained artifacts.
 
-The begin-cutover command atomically installs the existing `disable_omission`
+The begin-cutover command atomically installs its own `disable_omission`
 override and records the exact scope revision and predecessor authority. It
 does not merely toggle an in-memory flag. Existing v1 selected issuance reads
 that same guard. Every later activation uses this exact latch identity.
@@ -211,8 +211,11 @@ Before clearing it, the activation transaction requires:
 5. database evidence that predecessor issued plans and leases cannot remain
    usable, and no locally known nonterminal selected operation remains;
 6. fresh signed deployment-owner evidence for old-replica unroutability and
-   termination of predecessor target executions; and
-7. the current workflow source and provider-governance checks.
+   termination of predecessor target executions;
+7. the current workflow source and provider-governance checks; and
+8. no retained shadow comparison that
+   [refutes the receipt](../architecture/cross-cutting/production-admission.md#2-external-evidence-predicate).
+   Staging requires this too. Begin-cutover never does.
 
 Check database time after acquiring the scope lock. Commit scope activation,
 predecessor revocation, exact latch removal and audit as one transaction. A
@@ -238,18 +241,33 @@ claim that a column unknown to an old binary fences that binary by itself.
 ### 4.1. Revocation And Latch Ownership
 
 The scope row retains a monotonic `revoked_through_generation`. Begin-cutover
-advances it to the current generation in the same transaction that installs or
-adopts the exact non-expiring disable override. Selected authority requires
+advances it to the current generation in the same transaction that installs
+its exact non-expiring disable override. Selected authority requires
 `generation > revoked_through_generation`; neither activation nor restart may
 decrease this floor. A successor advances generation by exactly one. Retaining
 the prior receipt identity while revoked is historical evidence, not permission.
 This single floor revokes every receipt for an old generation without a second
 per-receipt revocation registry.
 
-If omission is already disabled, begin-cutover adopts that exact override;
-it does not append a conflicting second disable. The ordinary `enable_omission`
-path must reject a cutover-owned latch. Only the activation transaction may
-append its exact enable/audit transition after all cutover guards succeed.
+The latch and the disable of an operator are separate retained overrides.
+Begin-cutover always installs its own latch, also when an operator has already
+disabled omission. A `disable_omission` that an operator sends during the cutover
+is admitted and retained in the same way; it conflicts only with another operator
+disable that is in force. Omission stays disabled while any of them has no exact
+release. The alternative, one shared latch, was rejected: activation would then
+end an incident control that its operator never released, and a disable sent
+during the cutover would leave no record.
+
+The ordinary `enable_omission` path must reject a cutover-owned latch. Only the
+activation transaction may append its exact enable/audit transition after all
+cutover guards succeed, and it never releases the disable of an operator. Such a
+disable does not have to be released before activation; the scope then keeps FullCI
+until the operator releases it. A replica with a fast clock can date a retained
+omission control ahead of the database clock. The control then delays the cutover,
+which answers `override_conflict` until that time; the scope keeps FullCI meanwhile.
+A cutover that began under a release with one shared latch can hold the disable of
+an operator as its latch. Activation then clears the reference in the scope state
+and leaves that disable in force.
 Override history remains append-only; clearing the scope's latch reference is
 not deletion of the override or its audit evidence. Preserve scope-lock before
 operation-lock ordering.
@@ -299,6 +317,22 @@ An expired lease alone does not make a nonterminal subject terminal. Inspect
 bounded pages, preserve the latch when any page or result is unavailable, and
 recheck the drain in the activation transaction. Never materialize an entire
 repository history merely to decide whether a blocking record exists.
+
+A cutover checks only the runs that its predecessor may have left: the outgoing
+generation and the legacy cohort without provenance. An earlier generation
+passed the same check when its own successor became active; registration has been
+closed to it since then, and the runtime role cannot rewrite a retained result.
+The cost of an activation therefore does not grow with the number of past
+generations.
+
+Decoding every retained result of one busy generation can take longer than the
+30-second observation window. The application therefore decodes them before that
+window opens and without the repository lock. The process keeps, for each cohort,
+the checked prefix in subject order, so an interrupted attempt continues where it
+stopped; a restart only repeats the work. The activation transaction decodes what
+is not checked yet. For the checked prefix it proves with one query that the same
+runs, at the same revisions, still have a result and no lease. A difference
+discards the prefix. The prefix never replaces the decision of the transaction.
 
 Registration currently precedes issuance and does not acquire the repository
 scope lock. Therefore an empty query before old replicas finish their in-flight
@@ -405,6 +439,8 @@ single, exclusive-fenced outer transaction:
 Both original v1 definitions and their exact attestors remain available for
 historical migration validation. New v2 attestors may reuse predecessor
 projections, but must independently cover their entire successor closure.
+Revision `20261225_0019` later replaced `runtime-shadow-reconciliation-state/v2` by `/v3`,
+which adds the result mark of a finished subject.
 The intermediate capability set is not an admitted application deployment.
 A successful upgrade no longer declares support for the old selected-runtime
 binary; rollback requires forward repair or an independently admitted restore.

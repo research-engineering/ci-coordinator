@@ -75,10 +75,22 @@ PartialEffectRisk => rollback unit of work
 Use cases cannot change selected validation coverage except by invoking the
 owning domain API.
 
-When the receipt verifier rejects the retained production receipt at request
-time, the signed FullCI fallback and its metric name that rejection, for example
-`production_admission_expired`. `dynamic_enforcement_disabled` stays the reason
-when no receipt was rejected and no authority was prepared.
+The signed FullCI fallback and its metric name the first step that withheld the
+selected execution. An enforcing service selects the reason in this order:
+
+| Step                                                         | Signed reason                                       |
+|--------------------------------------------------------------|-----------------------------------------------------|
+| An override forces FullCI, or its state cannot be read       | `operator_override` or `override_state_unavailable` |
+| No active policy, or no verified plan                        | `verified_plan_unavailable`                         |
+| The planner chose FullCI                                     | the leading planner code, without file names        |
+| The receipt verifier rejected the retained receipt           | its code, for example `production_admission_expired` |
+| No current authority covers the repository and the request   | `production_authority_unavailable`                  |
+| No admitted execution projection, for example no runner data | `selected_execution_unavailable`                    |
+| The run could not be registered for reconciliation           | `reconciliation_registration_unavailable`           |
+
+The issuer owns the reasons of its own last checks, for example
+`production_revalidation_failed`. `dynamic_enforcement_disabled` means only that
+the service runs without enforcement.
 
 ## 6. Audit And Replay Facts
 

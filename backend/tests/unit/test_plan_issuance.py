@@ -1207,6 +1207,42 @@ def test_issuance_binds_a_selected_plan_to_the_request_epoch_and_enforcement_mod
         )
 
 
+def test_production_admission_of_another_run_attempt_withholds_the_selected_plan() -> None:
+    value = make_input(DiffFileChangeInput(path="docs/guide.md", status="modified"))
+    verified = verify(value, make_policy(), _candidate(plan(value, make_policy())))
+    signer = SignedPlanSigner(
+        key_id="test-key",
+        private_key_pem=Ed25519PrivateKey.generate().private_bytes(
+            Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+        ),
+        ttl_seconds=60,
+        clock=FixedClock(NOW),
+    )
+    context = PlanIssuanceContext(
+        verified,
+        _admission(verified, _trusted_identity()),
+        execution_projection=make_execution_projection(verified, now=NOW),
+    )
+
+    own, foreign = [
+        asyncio.run(
+            SignedPlanIssuer(store=InMemoryIssuanceStore(), signer=signer).issue(
+                replace(_plan_request(), run_attempt=attempt),
+                replace(_trusted_identity(), run_attempt=attempt),
+                context,
+            )
+        )
+        for attempt in (1, 2)
+    ]
+
+    assert isinstance(own, Issued)
+    assert isinstance(own.record.envelope.payload.execution, SelectedExecution)
+    assert isinstance(foreign, Issued)
+    payload = foreign.record.envelope.payload
+    assert payload.execution == FullCiExecution("full-ci", "production_admission_mismatch")
+    assert payload.production_admission_receipt_id is None
+
+
 def test_changed_request_under_one_run_key_is_a_conflict_not_a_replay() -> None:
     request = _plan_request()
     issue = _selected_issuance()

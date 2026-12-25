@@ -50,6 +50,23 @@ reconciliation_subjects = Table(
     Column("execution_origin", String(8), nullable=False, server_default="legacy"),
     Column("production_generation", BigInteger),
     Column("production_authority_id", String(53)),
+    Column("result_revision", BigInteger),
+    CheckConstraint(
+        "result_revision IS NULL OR (result_revision = revision AND lease_token IS NULL)",
+        name="ck_reconciliation_subjects_result",
+    ),
+    ForeignKeyConstraint(
+        ("subject_id", "result_revision"),
+        (
+            f"{APPLICATION_SCHEMA}.reconciliation_results.subject_id",
+            f"{APPLICATION_SCHEMA}.reconciliation_results.revision",
+        ),
+        name="fk_reconciliation_subjects_result",
+        ondelete="RESTRICT",
+        deferrable=True,
+        initially="DEFERRED",
+        use_alter=True,
+    ),
     CheckConstraint(
         "(execution_origin IN ('legacy', 'full_ci') AND "
         "production_generation IS NULL AND production_authority_id IS NULL) OR "
@@ -123,6 +140,14 @@ Index(
     "ix_reconciliation_subjects_due",
     reconciliation_subjects.c.next_attempt_at,
     reconciliation_subjects.c.subject_id,
+    postgresql_where=reconciliation_subjects.c.result_revision.is_(None),
+)
+
+Index(
+    "ix_reconciliation_subjects_finished_created",
+    reconciliation_subjects.c.created_at,
+    reconciliation_subjects.c.subject_id,
+    postgresql_where=reconciliation_subjects.c.result_revision.is_not(None),
 )
 
 Index(

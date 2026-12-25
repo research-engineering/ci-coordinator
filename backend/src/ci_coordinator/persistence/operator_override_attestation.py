@@ -4,13 +4,33 @@ from __future__ import annotations
 
 from typing import Final
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from ci_coordinator.persistence._schema_audit import (
+    OPERATOR_OVERRIDE_APPLIED_EVENT_TYPE_SQL,
+    audit_events,
+)
 from ci_coordinator.persistence.catalog_definitions import canonical_definition, definition_rows
 from ci_coordinator.persistence.operator_override_schema import operator_overrides
 from ci_coordinator.persistence.schema import APPLICATION_SCHEMA
+
+# Reads `ix_audit_events_operator_override`, so the cost follows overrides and not the ledger.
+ORPHANED_OVERRIDE_AUDIT_EXISTS: Final = select(
+    select(audit_events.c.audit_event_id)
+    .select_from(
+        audit_events.outerjoin(
+            operator_overrides,
+            operator_overrides.c.audit_event_id == audit_events.c.audit_event_id,
+        )
+    )
+    .where(
+        audit_events.c.event_type == OPERATOR_OVERRIDE_APPLIED_EVENT_TYPE_SQL,
+        operator_overrides.c.audit_event_id.is_(None),
+    )
+    .exists()
+)
 
 
 def operator_override_state_schema_matches_contract_sync(connection: Connection) -> bool:

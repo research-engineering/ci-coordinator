@@ -137,8 +137,8 @@ next one sets the profile limit.
 
 The same statement fixes the settings that change the meaning of coordinator
 SQL: `TimeZone` is `UTC`, `DateStyle` is `ISO, MDY`, `IntervalStyle` is
-`postgres`, `quote_all_identifiers` is `off`, and `standard_conforming_strings`
-is `on`. Retention constraints add calendar days while Python adds exact hours,
+`postgres`, `bytea_output` is `hex`, `quote_all_identifiers` is `off`, and
+`standard_conforming_strings` is `on`. Retention constraints add calendar days while Python adds exact hours,
 so a time zone with daylight saving would reject correct rows; catalog
 attestation compares definition text that the other settings can change. The
 values are transaction-local. Server, database, role, and connection-string

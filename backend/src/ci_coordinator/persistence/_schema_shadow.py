@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from typing import Final
+
 from sqlalchemy import (
     CheckConstraint,
     Column,
+    Index,
     LargeBinary,
     PrimaryKeyConstraint,
     String,
     Table,
+    text,
 )
 
 from ci_coordinator.persistence._schema_core import (
@@ -14,6 +18,7 @@ from ci_coordinator.persistence._schema_core import (
     _shadow_reconciliation_state_profile,
     metadata,
 )
+from ci_coordinator.shadow_mode import ShadowComparisonClassification
 
 shadow_evidence = Table(
     "shadow_evidence",
@@ -68,4 +73,18 @@ shadow_evidence = Table(
         name="pk_shadow_evidence",
     ),
     schema=APPLICATION_SCHEMA,
+)
+
+# A record is canonical JSON, where a quote inside a string is always escaped, so these bytes
+# occur only as the member itself. Only a literal of the column type matches the partial index.
+_SAFE_MEMBER: Final = f'"classification":"{ShadowComparisonClassification.SAFE.value}"'
+BLOCKING_SHADOW_EVIDENCE_SQL: Final = text(
+    f"position('\\x{_SAFE_MEMBER.encode().hex()}'::bytea "
+    f"IN {APPLICATION_SCHEMA}.shadow_evidence.record_canonical_json) = 0"
+)
+
+Index(
+    "ix_shadow_evidence_blocking",
+    shadow_evidence.c.profile_id,
+    postgresql_where=BLOCKING_SHADOW_EVIDENCE_SQL,
 )

@@ -19,6 +19,7 @@ from ci_coordinator.persistence.ci_economics_v4_schema_contract import V4_CATALO
 from ci_coordinator.persistence.ci_history_retention_codec import decode_history_defaults
 from ci_coordinator.persistence.ci_history_schema_attestation import (
     ci_history_schema_matches_contract_sync,
+    ci_history_v2_schema_matches_contract_sync,
 )
 from ci_coordinator.persistence.ci_history_schema_contract import HISTORY_CATALOG
 from ci_coordinator.persistence.schema import ci_history_defaults, ci_workflow_attempt_collections
@@ -120,6 +121,10 @@ def test_history_migration_preserves_active_evidence_and_rolls_back_failed_attes
         "ALTER TABLE ci_coordinator.ci_history_attempts "
         "DROP CONSTRAINT ck_ci_history_attempts_detail",
         "ALTER TABLE ci_coordinator.ci_history_jobs DROP CONSTRAINT fk_ci_history_jobs_attempt",
+        "ALTER TABLE ci_coordinator.ci_history_jobs "
+        "DROP CONSTRAINT ck_ci_history_jobs_cancelled_before_runner",
+        "ALTER TABLE ci_coordinator.ci_history_jobs "
+        "ALTER COLUMN cancelled_before_runner DROP DEFAULT",
         "ALTER TABLE ci_coordinator.ci_history_scans "
         "ALTER COLUMN next_attempt_at SET DEFAULT now()",
         "ALTER TABLE ci_coordinator.ci_history_details ADD COLUMN unexpected_authority boolean",
@@ -152,9 +157,9 @@ def test_history_admission_rejects_catalog_or_default_drift(
     engine = create_engine(postgres_database_url)
     try:
         with engine.connect() as connection:
-            assert ci_history_schema_matches_contract_sync(connection)
+            assert ci_history_v2_schema_matches_contract_sync(connection)
             connection.execute(text(statement))
-            assert not ci_history_schema_matches_contract_sync(connection)
+            assert not ci_history_v2_schema_matches_contract_sync(connection)
             assert ci_economics_schema_matches_contract_sync(connection, contract=V4_CATALOG)
             connection.rollback()
     finally:
@@ -171,7 +176,7 @@ def test_history_admission_accepts_valid_noninitial_defaults(
             connection.execute(
                 ci_history_defaults.update().values(revision=2, detail_policy_canonical=policy)
             )
-            assert ci_history_schema_matches_contract_sync(connection)
+            assert ci_history_v2_schema_matches_contract_sync(connection)
             connection.rollback()
     finally:
         engine.dispose()

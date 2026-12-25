@@ -167,6 +167,8 @@ class ProductionCutoverService:
             drain = self._drain_verifier(drain_envelope)
             if drain is None:
                 return ProductionAdministrationError("invalid_evidence")
+            # Loading the authority starts the short observation window, so slow work goes first.
+            await self._store.check_drain(command)
             retained = await self._store.load_authority(command.scope, purpose="staged")
             if retained is None or retained.state.staged_authority_id != command.authority_id:
                 return ProductionCutoverRejected("stage_changed")

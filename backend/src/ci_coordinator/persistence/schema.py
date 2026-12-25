@@ -82,6 +82,9 @@ from ci_coordinator.persistence._schema_runtime_state import (
     webhook_deliveries as webhook_deliveries,
 )
 from ci_coordinator.persistence._schema_shadow import (
+    BLOCKING_SHADOW_EVIDENCE_SQL as BLOCKING_SHADOW_EVIDENCE_SQL,
+)
+from ci_coordinator.persistence._schema_shadow import (
     shadow_evidence as shadow_evidence,
 )
 from ci_coordinator.persistence._schema_reconciliation import (

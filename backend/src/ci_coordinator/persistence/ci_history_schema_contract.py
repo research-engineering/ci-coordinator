@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import Final
 
 from ci_coordinator.persistence.ci_economics_schema_contract import (
@@ -332,4 +333,26 @@ HISTORY_CATALOG: Final = EconomicsCatalogContract(
     triggers=(),
     rewrite_rules=(),
     routine_source=V3_CATALOG.routine_source,
+)
+
+_CANCELLED: Final = (_JOB, "ck_ci_history_jobs_cancelled_before_runner")
+HISTORY_V2_CATALOG: Final = replace(
+    HISTORY_CATALOG,
+    columns=tuple(
+        column
+        for row in _COLUMNS
+        for column in (
+            row,
+            *(
+                ((_JOB, "cancelled_before_runner", "boolean", False, "false"),)
+                if row[:2] == (_JOB, "job_canonical")
+                else ()
+            ),
+        )
+    ),
+    constraints=HISTORY_CATALOG.constraints | {(*_CANCELLED, "c", False, False, True, True)},
+    constraint_definitions={
+        **_DEFINITIONS,
+        _CANCELLED: "CHECK (conclusion::text = 'cancelled'::text OR NOT cancelled_before_runner)",
+    },
 )

@@ -54,18 +54,43 @@ Changing pilot order does not change any admission predicate.
 
 ## 1. Precommit the Evidence Profile
 
-Create a reviewed profile artifact that names every surface, minimum safe
-comparison count, minimum observation duration, maximum evidence age, pilot
-repository, and immutable coordinator artifact. Compute its lowercase SHA-256
-digest before the first observation. A re-run of the same commit and plan does not
-add a safe comparison or extend the observation window. Then set:
+Commit a reviewed profile document before the first observation. A surface is the
+obligation id of a check that the policy may omit; name every one of them:
 
-```sh
-export CI_COORDINATOR_SHADOW_ROLLOUT_PROFILE_ID='<64-lowercase-hex-digest>'
+```json
+{
+  "schemaVersion": "ci-shadow-rollout-evidence-profile/v1",
+  "evaluatorVersion": "ci-shadow-rollout-evidence-evaluator/v2",
+  "requirements": [
+    {
+      "surface": "backend-tests",
+      "minimumComparisonCount": 50,
+      "minimumObservationSeconds": 1209600,
+      "maximumEvidenceAgeSeconds": 259200
+    }
+  ]
+}
 ```
 
-The runtime stores this identity, not the profile contents. Changing thresholds
-requires a new identity and a new evidence window.
+The numbers are an illustration, not a recommendation. Record the pilot repositories
+and the immutable coordinator artifact in the same reviewed change; they are not part of
+the document. A re-run of the same commit and plan does not add a safe comparison or
+extend the observation window.
+
+Compute the identity with the installed command and give it to the service:
+
+```sh
+uv run --project backend --frozen ci-coordinator-shadow-evidence \
+  profile-id --profile profile.json
+export CI_COORDINATOR_SHADOW_ROLLOUT_PROFILE_ID='<profileId from the output>'
+```
+
+Do not hash the file yourself: the identity covers the canonical document, so the
+digest of the file is another value, and the records stored under it can never satisfy
+the profile. The runtime stores this identity, not the profile contents. Changing
+thresholds requires a new identity and a new evidence window. An unchanged document
+keeps its identity and its retained records, so change at least one number, for example
+one comparison more, when you open a new window after a blocker.
 
 ## 2. Prepare the Policy
 
@@ -127,9 +152,8 @@ curl --fail-with-body --header @/run/secrets/ci-coordinator-metrics-header \
   "${COORDINATOR_URL}/metrics"
 ```
 
-Inspect `ci_coordinator_shadow_comparisons_total`,
-`ci_coordinator_shadow_unsafe_omissions_total`, and
-`ci_coordinator_shadow_replay_mismatches_total`. A red FullCI run is not by itself
+Inspect `ci_coordinator_shadow_comparisons_total` and
+`ci_coordinator_shadow_unsafe_omissions_total`. A red FullCI run is not by itself
 an unsafe omission: only a failed job that executes the omitted check is. The
 `unattributed_failure` result means that a run failed and no uniquely named job
 identifies the omitted check. Give every omittable check its own job with a static
@@ -150,8 +174,18 @@ settle the cause before you count later runs toward the observation window, and 
 when an omitted check failed or hung.
 
 Use the authenticated repository workbench for bounded plan, reconciliation, override,
-epoch, audit, and replay projections. The three shadow counters stay at zero until a
-policy with `dynamicCi` can be activated; zero is not evidence of safe omission.
+epoch, audit, and replay projections. It shows a run with an unsafe omission only as
+failed; [step 6](#6-evaluate-the-evidence-of-one-repository) names the check. Both
+shadow counters stay at zero until a policy with `dynamicCi` can be activated; zero is
+not evidence of safe omission.
+
+Also inspect `ci_coordinator_reconciliation_rounds_total{result="failed"}`. No alert
+reports a single failed round. When the counter increases, read the `exceptionType` of
+the `unexpected_failure` event with the stage `reconciliation_round`.
+`PersistenceInvariantViolation` means that retained state is invalid or contradicts the
+new result, for example a shadow record of the same run with another plan. Preserve the
+database and settle the cause before you count later runs.
+
 Validate the complete durable audit ledger when the investigation requires it:
 
 ```sh
@@ -163,10 +197,46 @@ time series is external. Preserve provider run URLs and pilot receipts
 separately; neither metrics nor the bounded workbench prove complete historical
 sample retention.
 
-## 6. Close or Abort
+## 6. Evaluate the Evidence of One Repository
 
-Abort on any unsafe omission, unattributed FullCI failure, replay mismatch, missing
-expected signal, identity ambiguity, stale evidence, unavailable fallback, or
+Run this command before a signer attests the shadow window, before you stage a receipt,
+and after every `CIUnsafeOmissionObserved` alert. It uses the service database
+credential from `CI_COORDINATOR_DATABASE_DSN` and only reads:
+
+```sh
+uv run --project backend --frozen ci-coordinator-shadow-evidence \
+  evaluate --profile profile.json --repository-id 200
+```
+
+The repository is its numeric GitHub id, because a rename changes the name but not the
+evidence. `surfaces` holds the state, the counts and the observed duration of every
+profile surface. `blockingRecords` holds every retained record of this repository and
+profile that is not safe, including a record of a check that the profile does not name.
+To open the provider run, find its `reconciliationSubjectId` in the workbench or its
+`headSha` in GitHub.
+
+| Status | Meaning                                                      | Action                                                                   |
+|-------:|--------------------------------------------------------------|--------------------------------------------------------------------------|
+|      0 | Every surface is `satisfied` and nothing blocks.             | Retain the report; it is one input of the signer, not an approval.       |
+|      2 | Arguments, profile, configuration or storage was refused.    | Correct the input or restore the dependency; do not infer missing data.  |
+|      3 | A surface is not `satisfied` or a blocking record exists.    | Abort when `blockingRecords` is not empty, else continue the window.     |
+|      4 | A retained record failed verification.                       | Block admission and investigate the database.                            |
+
+The report member `satisfied` is `true` only with status `0`. A blocking record of a check
+that the profile does not name gives status `3` too, although every surface in `surfaces`
+is `satisfied`. The command does not read the active policy, so it also counts a check that
+the policy no longer lets a plan omit.
+
+A blocking record cannot be removed. The coordinator itself also refuses to stage and to
+activate a receipt of this profile while such a record exists for a check that the active
+policy may omit; see
+[Stage And Activate Production Authority](stage-and-activate-production-authority.md#handle-retries-and-rejections).
+
+## 7. Close or Abort
+
+Abort on any unsafe omission, unattributed FullCI failure, audit ledger that fails
+verification, reconciliation that stays unhealthy or has an unexplained failed round,
+missing expected signal, identity ambiguity, stale evidence, unavailable fallback, or
 provider drift.
 Remove coordinator routing without reconstructing the FullCI path.
 
@@ -175,8 +245,8 @@ expected signal. The coordinator stores the policy's rules, expected signals and
 time windows but does not evaluate them yet, so it reports no such event. That
 evaluation is open work under [CI-073](../../ROADMAP.md).
 
-Treat the pilot as production-admission evidence only when the workbench and
-durable replay confirm exact run-attempt identity and the external owner also
-provides fallback-chaos, stable-gate, rollback, non-vacuous observation-window,
-and approval evidence. Local counters or an unscoped provider URL are not a
-substitute for those predicates.
+Treat the pilot as production-admission evidence only when the evaluation of every
+pilot repository exits with `0`, the workbench and durable replay confirm exact
+run-attempt identity, and the external owner also provides fallback-chaos,
+stable-gate, rollback, non-vacuous observation-window, and approval evidence. Local
+counters or an unscoped provider URL are not a substitute for those predicates.

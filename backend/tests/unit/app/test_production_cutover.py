@@ -335,6 +335,25 @@ def test_cancellation_is_not_translated_into_a_retryable_success(
     asyncio.run(scenario())
 
 
+def test_retained_results_are_checked_before_the_observation_window_opens(
+    harness: _Harness,
+) -> None:
+    async def scenario() -> None:
+        command = harness.command("activate")
+        assert isinstance(await harness.invoke(command), ProductionCutoverApplied)
+        names = [call[0] for call in harness.store.mock_calls]
+        assert names == ["resolve", "check_drain", "load_authority", "activate"]
+        harness.store.check_drain.assert_awaited_once_with(command)
+
+        harness.store.reset_mock()
+        harness.store.check_drain.side_effect = ProductionCutoverUnavailable("checking failed")
+        assert await harness.invoke(command) == ProductionAdministrationError("unavailable")
+        harness.store.load_authority.assert_not_awaited()
+        harness.store.activate.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
 def test_unavailable_current_observation_keeps_activation_unmodified(
     harness: _Harness,
 ) -> None:

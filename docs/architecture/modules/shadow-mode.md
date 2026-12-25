@@ -17,6 +17,7 @@ record_and_compare(candidate, observation, *, profile_id, observed_at, recorder)
 compare_full_ci(candidate, observation) -> ShadowComparison
 classify_unsafe_omission(comparison) -> UnsafeOmissionFinding | SafeObservation | None
 list_records(profile_id, repository_id) -> RepositoryShadowEvidence
+parse_rollout_evidence_profile(content) -> RolloutEvidenceProfile
 evaluate_rollout_evidence(profile, repository_evidence, *, now) -> RolloutEvidenceAssessment
 ```
 
@@ -193,7 +194,9 @@ identity, decisions and the existing microsecond UTC encoding; observation time
 does not become a new semantic-key component.
 
 The runtime receives the lowercase SHA-256 `profile_id` of that precommitted
-profile as immutable process wiring before observations begin. It stores the id
+profile as immutable process wiring before observations begin. The id is the hash of
+the canonical profile document, not of its file, so
+`ci-coordinator-shadow-evidence profile-id` must compute it. The runtime stores the id
 in every candidate reconciliation contract and every durable evidence key.
 `config_epoch` remains a separate replay fact and must never substitute for the
 rollout profile id:
@@ -206,6 +209,14 @@ Evidence.profile_id = Evidence.config_epoch => invalid unless equality is
 independently established by the profile owner
 ```
 
+The assessment has two consumers. `ci-coordinator-shadow-evidence evaluate` prints it
+for one repository together with every retained non-safe record; it only reads. It reports
+success only when no such record exists, also for a surface that the profile does not name.
+The [production cutover](../cross-cutting/production-admission.md#2-external-evidence-predicate)
+does not evaluate the profile, whose thresholds the runtime does not know. It rejects
+staging and activation while a non-safe record of an omittable surface exists under the
+profile identity of the receipt.
+
 ## 5. Failure Behavior
 
 ```text
@@ -215,6 +226,28 @@ UnsafeOmissionCandidate => block enforcement for that surface
 UnattributedFullCiFailure => block enforcement for that surface; no unsafe claim
 StaleConfigEpoch => ignore or classify separately
 ```
+
+`ReplayMismatch` compares a candidate with an observation that has its own source. The
+runtime has no such source: its projector copies every replay field of the observation
+from the reconciliation contract and decides both results once. The fields are therefore
+equal by construction, and a live round never yields `replay_mismatch` or a retained
+`unknown`. No metric or alert may present their absence as evidence, so `/metrics` has
+no zero series for these two results. The real checks are elsewhere:
+
+- reconciliation admits provider jobs only for the run, attempt and head SHA of the
+  subject before the projection;
+- the store rejects a record that contradicts the retained one under the same key and
+  rolls the result back. That round fails:
+  `ci_coordinator_reconciliation_rounds_total{result="failed"}` increases, a
+  `reconciliation_round` diagnostic names `PersistenceInvariantViolation`, and a running
+  replica is not ready until its next round. The subject stays leased, so the next
+  rounds succeed. The failure returns after each lease until the deadline, when the
+  subject ends as `reconciliation_timed_out` without a new record. No alert reports one
+  such contradiction at the usual interval, because `CIReconciliationUnhealthy` needs
+  five minutes without a healthy round. An unsafe omission is counted before the store
+  decides, so `CIUnsafeOmissionObserved` reports it even when its record is rejected;
+- [audit replay](audit-replay.md) detects a changed ledger, which
+  `CIAuditLedgerIntegrityFailure` reports.
 
 ## 6. Proof Obligations
 
@@ -239,7 +272,9 @@ ci_coordinator/shadow_mode/candidate.py
 ci_coordinator/shadow_mode/comparator.py
 ci_coordinator/shadow_mode/unsafe_omission.py
 ci_coordinator/shadow_mode/metrics.py
+ci_coordinator/shadow_mode/rollout_evidence.py
 ci_coordinator/shadow_mode/use_cases.py
+ci_coordinator/shadow_evidence_cli/__init__.py
 ```
 
 ## 8. Acceptance Tests
@@ -251,6 +286,9 @@ ci_coordinator/shadow_mode/use_cases.py
 - tests of a `cancelled` job just below and at its own time limit.
 - tests of a failed, a passed, and a cancelled own job with a dynamic time limit.
 - replay mismatch enforcement-blocking tests.
+- stage and activation rejection for a retained blocker of an omittable surface, with
+  safe, foreign-repository, foreign-profile and non-omittable records as controls, and a
+  begin that succeeds while the blocker exists.
 - non-mutating shadow execution tests.
 - exact shadow-evidence replay, semantic conflict, and timestamp non-inflation
   tests over a real PostgreSQL restart.

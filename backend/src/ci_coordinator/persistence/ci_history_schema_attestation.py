@@ -7,7 +7,10 @@ from ci_coordinator.persistence.ci_economics_schema_attestation import (
     ci_economics_schema_matches_contract_sync,
 )
 from ci_coordinator.persistence.ci_history_retention_codec import decode_history_defaults
-from ci_coordinator.persistence.ci_history_schema_contract import HISTORY_CATALOG
+from ci_coordinator.persistence.ci_history_schema_contract import (
+    HISTORY_CATALOG,
+    HISTORY_V2_CATALOG,
+)
 
 
 async def ci_history_schema_matches_contract(connection: AsyncConnection) -> bool:
@@ -17,6 +20,16 @@ async def ci_history_schema_matches_contract(connection: AsyncConnection) -> boo
 def ci_history_schema_matches_contract_sync(connection: Connection) -> bool:
     return ci_economics_schema_matches_contract_sync(
         connection, contract=HISTORY_CATALOG
+    ) and history_default_is_valid_sync(connection)
+
+
+async def ci_history_v2_schema_matches_contract(connection: AsyncConnection) -> bool:
+    return await connection.run_sync(ci_history_v2_schema_matches_contract_sync)
+
+
+def ci_history_v2_schema_matches_contract_sync(connection: Connection) -> bool:
+    return ci_economics_schema_matches_contract_sync(
+        connection, contract=HISTORY_V2_CATALOG
     ) and history_default_is_valid_sync(connection)
 
 

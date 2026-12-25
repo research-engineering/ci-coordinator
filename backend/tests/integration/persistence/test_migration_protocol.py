@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 import pytest
+from alembic import command
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection
 
@@ -24,6 +25,8 @@ from ci_coordinator.persistence.migration_protocol import (
     apply_forward_declaration,
     validate_pre_retention_downgrade,
 )
+
+from .conftest import alembic_config
 
 pytestmark = pytest.mark.persistence
 
@@ -115,10 +118,13 @@ def test_protocol_rejects_a_stale_forward_predecessor_and_non_ancestor_target(
 
 
 def test_failed_resulting_capability_attestation_appends_zero_rows(
-    postgres_database_url: str,
+    unmigrated_database_url: str,
 ) -> None:
+    # A later released revision changes its schema inside this attestation. The first revision
+    # does not, so only the outcome of the protocol itself can decide this test.
+    command.upgrade(alembic_config(unmigrated_database_url), "20260716_0001")
     profile = load_bundled_profile()
-    engine = create_engine(postgres_database_url)
+    engine = create_engine(unmigrated_database_url)
     try:
         with engine.connect() as connection:
             transaction = connection.begin()

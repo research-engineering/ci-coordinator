@@ -69,6 +69,11 @@ class ArchivedJobStatistics(EconomicsPayloadModel):
         return self
 
     @property
+    def cancelled_before_runner(self) -> bool:
+        """A job cancelled before the provider assigned a runner did no work."""
+        return self.conclusion == "cancelled" and self.runner_id is None
+
+    @property
     def timing(self) -> JobTiming | None:
         try:
             return JobTiming(self.created_at, self.started_at, self.completed_at)

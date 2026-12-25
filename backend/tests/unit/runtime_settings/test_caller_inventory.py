@@ -64,6 +64,9 @@ def test_bundled_inventory_matches_declared_runtime_authority_targets() -> None:
         "python.database-access.console": (
             "ci-coordinator-database-access = ci_coordinator.database_access_cli:main"
         ),
+        "python.shadow-evidence.console": (
+            "ci-coordinator-shadow-evidence = ci_coordinator.shadow_evidence_cli:main"
+        ),
         "python.target-artifacts.console": (
             "ci-coordinator-target-artifacts = ci_coordinator.target_artifacts.cli:main"
         ),

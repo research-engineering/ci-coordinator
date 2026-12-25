@@ -131,6 +131,7 @@ _RECONCILIATION_SUBJECT_COLUMNS: Final = (
     "execution_origin",
     "production_generation",
     "production_authority_id",
+    "result_revision",
 )
 _RECONCILIATION_SUBJECT_UPDATE_COLUMNS: Final = (
     "revision",
@@ -141,6 +142,7 @@ _RECONCILIATION_SUBJECT_UPDATE_COLUMNS: Final = (
     "lease_token",
     "lease_acquired_at",
     "lease_expires_at",
+    "result_revision",
 )
 _RECONCILIATION_OBSERVATION_COLUMNS: Final = (
     "subject_id",
@@ -264,7 +266,15 @@ RUNTIME_COLUMN_GRANTS: Final[Mapping[str, tuple[ColumnGrant, ...]]] = MappingPro
         "ci_history_jobs": (
             ColumnGrant(
                 "UPDATE",
-                ("name", "conclusion", "created_at", "started_at", "completed_at", "job_canonical"),
+                (
+                    "name",
+                    "conclusion",
+                    "created_at",
+                    "started_at",
+                    "completed_at",
+                    "job_canonical",
+                    "cancelled_before_runner",
+                ),
             ),
         ),
         "ci_observation_subscriptions": (

@@ -62,10 +62,13 @@ def test_bundled_profile_is_digest_pinned_and_projects_admitted_coordinates() ->
     )
     assert profile.capability_read_limit == profile.maximum_capabilities_per_revision + 1
     assert parse_profile(profile_bytes) == profile
-    assert len(profile_document["implementationInventory"]) == 59
+    assert len(profile_document["implementationInventory"]) == 62
     assert {
         "backend/alembic/versions/20260926_0016_retire_pending_review_authority.py",
         "backend/alembic/versions/20260926_0017_explicit_review_renewal.py",
+        "backend/alembic/versions/20261225_0018_retire_unbounded_lookup_state.py",
+        "backend/alembic/versions/20261225_0019_bounded_lookups_and_managed_logins.py",
+        "backend/tests/integration/persistence/test_bounded_lookup_migration.py",
         "backend/src/ci_coordinator/persistence/review_renewal_migration.py",
         "backend/tests/integration/persistence/test_review_renewal_migration.py",
         "backend/alembic/versions/20260913_0012_administrator_activity.py",

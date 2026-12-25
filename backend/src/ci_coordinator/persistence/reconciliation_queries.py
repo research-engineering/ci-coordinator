@@ -4,34 +4,26 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import and_, func, literal, or_, select
+from sqlalchemy import func, literal, or_, select
 from sqlalchemy.sql import Executable
 
-from ci_coordinator.persistence.schema import reconciliation_results, reconciliation_subjects
+from ci_coordinator.persistence.schema import reconciliation_subjects
 
 
 def next_reconciliation_claim_statement(due_by: datetime | None = None) -> Executable:
-    """Select one unresolved due row under a skip-locked write lock.
+    """Select one unfinished due row under a skip-locked write lock.
 
+    The mark of a recorded result is a column of the locked row, so PostgreSQL checks it again
+    when another transaction finished the subject after this statement took its snapshot.
     With `due_by`, select only among rows that were already claimable at that database time.
     """
     now = func.statement_timestamp()
     if due_by is not None:
         now = func.least(now, literal(due_by, type_=reconciliation_subjects.c.next_attempt_at.type))
-    current_result = reconciliation_results.alias("current_reconciliation_result")
     return (
         select(reconciliation_subjects)
-        .select_from(
-            reconciliation_subjects.outerjoin(
-                current_result,
-                and_(
-                    current_result.c.subject_id == reconciliation_subjects.c.subject_id,
-                    current_result.c.revision == reconciliation_subjects.c.revision,
-                ),
-            )
-        )
         .where(
-            current_result.c.subject_id.is_(None),
+            reconciliation_subjects.c.result_revision.is_(None),
             reconciliation_subjects.c.next_attempt_at <= now,
             or_(
                 reconciliation_subjects.c.lease_token.is_(None),

@@ -174,7 +174,10 @@ This section defines enforcement requirements, not delivery order.
 - Merge queue repositories have `merge_group` support before enforcement.
 - Signed plan requests are bound to an allowlisted GitHub Actions workflow
   identity, not only to repository and ref claims.
-- Every omission has a proof object linked to the audit ledger.
+- Every omission has a proof object linked to the audit ledger. This gate is not met:
+  the ledger binds the hash of the verified plan that contains the proof, but the proof
+  and the planning inputs are not retained. [Audit Replay](../architecture/modules/audit-replay.md#1-owned-invariant)
+  lists the retained facts, and [CI-045](../../ROADMAP.md) owns the missing part.
 - Shadow unsafe omission rate is zero for the enabled surface.
 - Required check identity is stable and bound to the expected source.
 - Operator rollback disables omission without code deploy.

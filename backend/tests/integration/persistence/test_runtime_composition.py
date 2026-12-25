@@ -83,7 +83,10 @@ from ci_coordinator.persistence.schema import (
     production_scope_states,
     production_staged_grants,
 )
-from ci_coordinator.persistence.schema_capabilities import connected_runtime_requirements
+from ci_coordinator.persistence.schema_capabilities import (
+    PROPOSAL_REVIEW_REGISTRATION_V3,
+    connected_runtime_requirements,
+)
 from ci_coordinator.production_admission import ProductionScopeSubject
 from ci_coordinator.provider_inventory import (
     InstallationSummary,
@@ -104,6 +107,7 @@ from ci_coordinator.runtime.application import (
 from ci_coordinator.runtime.control_plane_composition import ControlPlaneRuntimeDependencies
 from ci_coordinator.runtime.maintenance_round import BoundedMaintenanceOperation
 from ci_coordinator.runtime.readiness import RuntimeReadiness
+from ci_coordinator.runtime.reconciliation_service import InitialReconciliationError
 from ci_coordinator.runtime_settings import (
     BuildIdentity,
     EnforcingRuntimeSettings,
@@ -407,15 +411,29 @@ def test_composed_readyz_follows_the_capabilities_declared_by_the_database(
 
         return asyncio.run(request())
 
-    observed = []
-    for revision in ("20260915_0014", "20260915_0015", "20260926_0016", "head"):
+    # A database behind the head lacks the reconciliation capability, so even startup refuses it.
+    for revision in ("20260915_0014", "20260926_0017"):
         command.upgrade(alembic_config(unmigrated_database_url), revision)
         _provision_runtime_principal(unmigrated_database_url)
-        observed.append(readyz())
-    assert observed == [503, 503, 503, 200]
-
-    _declare_additional_capability(unmigrated_database_url)
+        with pytest.raises(InitialReconciliationError):
+            readyz()
+    command.upgrade(alembic_config(unmigrated_database_url), "head")
+    _provision_runtime_principal(unmigrated_database_url)
     assert readyz() == 200
+
+    _declare_successor(
+        unmigrated_database_url,
+        "20991231_9998",
+        added=(CapabilityDeclaration("test-additional/v1", "0" * 64),),
+    )
+    assert readyz() == 200
+
+    _declare_successor(
+        unmigrated_database_url,
+        "20991231_9999",
+        removed=(PROPOSAL_REVIEW_REGISTRATION_V3.declaration(),),
+    )
+    assert readyz() == 503
 
 
 def test_composed_workbench_keeps_a_verified_ledger_when_another_capability_is_missing(
@@ -833,22 +851,29 @@ def test_composed_reconciliation_recovers_from_connections_that_stop_answering(
     asyncio.run(scenario())
 
 
-def _declare_additional_capability(database_url: str) -> None:
+def _declare_successor(
+    database_url: str,
+    revision_id: str,
+    *,
+    added: tuple[CapabilityDeclaration, ...] = (),
+    removed: tuple[CapabilityDeclaration, ...] = (),
+) -> None:
     profile = load_bundled_profile()
     engine = create_postgres_engine(database_url)
 
     async def declare() -> None:
         async with engine.begin() as connection:
             current = (await load_current_compatibility(connection, profile)).declaration
+            assert set(removed) <= set(current.capabilities)
             successor = build_declaration(
                 profile,
                 generation=current.generation + 1,
-                revision_id="20991231_9999",
+                revision_id=revision_id,
                 parent_revision_id=current.revision_id,
-                transition_kind="expand",
+                transition_kind="expand" if added else "contract",
                 capabilities=(
-                    *current.capabilities,
-                    CapabilityDeclaration("test-additional/v1", "0" * 64),
+                    *(item for item in current.capabilities if item not in removed),
+                    *added,
                 ),
             )
             await connection.run_sync(

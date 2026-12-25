@@ -75,6 +75,7 @@ def test_entrypoint_disposition_exhaustively_covers_the_declared_source_profile(
         "ci-coordinator-capacity-qualification": "ci_coordinator.capacity_qualification.cli:main",
         "ci-coordinator-consumer-lab": "ci_coordinator.consumer_contract_lab.bootstrap:main",
         "ci-coordinator-database-access": "ci_coordinator.database_access_cli:main",
+        "ci-coordinator-shadow-evidence": "ci_coordinator.shadow_evidence_cli:main",
         "ci-coordinator-target-artifacts": "ci_coordinator.target_artifacts.cli:main",
         "ci-coordinator-target-authority-evidence": (
             "ci_coordinator.target_authority_evidence.cli:main"

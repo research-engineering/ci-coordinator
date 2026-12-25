@@ -18,7 +18,7 @@ from ci_coordinator.persistence import (
 )
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.production_cutover_schema_attestation import (
-    shadow_reconciliation_v2_schema_matches_contract,
+    shadow_reconciliation_v3_schema_matches_contract,
 )
 from ci_coordinator.persistence.schema import (
     audit_events,
@@ -672,8 +672,23 @@ def test_repeated_registration_keeps_its_first_execution_origin(
     asyncio.run(scenario())
 
 
-def test_catalog_attestation_rejects_a_weakened_lease_constraint(
-    postgres_database_url: str,
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DROP CONSTRAINT ck_reconciliation_subjects_lease_shape, "
+        "ADD CONSTRAINT ck_reconciliation_subjects_lease_shape CHECK (lease_token IS NULL)",
+        "DROP CONSTRAINT ck_reconciliation_subjects_result, "
+        "ADD CONSTRAINT ck_reconciliation_subjects_result "
+        "CHECK (result_revision IS NULL OR result_revision = revision)",
+        "ALTER CONSTRAINT fk_reconciliation_subjects_result NOT DEFERRABLE",
+        "DROP CONSTRAINT fk_reconciliation_subjects_result",
+        "ALTER COLUMN result_revision SET DEFAULT 0",
+        "ADD COLUMN unexpected bigint",
+    ],
+    ids=["lease", "result-lease", "result-timing", "result-link", "default", "column"],
+)
+def test_catalog_attestation_rejects_a_weakened_subject_table(
+    postgres_database_url: str, damage: str
 ) -> None:
     async def scenario() -> None:
         engine = create_postgres_engine(postgres_database_url)
@@ -681,20 +696,46 @@ def test_catalog_attestation_rejects_a_weakened_lease_constraint(
             async with engine.connect() as connection:
                 transaction = await connection.begin()
                 try:
-                    assert await shadow_reconciliation_v2_schema_matches_contract(connection)
+                    assert await shadow_reconciliation_v3_schema_matches_contract(connection)
                     await connection.execute(
-                        text(
-                            "ALTER TABLE ci_coordinator.reconciliation_subjects DROP CONSTRAINT "
-                            "ck_reconciliation_subjects_lease_shape"
-                        )
+                        text(f"ALTER TABLE ci_coordinator.reconciliation_subjects {damage}")
                     )
-                    await connection.execute(
-                        text(
-                            "ALTER TABLE ci_coordinator.reconciliation_subjects ADD CONSTRAINT "
-                            "ck_reconciliation_subjects_lease_shape CHECK (lease_token IS NULL)"
+                    assert not await shadow_reconciliation_v3_schema_matches_contract(connection)
+                finally:
+                    await transaction.rollback()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("index", "definition"),
+    [
+        ("ix_reconciliation_subjects_due", None),
+        ("ix_reconciliation_subjects_due", "(next_attempt_at, subject_id)"),
+        ("ix_reconciliation_subjects_finished_created", None),
+    ],
+    ids=["due-missing", "due-with-finished-subjects", "finished-missing"],
+)
+def test_catalog_attestation_rejects_changed_subject_indexes(
+    postgres_database_url: str, index: str, definition: str | None
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(postgres_database_url)
+        try:
+            async with engine.connect() as connection:
+                transaction = await connection.begin()
+                try:
+                    await connection.execute(text(f"DROP INDEX ci_coordinator.{index}"))
+                    if definition is not None:
+                        await connection.execute(
+                            text(
+                                f"CREATE INDEX {index} ON "
+                                f"ci_coordinator.reconciliation_subjects {definition}"
+                            )
                         )
-                    )
-                    assert not await shadow_reconciliation_v2_schema_matches_contract(connection)
+                    assert not await shadow_reconciliation_v3_schema_matches_contract(connection)
                 finally:
                     await transaction.rollback()
         finally:

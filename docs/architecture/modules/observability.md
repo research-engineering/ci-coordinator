@@ -156,7 +156,7 @@ models.
 - signed-envelope outcomes;
 - invalid OIDC by bounded reason;
 - configuration activation and compare-and-set conflict outcomes;
-- unsafe omission and replay mismatch counters;
+- shadow comparisons by terminal classification and the unsafe-omission counter;
 - runner-snapshot freshness and shard capacity decisions, only for plans whose
   production authority was prepared;
 - failed target proofs, including unavailable execution inputs, as conservative
@@ -317,7 +317,7 @@ CancelledPlanningWork => propagate cancellation
 | Correlation is service-owned.   | A caller controls the response correlation identity.                  |
 | Readiness state is epoch-local. | A readiness response is cacheable across a dependency transition.     |
 | Issuance is traceable.          | A successful plan log lacks provider-run or durable-plan coordinates. |
-| Safety failures are alertable.  | Unsafe omission or replay mismatch has no executable alert.           |
+| Safety failures are alertable.  | Unsafe omission has no executable alert, or no outcome can raise it.  |
 | Ledger failure is attributable. | A changed audit row and ordinary catch-up have the same signals.      |
 | Rules match emitted series.     | A rule references a metric or label value the runtime cannot emit.    |
 

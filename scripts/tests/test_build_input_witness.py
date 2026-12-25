@@ -413,7 +413,7 @@ def test_required_context_resources_are_literal_positive_operands() -> None:
         "frontend/src/assets/fonts/OFL.txt",
         "backend/alembic.ini",
         "backend/uv.lock",
-        "backend/alembic/versions/20260926_0017_explicit_review_renewal.py",
+        "backend/alembic/versions/20261225_0019_bounded_lookups_and_managed_logins.py",
         "backend/src/ci_coordinator/runtime_settings/resources/build-identity.v1.json",
     } <= required.keys()
     assert len([path for path in required if path.endswith(".woff2")]) == 4

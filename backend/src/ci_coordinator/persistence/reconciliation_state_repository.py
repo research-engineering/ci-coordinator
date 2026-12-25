@@ -208,6 +208,7 @@ class _PostgresReconciliationRepository:
                 .where(
                     reconciliation_subjects.c.subject_id == subject.subject_id,
                     reconciliation_subjects.c.claim_generation == convergence.claim_generation,
+                    reconciliation_subjects.c.result_revision.is_(None),
                     reconciliation_subjects.c.next_attempt_at <= func.statement_timestamp(),
                     or_(
                         reconciliation_subjects.c.lease_token.is_(None),
@@ -325,7 +326,9 @@ class _PostgresReconciliationRepository:
                 released = release_terminal_claim(convergence, claim, await self._database_time())
                 if isinstance(released, ReconciliationClaimLost):
                     return released
-                if not await self._update_convergence(claim, released):
+                if not await self._update_convergence(
+                    claim, released, result_revision=expected_revision
+                ):
                     return ReconciliationClaimLost(claim.subject.subject_id)
                 await self._connection.execute(
                     insert(reconciliation_results).values(
@@ -385,11 +388,13 @@ class _PostgresReconciliationRepository:
         self,
         claim: ReconciliationAttemptClaim,
         state: ReconciliationConvergenceState,
+        *,
+        result_revision: int | None = None,
     ) -> bool:
         changed = await self._connection.execute(
             update(reconciliation_subjects)
             .where(*_claim_authority(claim))
-            .values(_convergence_values(state))
+            .values(**_convergence_values(state), result_revision=result_revision)
         )
         return changed.rowcount == 1
 

@@ -53,6 +53,7 @@ _RELATION_COLUMNS = {
         "semantic_hash",
     ),
 }
+_ORIGIN_COLUMNS = ("execution_origin", "production_generation", "production_authority_id")
 _TABLE_PRIVILEGES = (
     "SELECT",
     "INSERT",
@@ -70,16 +71,31 @@ async def shadow_reconciliation_runtime_principal_is_restricted(
     connection: AsyncConnection,
 ) -> bool:
     """Require exact column grants while preserving predecessor table-grant admission."""
-    return await _principal_matches(connection, successor=False)
+    return await _principal_matches(connection)
 
 
 async def shadow_reconciliation_v2_runtime_principal_is_restricted(
     connection: AsyncConnection,
 ) -> bool:
-    return await _principal_matches(connection, successor=True)
+    return await _principal_matches(connection, added_columns=_ORIGIN_COLUMNS)
 
 
-async def _principal_matches(connection: AsyncConnection, *, successor: bool) -> bool:
+async def shadow_reconciliation_v3_runtime_principal_is_restricted(
+    connection: AsyncConnection,
+) -> bool:
+    return await _principal_matches(
+        connection,
+        added_columns=(*_ORIGIN_COLUMNS, "result_revision"),
+        added_mutable_columns=("result_revision",),
+    )
+
+
+async def _principal_matches(
+    connection: AsyncConnection,
+    *,
+    added_columns: tuple[str, ...] = (),
+    added_mutable_columns: tuple[str, ...] = (),
+) -> bool:
     relation_names = tuple(_RELATION_COLUMNS)
     table_facts = tuple(
         await connection.execute(
@@ -140,7 +156,11 @@ async def _principal_matches(connection: AsyncConnection, *, successor: bool) ->
     )
     return (
         _table_facts_are_exact(table_facts)
-        and _column_facts_are_exact(column_facts, successor=successor)
+        and _column_facts_are_exact(
+            column_facts,
+            added_columns=added_columns,
+            added_mutable_columns=added_mutable_columns,
+        )
         and has_grant_option is False
     )
 
@@ -155,7 +175,12 @@ def _table_facts_are_exact(rows: tuple[Sequence[object], ...]) -> bool:
     return set(facts) == expected and all(value is False for value in facts.values())
 
 
-def _column_facts_are_exact(rows: tuple[Sequence[object], ...], *, successor: bool = False) -> bool:
+def _column_facts_are_exact(
+    rows: tuple[Sequence[object], ...],
+    *,
+    added_columns: tuple[str, ...] = (),
+    added_mutable_columns: tuple[str, ...] = (),
+) -> bool:
     if any(len(row) != 4 for row in rows):
         return False
     mutable_subject_columns = {
@@ -167,14 +192,10 @@ def _column_facts_are_exact(rows: tuple[Sequence[object], ...], *, successor: bo
         "lease_token",
         "lease_acquired_at",
         "lease_expires_at",
+        *added_mutable_columns,
     }
     relation_columns = dict(_RELATION_COLUMNS)
-    if successor:
-        relation_columns["reconciliation_subjects"] += (
-            "execution_origin",
-            "production_generation",
-            "production_authority_id",
-        )
+    relation_columns["reconciliation_subjects"] += added_columns
     expected = {
         (relation, column, privilege): (
             privilege in {"SELECT", "INSERT"}

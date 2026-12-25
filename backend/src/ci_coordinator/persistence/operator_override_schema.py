@@ -6,12 +6,16 @@ from sqlalchemy import (
     BigInteger,
     Column,
     DateTime,
+    Exists,
     LargeBinary,
     String,
     Table,
     UniqueConstraint,
+    exists,
+    select,
 )
 
+from ci_coordinator.persistence._schema_audit import audit_events
 from ci_coordinator.persistence._schema_core import APPLICATION_SCHEMA, metadata
 
 operator_overrides = Table(
@@ -37,3 +41,24 @@ operator_overrides = Table(
     ),
     schema=APPLICATION_SCHEMA,
 )
+
+
+def omission_release_exists() -> Exists:
+    """Whether a later enable of the same repository names the selected disable.
+
+    The enclosing query joins `operator_overrides` with its own `audit_events` row.
+    """
+    release = operator_overrides.alias("release")
+    release_event = audit_events.alias("release_event")
+    return exists(
+        select(release.c.override_id)
+        .join(release_event, release_event.c.audit_event_id == release.c.audit_event_id)
+        .where(
+            release.c.installation_id == operator_overrides.c.installation_id,
+            release.c.repository_id == operator_overrides.c.repository_id,
+            release.c.kind == "enable_omission",
+            release.c.target_subject_id == operator_overrides.c.override_id,
+            release_event.c.sequence > audit_events.c.sequence,
+        )
+        .correlate(operator_overrides, audit_events)
+    )

@@ -20,6 +20,7 @@ from ci_coordinator.persistence.ci_economics_v3_schema_contract import V3_CATALO
 from ci_coordinator.persistence.ci_economics_v4_schema_contract import V4_CATALOG
 from ci_coordinator.persistence.ci_history_schema_attestation import (
     ci_history_schema_matches_contract,
+    ci_history_v2_schema_matches_contract,
 )
 from ci_coordinator.persistence.ci_observation_schema_contract import OBSERVATION_CATALOG
 from ci_coordinator.persistence.compatibility_contracts import (
@@ -61,10 +62,12 @@ from ci_coordinator.persistence.production_cutover_schema_attestation import (
     production_cutover_schema_matches_contract,
     runtime_ingress_issuance_v2_schema_matches_contract,
     shadow_reconciliation_v2_schema_matches_contract,
+    shadow_reconciliation_v3_schema_matches_contract,
 )
 from ci_coordinator.persistence.proposal_review_schema_attestation import (
     proposal_review_registration_schema_matches_contract,
     proposal_review_renewal_schema_matches_contract,
+    proposal_review_v3_schema_matches_contract,
 )
 from ci_coordinator.persistence.repository_attestation_schema_attestation import (
     repository_attestation_schema_matches_contract,
@@ -76,6 +79,7 @@ from ci_coordinator.persistence.runtime_state_schema_attestation import (
 from ci_coordinator.persistence.schema_attestation import (
     application_enforcement_is_active,
     application_routines_are_security_invoker,
+    audit_ledger_v2_schema_matches_contract,
     compatibility_protocol_schema_matches_contract,
     public_access_is_restricted,
     schema_matches_contract,
@@ -84,6 +88,7 @@ from ci_coordinator.persistence.schema_capabilities import definitions_for
 from ci_coordinator.persistence.shadow_reconciliation_principal_attestation import (
     shadow_reconciliation_runtime_principal_is_restricted,
     shadow_reconciliation_v2_runtime_principal_is_restricted,
+    shadow_reconciliation_v3_runtime_principal_is_restricted,
 )
 from ci_coordinator.persistence.shadow_reconciliation_state_schema_attestation import (
     shadow_reconciliation_state_schema_matches_contract,
@@ -156,13 +161,19 @@ async def attest_required_capabilities(
         raise DatabaseCapabilityUnavailable("administrator activity schema facts do not match")
     if requires("audit-ledger/v1") and not await schema_matches_contract(connection):
         raise DatabaseCapabilityUnavailable("audit ledger schema facts do not match")
-    if requires("audit-ledger/v1") and not await audit_ledger_bridge_constraints_are_validated(
+    if requires("audit-ledger/v2") and not await audit_ledger_v2_schema_matches_contract(
         connection
     ):
+        raise DatabaseCapabilityUnavailable("audit ledger v2 schema facts do not match")
+    if requires(
+        "audit-ledger/v1", "audit-ledger/v2"
+    ) and not await audit_ledger_bridge_constraints_are_validated(connection):
         raise DatabaseCapabilityUnavailable(
             "audit ledger data-domain bridge constraints are not validated"
         )
-    if requires("audit-ledger/v1") and not await audit_ledger_seed_is_valid(connection):
+    if requires("audit-ledger/v1", "audit-ledger/v2") and not await audit_ledger_seed_is_valid(
+        connection
+    ):
         raise DatabaseCapabilityUnavailable("audit ledger seed facts do not match")
     if requires(
         "database-compatibility-protocol/v1"
@@ -197,6 +208,14 @@ async def attest_required_capabilities(
     ) and not await shadow_reconciliation_v2_runtime_principal_is_restricted(connection):
         raise DatabaseCapabilityUnavailable("shadow reconciliation v2 principal is not restricted")
     if requires(
+        "runtime-shadow-reconciliation-state/v3"
+    ) and not await shadow_reconciliation_v3_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("shadow reconciliation v3 schema facts do not match")
+    if requires(
+        "runtime-shadow-reconciliation-state/v3"
+    ) and not await shadow_reconciliation_v3_runtime_principal_is_restricted(connection):
+        raise DatabaseCapabilityUnavailable("shadow reconciliation v3 principal is not restricted")
+    if requires(
         "production-generation-cutover/v1"
     ) and not await production_cutover_schema_matches_contract(connection):
         raise DatabaseCapabilityUnavailable("production cutover schema facts do not match")
@@ -221,7 +240,13 @@ async def attest_required_capabilities(
     ) and not await proposal_review_renewal_schema_matches_contract(connection):
         raise DatabaseCapabilityUnavailable("proposal review renewal schema facts do not match")
     if requires(
-        "proposal-review-registration/v1", "proposal-review-registration/v2"
+        "proposal-review-registration/v3"
+    ) and not await proposal_review_v3_schema_matches_contract(connection):
+        raise DatabaseCapabilityUnavailable("proposal review v3 schema facts do not match")
+    if requires(
+        "proposal-review-registration/v1",
+        "proposal-review-registration/v2",
+        "proposal-review-registration/v3",
     ) and not await repository_attestation_schema_matches_contract(connection):
         raise DatabaseCapabilityUnavailable(
             "repository attestation transaction schema facts do not match"
@@ -254,6 +279,10 @@ async def attest_required_capabilities(
         await ci_history_schema_matches_contract(connection)
     ):
         raise DatabaseCapabilityUnavailable("CI actions history schema or default is invalid")
+    if requires("ci-actions-history-archive/v2") and not (
+        await ci_history_v2_schema_matches_contract(connection)
+    ):
+        raise DatabaseCapabilityUnavailable("CI actions history v2 schema or default is invalid")
     if requires("operator-override-state/v1"):
         if not await operator_override_state_schema_matches_contract(connection):
             raise DatabaseCapabilityUnavailable("operator override schema facts do not match")

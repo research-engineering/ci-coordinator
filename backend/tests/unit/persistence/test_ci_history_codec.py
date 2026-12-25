@@ -74,6 +74,8 @@ def test_every_header_projection_is_checked_against_canonical_facts(
         ("created_at", None),
         ("started_at", None),
         ("completed_at", None),
+        ("cancelled_before_runner", True),
+        ("cancelled_before_runner", None),
     ],
 )
 def test_every_job_projection_is_bound_to_the_same_attempt_and_metric_operands(

@@ -11,7 +11,7 @@ from importlib.resources import files
 from typing import Literal, cast
 
 PROFILE_RESOURCE_NAME = "database-compatibility-profile.v1.json"
-PROFILE_SHA256 = "3ef586fe882ed135b9ce484fa8a39ab4b63c9f6851a83400867bc066b4a4a702"
+PROFILE_SHA256 = "d7948a6bd0629a881de53a31292cbcc6173f804ce6e881312dd298a139893fa7"
 
 
 @dataclass(frozen=True, slots=True)

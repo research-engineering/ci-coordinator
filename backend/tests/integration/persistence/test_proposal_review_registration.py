@@ -35,6 +35,7 @@ from ci_coordinator.control_plane_identity import (
     GitHubReviewerPrincipal,
     ReviewerStepUpBinding,
     derive_human_actor_id,
+    is_github_login,
 )
 from ci_coordinator.kernel import canonical_json
 from ci_coordinator.persistence import (
@@ -47,7 +48,7 @@ from ci_coordinator.persistence.audit_repository import _PostgresAuditEventRepos
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.errors import DatabaseCapabilityUnavailable, StoreUnavailable
 from ci_coordinator.persistence.proposal_review_schema_attestation import (
-    proposal_review_renewal_schema_matches_contract,
+    proposal_review_v3_schema_matches_contract,
 )
 from ci_coordinator.persistence.proposal_review_unit_of_work import (
     PostgresProposalReviewUnitOfWork,
@@ -345,6 +346,72 @@ def test_explicit_selected_receipt_activates_and_replay_precedes_authority_reche
         finally:
             await admin.dispose()
             await runtime.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("login", ["mona-cat_octo", "octo_admin", "a" * 30 + "_" + "b" * 8])
+def test_a_managed_reviewer_login_is_retained_and_activates(
+    runtime_postgres_database_url: str, login: str
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        draft = _review(target=_draft("managed-login"))
+        try:
+            attestation = _attestation(
+                draft, issued_at=await database_time(engine) - timedelta(seconds=1)
+            )
+            attestation = replace(
+                attestation,
+                reviewer=replace(
+                    attestation.reviewer, evidence=GitHubReviewerEvidence(42, login, "maintain")
+                ),
+            )
+            await _insert_pending(engine, attestation)
+            created = await _accept(engine, draft, attestation)
+            assert isinstance(created, ProposalReviewCreated)
+            async with PostgresProposalReviewUnitOfWork(engine) as transaction:
+                replay = await transaction.proposal_reviews.resolve_operation(draft.command)
+            assert isinstance(replay, ProposalReviewDuplicate)
+            assert replay.record == created.record
+            assert replay.record.attestation.reviewer.evidence.login == login
+            activated = await _activate(engine, replay.record, await database_time(engine))
+            assert isinstance(activated, ConfigEpochActivationApplied)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_the_database_and_the_domain_admit_the_same_reviewer_logins(
+    postgres_database_url: str,
+) -> None:
+    logins = (
+        *("m", "mona-cat", "mona-cat_octo", "octo_admin", "m_abc", "a" * 39),
+        *("a" * 30 + "_" + "b" * 8, "", "not/canonical", "-mona", "mona-", "_octo", "mona_"),
+        *("mona-_octo", "mona_oc", "mona_octocorps", "mona_cat_octo", "mona-cat_octo\n"),
+    )
+
+    async def scenario() -> None:
+        engine = create_postgres_engine(postgres_database_url)
+        try:
+            async with engine.connect() as connection:
+                pattern = await connection.scalar(
+                    text(
+                        "SELECT substring(pg_get_constraintdef(oid) "
+                        "FROM 'reviewer_login[^~]*~ ''([^'']+)''') FROM pg_constraint "
+                        "WHERE conname = 'ck_workflow_proposal_reviews_attestation_identity'"
+                    )
+                )
+                assert type(pattern) is str
+                for login in logins:
+                    admitted = await connection.scalar(
+                        text("SELECT CAST(:login AS text) ~ CAST(:pattern AS text)"),
+                        {"login": login, "pattern": pattern},
+                    )
+                    assert admitted is is_github_login(login), login
+        finally:
+            await engine.dispose()
 
     asyncio.run(scenario())
 
@@ -682,21 +749,21 @@ def test_schema_attestation_rejects_a_disabled_immutability_trigger(
         engine = create_postgres_engine(postgres_database_url)
         try:
             async with engine.begin() as connection:
-                assert await proposal_review_renewal_schema_matches_contract(connection)
+                assert await proposal_review_v3_schema_matches_contract(connection)
                 await connection.execute(
                     text(
                         "ALTER TABLE ci_coordinator.workflow_proposal_reviews "
                         "DISABLE TRIGGER tr_workflow_proposal_reviews_immutable"
                     )
                 )
-                assert not await proposal_review_renewal_schema_matches_contract(connection)
+                assert not await proposal_review_v3_schema_matches_contract(connection)
                 await connection.execute(
                     text(
                         "ALTER TABLE ci_coordinator.workflow_proposal_reviews "
                         "ENABLE TRIGGER tr_workflow_proposal_reviews_immutable"
                     )
                 )
-                assert await proposal_review_renewal_schema_matches_contract(connection)
+                assert await proposal_review_v3_schema_matches_contract(connection)
         finally:
             await engine.dispose()
 

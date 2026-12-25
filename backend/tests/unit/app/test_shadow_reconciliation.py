@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Set
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -50,6 +52,7 @@ from ci_coordinator.shadow_mode import (
     evaluate_rollout_evidence,
 )
 
+REPOSITORY_ROOT = Path(__file__).parents[4]
 NOW = datetime(2026, 7, 15, 12, tzinfo=UTC)
 SUBJECT = ReconciliationSubject.create(
     installation_id=100,
@@ -151,6 +154,36 @@ def test_failed_run_without_an_attributable_job_blocks_without_an_unsafe_claim(
     )
     assessment = evaluate_rollout_evidence(PROFILE, RepositoryShadowEvidence(202, records), now=NOW)
     assert assessment.surfaces[0].state is RolloutEvidenceState.BLOCKED
+
+
+def test_every_shadow_alert_watches_a_counter_that_a_projection_can_raise() -> None:
+    rules = (REPOSITORY_ROOT / "deploy/observability/ci-coordinator.rules.yml").read_text("utf-8")
+    metrics = RuntimeMetrics()
+
+    _project_every_retained_outcome(metrics)
+
+    raised = {name for (name, _labels), value in prometheus_samples(metrics).items() if value > 0}
+    watched = set(re.findall(r"\bci_coordinator_shadow_\w+", rules))
+    assert "ci_coordinator_shadow_unsafe_omissions_total" in watched
+    assert watched <= raised
+
+
+def test_zero_is_exported_only_for_a_comparison_that_a_projection_can_raise() -> None:
+    metrics = RuntimeMetrics()
+
+    def comparisons() -> dict[str, float]:
+        return {
+            dict(labels)["result"]: value
+            for (name, labels), value in prometheus_samples(metrics).items()
+            if name == "ci_coordinator_shadow_comparisons_total"
+        }
+
+    exported = comparisons()
+    _project_every_retained_outcome(metrics)
+
+    raised = {result for result, value in comparisons().items() if value > 0}
+    assert raised == {"safe", "unattributed_failure", "unsafe"}
+    assert exported == dict.fromkeys(raised | {"other"}, 0)
 
 
 @pytest.mark.parametrize("conclusion", ["cancelled", "skipped", "neutral", "stale", None])
@@ -344,6 +377,13 @@ def test_timeout_foreign_subject_and_non_candidate_produce_no_evidence() -> None
         )
         == ()
     )
+
+
+def _project_every_retained_outcome(metrics: RuntimeMetrics) -> None:
+    failed = {**GREEN, "Backend tests": "failure", "Full Check": "failure"}
+    _project(GREEN, metrics=metrics)
+    _project(failed, metrics=metrics)
+    _project(failed, (UNNAMED,), metrics=metrics)
 
 
 def _project(

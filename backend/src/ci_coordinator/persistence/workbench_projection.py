@@ -63,6 +63,9 @@ def project_overrides(
         stored = decode_operator_override_row(row)
         override = stored.override
         command = override.command
+        released = row.get("released")
+        if type(released) is not bool:
+            raise ValueError("stored override release state is invalid")
         result.append(
             OverrideView(
                 override_id=override.override_id,
@@ -73,7 +76,12 @@ def project_overrides(
                 reason=command.reason,
                 applied_at=override.applied_at,
                 expires_at=command.expires_at,
-                active=override.applies_at(observed_at),
+                # A disable has no expiry: only its exact release ends it, never a clock.
+                active=(
+                    not released
+                    if command.kind == "disable_omission"
+                    else override.applies_at(observed_at)
+                ),
                 audit_event_id=stored.audit_event_id,
             )
         )

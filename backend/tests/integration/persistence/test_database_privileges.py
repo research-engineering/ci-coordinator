@@ -26,12 +26,14 @@ from ci_coordinator.persistence.schema_attestation import (
 )
 from ci_coordinator.persistence.schema_capabilities import (
     audit_ledger_requirements,
+    ci_history_requirements,
     config_epoch_lifecycle_requirements,
     config_epoch_registration_requirements,
     control_plane_identity_state_requirements,
     governance_baseline_state_requirements,
     production_cutover_requirements,
     proposal_review_registration_requirements,
+    shadow_reconciliation_state_requirements,
 )
 
 from .conftest import RUNTIME_ROLE
@@ -305,6 +307,56 @@ def test_admission_rejects_suspended_enforcement_on_every_application_object(
     ],
 )
 def test_admission_rejects_a_same_name_immutability_replacement(
+    postgres_database_url: str, damage: str, requirements: Requirements, message: str
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(postgres_database_url)
+        try:
+            async with engine.connect() as connection:
+                assert await _runtime_rejection(connection, requirements) is None
+                assert message in (await _runtime_rejection(connection, requirements, damage) or "")
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("damage", "requirements", "message"),
+    [
+        (
+            "DROP INDEX ci_coordinator.ix_audit_events_operator_override",
+            audit_ledger_requirements,
+            "audit ledger v2 schema",
+        ),
+        (
+            "DROP INDEX ci_coordinator.ix_reconciliation_subjects_due",
+            shadow_reconciliation_state_requirements,
+            "shadow reconciliation v3 schema",
+        ),
+        (
+            "REVOKE UPDATE (result_revision) ON ci_coordinator.reconciliation_subjects "
+            f"FROM {RUNTIME_ROLE}",
+            shadow_reconciliation_state_requirements,
+            "shadow reconciliation v3 principal",
+        ),
+        (
+            "ALTER TABLE ci_coordinator.workflow_proposal_reviews "
+            "DROP CONSTRAINT ck_workflow_proposal_reviews_attestation_identity, "
+            "ADD CONSTRAINT ck_workflow_proposal_reviews_attestation_identity CHECK (true)",
+            proposal_review_registration_requirements,
+            "proposal review v3 schema",
+        ),
+        (
+            "ALTER TABLE ci_coordinator.ci_history_jobs "
+            "DROP CONSTRAINT ck_ci_history_jobs_cancelled_before_runner",
+            ci_history_requirements,
+            "CI actions history v2 schema",
+        ),
+    ],
+    ids=["audit-index", "due-index", "result-mark-grant", "reviewer-login", "cancelled-job-mark"],
+)
+def test_admission_attests_each_object_that_a_later_revision_changed(
     postgres_database_url: str, damage: str, requirements: Requirements, message: str
 ) -> None:
     async def scenario() -> None:

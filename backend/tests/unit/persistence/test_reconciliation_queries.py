@@ -30,11 +30,11 @@ def test_due_cutoff_bounds_both_the_due_time_and_the_lease() -> None:
     assert f"reconciliation_subjects.lease_expires_at <= {cutoff}" in sql
 
 
-def test_claim_query_is_due_terminal_free_and_exclusively_skip_locked() -> None:
+def test_claim_query_is_due_unfinished_and_exclusively_skip_locked() -> None:
     sql = _sql()
 
-    assert "LEFT OUTER JOIN ci_coordinator.reconciliation_results" in sql
-    assert "current_reconciliation_result.subject_id IS NULL" in sql
+    assert "reconciliation_results" not in sql
+    assert "reconciliation_subjects.result_revision IS NULL" in sql
     assert "reconciliation_subjects.next_attempt_at <=" in sql
     assert "reconciliation_subjects.lease_token IS NULL" in sql
     assert "reconciliation_subjects.lease_expires_at <=" in sql

@@ -30,11 +30,11 @@ enable_omission(scope, disabled_override_id, operation, actor, reason)
 
 The commands form a closed discriminated union:
 
-| Kind               | Scope                                        | Lifetime                           | Transition                                       |
-|--------------------|----------------------------------------------|------------------------------------|--------------------------------------------------|
-| `force_full_ci`    | one reconciliation subject in one repository | explicit aware expiry              | independent validation-increasing override       |
-| `disable_omission` | complete repository                          | latched; expiry is forbidden       | admitted only when no disable is already latched |
-| `enable_omission`  | complete repository                          | release event; expiry is forbidden | must name the exact latest retained disable id   |
+| Kind               | Scope                                        | Lifetime                           | Transition                                                |
+|--------------------|----------------------------------------------|------------------------------------|-----------------------------------------------------------|
+| `force_full_ci`    | one reconciliation subject in one repository | explicit aware expiry              | independent validation-increasing override                |
+| `disable_omission` | complete repository                          | latched; expiry is forbidden       | admitted only when no operator disable is already latched |
+| `enable_omission`  | complete repository                          | release event; expiry is forbidden | must name the exact id of a disable that is in force      |
 
 The latch is deliberate:
 
@@ -47,6 +47,20 @@ Process restart, elapsed time, a new production receipt, or an unrelated enable
 command cannot weaken the control. This is safer than expiry for a
 repository-wide incident because time passage is not evidence that the incident was
 resolved.
+
+A production cutover installs a `disable_omission` of its own as its latch. The
+latch and the disable of an operator are independent records. A disable that an
+operator sends before or during a cutover is retained next to the latch, and
+activation releases only the latch. Omission stays disabled until every retained
+disable has its own exact release:
+
+```text
+exists d: DisableApplied(scope, d) and not ExactEnableApplied(scope, d)
+  => OmissionDisabled(scope)
+```
+
+An operator command cannot release the latch of a running cutover. It can release
+an operator disable at any time; the latch then still keeps FullCI.
 
 Command shape admission also covers durability: the operation and subject
 identifiers contain no NUL, the expiry is representable in UTC while keeping
@@ -104,14 +118,24 @@ the existing FullCI policy and rejects selected persistence under the same scope
 lock. This does not change `applies_at`, durable timestamps, audit bytes or replay;
 force commands expose an expiry, not a scheduled start time.
 
-Repository omission controls are selected by latest durable audit sequence,
-without first excluding future application times. Decode the retained row and
-validate an enable's exact disable predecessor before projecting current state.
+Repository omission controls are ordered by durable audit sequence, without first
+excluding future application times. Decode the latest retained row and validate an
+enable's exact disable predecessor before projecting current state. That release
+covers only the disable that it names: any other disable without a later exact
+release is still in force.
 If that latest disable or enable is later than the reader instant, knowledge is
 unavailable; it is neither absence nor permission to reuse an older projection.
 At equal application times the audit sequence remains decisive. Scope locks,
 original timestamps, exact replay and audit bytes are unchanged. A local clock
 behind a committed control must not restore selected execution authority.
+
+The application time of a command comes from the replica that received it, and
+the command can wait for the scope lock, so it can be earlier than the time of a
+control that is already retained. This never rejects a `disable_omission`: the
+disable only adds validation, and the ledger places it after the earlier control.
+An `enable_omission` conflicts while its time is earlier than any retained
+omission control of the repository. Otherwise a reader behind that control could
+see omission enabled.
 
 ## 5. Policy Rollback Boundary
 
@@ -164,6 +188,7 @@ PersistenceFailure  -> unavailable; no partial state/audit pair
 - a force-FullCI command without an aware future expiry is applied;
 - a repository disable has an expiry or silently expires;
 - enable omission does not name the exact active disable id;
+- a cutover refuses, adopts or releases the disable of an operator;
 - receipt renewal or restart releases a disable latch;
 - equal operation ids alias across repositories;
 - exact replay changes `applied_at` or appends another audit event;

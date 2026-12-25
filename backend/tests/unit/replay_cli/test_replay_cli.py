@@ -7,6 +7,7 @@ from io import StringIO
 from types import TracebackType
 from typing import cast
 
+import psycopg
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -266,6 +267,73 @@ def test_non_empty_replay_uses_two_bounded_passes_over_one_frozen_epoch() -> Non
     ]
 
 
+def test_a_long_pass_renews_its_transaction_but_never_its_frozen_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = _valid_events(81)
+    repository = _SlowAuditEventRepository(events[:80], monkeypatch)
+    units = _GrowingLedgerUnitOfWorkFactory(repository, events)
+
+    exit_code, stdout, stderr = _replay(units)
+
+    assert (exit_code, stderr) == (0, "")
+    report = json.loads(stdout)
+    assert report["ledger"] == {
+        "lastEventHash": events[79].event_hash,
+        "totalEvents": 80,
+        "valid": True,
+    }
+    assert [item["sequence"] for item in report["events"]] == list(range(1, 81))
+    one_pass = [(after, 80, 16) for after in range(0, 80, 16)]
+    assert repository.page_requests == one_pass * 2
+    # A page takes two seconds here; five are a third of what a migration waits for the fence.
+    assert [unit.pages for unit in units.units] == [3, 2, 3, 2]
+    assert units.most_open == 1
+    assert all(unit.exited for unit in units.units)
+
+
+@pytest.mark.parametrize("damaged_pass", (1, 2))
+def test_damage_right_after_a_transaction_boundary_is_invalid(
+    monkeypatch: pytest.MonkeyPatch, damaged_pass: int
+) -> None:
+    events = _valid_events(80)
+    damaged = (*events[:48], replace(events[48], payload_hash="0" * 64), *events[49:])
+    repository = _SlowAuditEventRepository(events, monkeypatch)
+    units = _GrowingLedgerUnitOfWorkFactory(repository, damaged, opened=2 * damaged_pass)
+
+    exit_code, stdout, stderr = _replay(units)
+
+    assert exit_code == 4
+    assert len(units.units) == 2 * damaged_pass
+    assert all(unit.exited for unit in units.units)
+    if damaged_pass == 1:
+        ledger = json.loads(stdout)["ledger"]
+        assert (ledger["valid"], ledger["auditEventId"]) == (False, events[48].audit_event_id)
+        assert stderr == ""
+    else:
+        assert stdout == ""
+        assert stderr == '{"code":"persisted_audit_invalid"}\n'
+
+
+@pytest.mark.parametrize(
+    ("sqlstate", "expected_code"),
+    (
+        ("25P04", "database_compatibility_transaction_timeout"),
+        ("55P03", "database_compatibility_fence_timeout"),
+        ("57014", "database_query_cancelled"),
+        ("53300", "configuration_or_storage_failure"),
+    ),
+)
+def test_a_database_limit_is_not_reported_as_a_storage_failure(
+    sqlstate: str, expected_code: str
+) -> None:
+    failure = StoreUnavailable("private storage evidence")
+    failure.__cause__ = psycopg.errors.lookup(sqlstate)("private database text")
+    units = _FakeUnitOfWorkFactory(_FakeAuditEventRepository((), snapshot_error=failure))
+
+    assert _replay(units) == (2, "", f'{{"code":"{expected_code}"}}\n')
+
+
 @pytest.mark.parametrize(
     ("change", "expected_exit_code", "expected_code"),
     [
@@ -397,6 +465,20 @@ def _run(
     )
 
 
+def _replay(units: _FakeUnitOfWorkFactory) -> tuple[int, str, str]:
+    stdout, stderr = StringIO(), StringIO()
+    exit_code = asyncio.run(
+        run_replay(
+            ("--database-dsn", "postgresql+psycopg://example/db", "--all"),
+            stdout=stdout,
+            stderr=stderr,
+            engine_factory=lambda _dsn: cast(AsyncEngine, _FakeEngine()),
+            unit_of_work_factory=units,
+        )
+    )
+    return exit_code, stdout.getvalue(), stderr.getvalue()
+
+
 class _FakeEngine:
     def __init__(self) -> None:
         self.disposed = False
@@ -466,11 +548,23 @@ class _ChangingSecondPassRepository(_FakeAuditEventRepository):
         return self._second_pass
 
 
+class _SlowAuditEventRepository(_FakeAuditEventRepository):
+    def __init__(
+        self, records: tuple[AuditEventRecord, ...], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        super().__init__(records)
+        monkeypatch.setattr(replay_cli, "monotonic", lambda: 2.0 * len(self.page_requests))
+
+    def store(self, records: tuple[AuditEventRecord, ...]) -> None:
+        self._records = records
+
+
 class _FakeUnitOfWork:
     def __init__(self, repository: _FakeAuditEventRepository) -> None:
         self.audit_events = repository
         self.entered = False
         self.exited = False
+        self.pages = -len(repository.page_requests)
 
     async def __aenter__(self) -> _FakeUnitOfWork:
         self.entered = True
@@ -484,6 +578,7 @@ class _FakeUnitOfWork:
     ) -> None:
         del exc_type, exc_value, traceback
         self.exited = True
+        self.pages += len(self.audit_events.page_requests)
 
 
 class _FakeUnitOfWorkFactory:
@@ -494,6 +589,30 @@ class _FakeUnitOfWorkFactory:
     def __call__(self, _engine: AsyncEngine) -> _FakeUnitOfWork:
         unit = _FakeUnitOfWork(self._repository)
         self.units.append(unit)
+        return unit
+
+
+class _GrowingLedgerUnitOfWorkFactory(_FakeUnitOfWorkFactory):
+    """Change the stored records when the given transaction opens."""
+
+    def __init__(
+        self,
+        repository: _SlowAuditEventRepository,
+        later_records: tuple[AuditEventRecord, ...],
+        *,
+        opened: int = 2,
+    ) -> None:
+        super().__init__(repository)
+        self._slow_repository = repository
+        self._later_records = later_records
+        self._opened = opened
+        self.most_open = 0
+
+    def __call__(self, engine: AsyncEngine) -> _FakeUnitOfWork:
+        unit = super().__call__(engine)
+        if len(self.units) == self._opened:
+            self._slow_repository.store(self._later_records)
+        self.most_open = max(self.most_open, sum(not each.exited for each in self.units))
         return unit
 
 

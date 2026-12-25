@@ -22,6 +22,7 @@ from ci_coordinator.persistence.production_cutover_routines import (
     PRODUCTION_STATE_TRANSITION_BODY,
 )
 from ci_coordinator.persistence.production_cutover_schema_contract import (
+    BLOCKING_EVIDENCE_INDEX,
     EXPIRY_COLUMNS,
     EXPIRY_CONSTRAINTS,
     EXPIRY_INDEX,
@@ -30,6 +31,9 @@ from ci_coordinator.persistence.production_cutover_schema_contract import (
     ORIGIN_INDEX,
     PRODUCTION_COLUMNS,
     PRODUCTION_CONSTRAINTS,
+    RESULT_COLUMNS,
+    RESULT_CONSTRAINTS,
+    RESULT_INDEXES,
 )
 from ci_coordinator.persistence.runtime_state_schema_attestation import (
     _runtime_ingress_predecessor_projection_matches,
@@ -44,6 +48,7 @@ _RELATIONS: Final = (
     "production_scope_states",
     "production_staged_grants",
 )
+_DEFERRED: Final = " DEFERRABLE INITIALLY DEFERRED"
 _ROUTINES: Final = (
     ("guard_production_evidence_insert_v1", PRODUCTION_EVIDENCE_INSERT_BODY),
     ("guard_production_stage_insert_v1", PRODUCTION_STAGE_INSERT_BODY),
@@ -53,7 +58,8 @@ _ROUTINES: Final = (
 
 def _expected_constraints(definitions: Mapping[tuple[str, str], tuple[str, str]]) -> CatalogRows:
     return tuple(
-        (*key, *value, False, False, True, True) for key, value in sorted(definitions.items())
+        (*key, kind, definition, *(definition.endswith(_DEFERRED),) * 2, True, True)
+        for key, (kind, definition) in sorted(definitions.items())
     )
 
 
@@ -62,9 +68,10 @@ def _additions_match(
     relation: str,
     columns: CatalogRows,
     constraints: Mapping[tuple[str, str], tuple[str, str]],
-    index: tuple[object, ...],
+    indexes: CatalogRows,
 ) -> bool:
     column_keys = {(row[0], row[1]) for row in columns}
+    index_names = {row[1] for row in indexes}
     return (
         tuple(
             row for row in column_rows(connection, (relation,)) if (row[0], row[1]) in column_keys
@@ -76,8 +83,8 @@ def _additions_match(
             if (row[0], row[1]) in constraints
         )
         == _expected_constraints(constraints)
-        and tuple(row for row in index_rows(connection, (relation,)) if row[1] == index[1])
-        == (index,)
+        and tuple(row for row in index_rows(connection, (relation,)) if row[1] in index_names)
+        == indexes
         and unexpected_relation_objects(connection, (relation,)) == ((0, 0, 0, 0, 0),)
     )
 
@@ -89,7 +96,7 @@ async def runtime_ingress_issuance_v2_schema_matches_contract(connection: AsyncC
 def runtime_ingress_issuance_v2_schema_matches_contract_sync(connection: Connection) -> bool:
     return _runtime_ingress_predecessor_projection_matches(connection, successor=True) and (
         _additions_match(
-            connection, "issued_plan_envelopes", EXPIRY_COLUMNS, EXPIRY_CONSTRAINTS, EXPIRY_INDEX
+            connection, "issued_plan_envelopes", EXPIRY_COLUMNS, EXPIRY_CONSTRAINTS, (EXPIRY_INDEX,)
         )
     )
 
@@ -99,10 +106,39 @@ async def shadow_reconciliation_v2_schema_matches_contract(connection: AsyncConn
 
 
 def shadow_reconciliation_v2_schema_matches_contract_sync(connection: Connection) -> bool:
-    return _shadow_predecessor_projection_matches(connection, successor=True) and (
-        _additions_match(
-            connection, "reconciliation_subjects", ORIGIN_COLUMNS, ORIGIN_CONSTRAINTS, ORIGIN_INDEX
-        )
+    return _shadow_successor_matches(
+        connection, ORIGIN_COLUMNS, ORIGIN_CONSTRAINTS, (ORIGIN_INDEX,)
+    )
+
+
+async def shadow_reconciliation_v3_schema_matches_contract(connection: AsyncConnection) -> bool:
+    return await connection.run_sync(shadow_reconciliation_v3_schema_matches_contract_sync)
+
+
+def shadow_reconciliation_v3_schema_matches_contract_sync(connection: Connection) -> bool:
+    return _shadow_successor_matches(
+        connection,
+        (*ORIGIN_COLUMNS, *RESULT_COLUMNS),
+        {**ORIGIN_CONSTRAINTS, **RESULT_CONSTRAINTS},
+        (*RESULT_INDEXES, ORIGIN_INDEX),
+        (BLOCKING_EVIDENCE_INDEX,),
+    )
+
+
+def _shadow_successor_matches(
+    connection: Connection,
+    columns: CatalogRows,
+    constraints: Mapping[tuple[str, str], tuple[str, str]],
+    indexes: CatalogRows,
+    evidence_indexes: CatalogRows = (),
+) -> bool:
+    facts = {
+        (str(row[0]), str(row[1])) for row in (*columns, *constraints, *indexes, *evidence_indexes)
+    }
+    return (
+        _shadow_predecessor_projection_matches(connection, successor_facts=facts)
+        and _additions_match(connection, "reconciliation_subjects", columns, constraints, indexes)
+        and _additions_match(connection, "shadow_evidence", (), {}, evidence_indexes)
     )
 
 

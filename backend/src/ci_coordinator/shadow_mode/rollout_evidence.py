@@ -6,9 +6,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Final
+from typing import Final, cast
 
-from ci_coordinator.kernel import hash_object, is_safe_json_integer
+from ci_coordinator.kernel import hash_object, is_safe_json_integer, load_strict_json
 from ci_coordinator.shadow_mode.comparator import (
     ShadowComparison,
     ShadowComparisonClassification,
@@ -16,6 +16,7 @@ from ci_coordinator.shadow_mode.comparator import (
 
 _ROLLOUT_EVIDENCE_PROFILE_SCHEMA_VERSION: Final = "ci-shadow-rollout-evidence-profile/v1"
 _ROLLOUT_EVIDENCE_EVALUATOR_VERSION: Final = "ci-shadow-rollout-evidence-evaluator/v2"
+_MAX_ROLLOUT_EVIDENCE_PROFILE_BYTES: Final = 262_144
 
 
 class RolloutEvidenceState(StrEnum):
@@ -106,6 +107,43 @@ def _profile_identity_mapping(
             for requirement in requirements
         ],
     }
+
+
+def parse_rollout_evidence_profile(content: bytes) -> RolloutEvidenceProfile:
+    """Admit a precommitted profile document; its identity ignores order and whitespace."""
+    document = load_strict_json(content, max_bytes=_MAX_ROLLOUT_EVIDENCE_PROFILE_BYTES)
+    if type(document) is not dict or set(document) != {
+        "schemaVersion",
+        "evaluatorVersion",
+        "requirements",
+    }:
+        raise ValueError("rollout evidence profile has an unsupported shape")
+    if (
+        document["schemaVersion"] != _ROLLOUT_EVIDENCE_PROFILE_SCHEMA_VERSION
+        or document["evaluatorVersion"] != _ROLLOUT_EVIDENCE_EVALUATOR_VERSION
+    ):
+        raise ValueError("rollout evidence profile or evaluator version is unsupported")
+    requirements = document["requirements"]
+    if type(requirements) is not list:
+        raise ValueError("rollout evidence profile requirements must be a list")
+    return RolloutEvidenceProfile(tuple(_requirement(item) for item in requirements))
+
+
+def _requirement(value: object) -> SurfaceEvidenceRequirement:
+    if type(value) is not dict or set(value) != {
+        "surface",
+        "minimumComparisonCount",
+        "minimumObservationSeconds",
+        "maximumEvidenceAgeSeconds",
+    }:
+        raise ValueError("surface evidence requirement has an unsupported shape")
+    # The requirement itself admits only exact text and positive integers.
+    return SurfaceEvidenceRequirement(
+        surface=cast(str, value["surface"]),
+        minimum_comparison_count=cast(int, value["minimumComparisonCount"]),
+        minimum_observation_seconds=cast(int, value["minimumObservationSeconds"]),
+        maximum_evidence_age_seconds=cast(int, value["maximumEvidenceAgeSeconds"]),
+    )
 
 
 @dataclass(frozen=True, slots=True)

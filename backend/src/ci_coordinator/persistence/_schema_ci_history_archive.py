@@ -10,6 +10,7 @@ from sqlalchemy import (
     PrimaryKeyConstraint,
     String,
     Table,
+    false,
 )
 
 from ci_coordinator.persistence._schema_core import APPLICATION_SCHEMA, metadata
@@ -92,6 +93,7 @@ ci_history_jobs = Table(
     Column("started_at", DateTime(timezone=True)),
     Column("completed_at", DateTime(timezone=True)),
     Column("job_canonical", LargeBinary, nullable=False),
+    Column("cancelled_before_runner", Boolean, nullable=False, server_default=false()),
     PrimaryKeyConstraint(*_PARENT_KEY, "provider_job_id", name="pk_ci_history_jobs"),
     ForeignKeyConstraint(
         _PARENT_KEY, _PARENT_REFERENCES, name="fk_ci_history_jobs_attempt", ondelete="RESTRICT"
@@ -107,6 +109,10 @@ ci_history_jobs = Table(
     ),
     CheckConstraint(
         "octet_length(job_canonical) BETWEEN 1 AND 32768", name="ck_ci_history_jobs_payload"
+    ),
+    CheckConstraint(
+        "conclusion = 'cancelled' OR NOT cancelled_before_runner",
+        name="ck_ci_history_jobs_cancelled_before_runner",
     ),
     schema=APPLICATION_SCHEMA,
 )

@@ -55,6 +55,7 @@ from ci_coordinator.control_plane_identity.model import (
     is_administrator_actor_id,
     is_break_glass_actor_id,
     is_canonical_oidc_issuer,
+    is_github_login,
 )
 from ci_coordinator.control_plane_identity.ports import (
     BackChannelLogoutApplied,
@@ -136,4 +137,5 @@ __all__ = [
     "is_administrator_actor_id",
     "is_break_glass_actor_id",
     "is_canonical_oidc_issuer",
+    "is_github_login",
 ]

@@ -28,6 +28,7 @@ FIXED_TRANSACTION_SETTINGS_SQL: Final = (
     "pg_catalog.set_config('TimeZone', 'UTC', true), "
     "pg_catalog.set_config('DateStyle', 'ISO, MDY', true), "
     "pg_catalog.set_config('IntervalStyle', 'postgres', true), "
+    "pg_catalog.set_config('bytea_output', 'hex', true), "
     "pg_catalog.set_config('quote_all_identifiers', 'off', true), "
     "pg_catalog.set_config('standard_conforming_strings', 'on', true)"
 )

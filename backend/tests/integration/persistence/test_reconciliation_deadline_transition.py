@@ -350,8 +350,12 @@ def test_terminal_requirement_rechecks_revision_and_each_lease_authority_stage(
                     repository: _PostgresReconciliationRepository,
                     holder: ReconciliationAttemptClaim,
                     state: ReconciliationConvergenceState,
+                    *,
+                    result_revision: int | None = None,
                 ) -> bool:
-                    changed = await original(repository, holder, state)
+                    changed = await original(
+                        repository, holder, state, result_revision=result_revision
+                    )
                     cas_results.append(changed)
                     return changed
 

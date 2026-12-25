@@ -33,6 +33,11 @@ from ci_coordinator.operator_controls import (
     OverrideAuditEvent,
     OverrideCommand,
 )
+from ci_coordinator.operator_controls.override import OverrideKind
+from ci_coordinator.operator_controls.resolution import (
+    ActiveOverrideRecords,
+    OverrideLookupUnavailable,
+)
 from ci_coordinator.persistence import (
     PostgresConfigEpochUnitOfWork,
     PostgresIngressIssuanceUnitOfWork,
@@ -426,7 +431,7 @@ def test_all_workbench_families_keep_scope_ties_types_and_independent_bounds(
             )
             assert all(run.state == "pending" and run.created_at == NOW for run in complete.runs)
             assert tuple(item.override_id for item in complete.overrides) == tuple(
-                sorted(primary_overrides, reverse=True)
+                reversed(primary_overrides)
             )
             assert all(item.applied_at == NOW for item in complete.overrides)
             assert tuple(item.active_revision for item in complete.config_epochs) == (1, None, None)
@@ -474,6 +479,137 @@ def test_all_workbench_families_keep_scope_ties_types_and_independent_bounds(
                 assert child["Actual Rows"] <= 2
                 assert node["Actual Rows"] <= 2
             assert windows == 5
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_workbench_lists_operator_commands_in_ledger_order(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        controls = DurableOperatorOverrideStore(lambda: PostgresOperatorOverrideUnitOfWork(engine))
+        repository = PostgresWorkbenchRepository(engine)
+        commands: tuple[tuple[OverrideKind, int], ...] = (
+            ("disable_omission", 0),
+            ("enable_omission", 3),
+            ("disable_omission", 1),
+        )
+        applied: list[ActiveOverride] = []
+        try:
+            for kind, seconds in commands:
+                override = ActiveOverride.create(
+                    OverrideCommand(
+                        kind,
+                        PRIMARY_SCOPE,
+                        applied[-1].override_id if kind == "enable_omission" else None,
+                        f"control-{len(applied)}",
+                        "operator",
+                        "snapshot witness",
+                        None,
+                    ),
+                    NOW + timedelta(seconds=seconds),
+                )
+                assert isinstance(
+                    await controls.apply(override, OverrideAuditEvent.applied(override)),
+                    OverrideApplied,
+                )
+                applied.append(override)
+            for limit in (1, 3):
+                snapshot = await repository.load(PRIMARY_SCOPE, limit=limit)
+                assert [(item.override_id, item.applied_at) for item in snapshot.overrides] == [
+                    (item.override_id, item.applied_at) for item in reversed(applied)
+                ][:limit]
+                assert snapshot.overrides[0].active
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_workbench_shows_a_disable_as_active_only_until_its_exact_release(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        controls = DurableOperatorOverrideStore(lambda: PostgresOperatorOverrideUnitOfWork(engine))
+        repository = PostgresWorkbenchRepository(engine)
+
+        async def apply(
+            kind: OverrideKind,
+            operation_id: str,
+            subject_id: str | None = None,
+            *,
+            lifetime: timedelta | None = None,
+            applied_after: timedelta = timedelta(),
+        ) -> str:
+            applied_at = await database_time(engine) + applied_after
+            override = ActiveOverride.create(
+                OverrideCommand(
+                    kind,
+                    PRIMARY_SCOPE,
+                    subject_id,
+                    operation_id,
+                    "operator",
+                    "snapshot witness",
+                    None if lifetime is None else applied_at + lifetime,
+                ),
+                applied_at,
+            )
+            assert await controls.apply(
+                override, OverrideAuditEvent.applied(override)
+            ) == OverrideApplied(override)
+            return override.override_id
+
+        async def active_overrides() -> set[str]:
+            snapshot = await repository.load(PRIMARY_SCOPE, limit=MAX_WORKBENCH_SECTION_ITEMS)
+            return {item.override_id for item in snapshot.overrides if item.active}
+
+        async def planner_disable() -> str | None:
+            resolved = await controls.resolve_active(
+                scope=PRIMARY_SCOPE, subject_id=None, now=await database_time(engine)
+            )
+            assert isinstance(resolved, ActiveOverrideRecords)
+            return (
+                None if resolved.disable_dynamic is None else resolved.disable_dynamic.override_id
+            )
+
+        try:
+            current = await apply("force_full_ci", "force-live", "run", lifetime=timedelta(hours=1))
+            await apply(
+                "force_full_ci",
+                "force-expired",
+                "run",
+                lifetime=timedelta(hours=1),
+                applied_after=timedelta(hours=-2),
+            )
+            assert await active_overrides() == {current}
+
+            first = await apply("disable_omission", "disable-first")
+            assert (await active_overrides(), await planner_disable()) == ({current, first}, first)
+            await apply("enable_omission", "enable-first", first)
+            assert (await active_overrides(), await planner_disable()) == ({current}, None)
+
+            second = await apply("disable_omission", "disable-second")
+            assert (await active_overrides(), await planner_disable()) == (
+                {current, second},
+                second,
+            )
+            await apply("enable_omission", "enable-second", second)
+
+            # A replica clock ahead of the database never hides a disable.
+            ahead = await apply(
+                "disable_omission", "disable-ahead", applied_after=timedelta(minutes=5)
+            )
+            assert await active_overrides() == {current, ahead}
+            assert (
+                await controls.resolve_active(
+                    scope=PRIMARY_SCOPE, subject_id=None, now=await database_time(engine)
+                )
+                == OverrideLookupUnavailable()
+            )
         finally:
             await engine.dispose()
 

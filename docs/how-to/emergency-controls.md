@@ -70,7 +70,13 @@ curl --disable --silent --show-error --fail-with-body --include \
 Expect `202` with `ok:true`, an `overrideId`, and `duplicate:false`; retain the
 returned ID with the exact request and incident record. The latch has no expiry
 and survives restarts. Do not send `subjectId`, `overrideId` or `expiresAt`,
-including `null`. A different disable while already latched conflicts.
+including `null`. A different disable conflicts while an operator disable is
+already in force.
+
+A production cutover does not change this command. The cutover holds a separate
+latch, so send the disable also while a cutover is in progress. Activation releases
+only the latch of the cutover. Your disable stays in force until you release it as
+in section 4.
 
 ## 3. Force One Exact Subject Instead
 
@@ -108,8 +114,10 @@ command on this route. A duplicate received after expiry does not extend it.
 
 ## 4. Release Only The Intended Disable
 
-After the incident is resolved, inspect the latest retained disable and its
-audit evidence with an authorized normal principal. Prepare `enable-omission.json`
+After the incident is resolved, inspect the retained disable and its
+audit evidence with an authorized normal principal. During a cutover the snapshot
+also lists the latch of the cutover, with the actor and reason of its begin
+command; only activation can release that one. Prepare `enable-omission.json`
 using its exact returned `overrideId`, not a subject ID or a reconstructed hash:
 
 ```json
@@ -146,7 +154,7 @@ submit a new disable command with a new operation ID. Never delete audit data.
 | `400 invalid_override` | Invalid domain shape or expired new force; review facts before a new logical command. |
 | `401 unauthenticated` | Credential missing, invalid, expired or ambiguous; no automatic resubmission after sign-in. |
 | `403 forbidden` | Role, scope or request integrity denied; do not substitute a broader credential silently. |
-| `409 conflict` | Divergent operation replay or invalid latch transition; inspect authoritative state. |
+| `409 conflict` | Divergent operation replay or invalid latch transition; inspect authoritative state. A release is also refused while the clock of its replica is behind a retained control; repeat the same command. |
 | `422` / `413` | Invalid DTO / oversized body; use the exact [HTTP contract](../reference/http-surface.md#operator-override-requests). |
 | `503`, timeout or lost response | Do not assume no commit. Preserve the exact command and inspect state before a deliberate retry. |
 

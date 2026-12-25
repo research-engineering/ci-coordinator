@@ -15,6 +15,7 @@ from ci_coordinator.persistence.activity_schema_attestation import (
 )
 from ci_coordinator.persistence.ci_history_schema_attestation import (
     ci_history_schema_matches_contract_sync,
+    ci_history_v2_schema_matches_contract_sync,
 )
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.schema import ci_history_defaults
@@ -108,7 +109,7 @@ def test_independent_activity_catalog_rejects_each_mutated_operand(
             assert activity_schema_matches_contract_sync(connection)
             connection.execute(text(damage))
             assert not activity_schema_matches_contract_sync(connection)
-            assert ci_history_schema_matches_contract_sync(connection)
+            assert ci_history_v2_schema_matches_contract_sync(connection)
             connection.rollback()
             assert activity_schema_matches_contract_sync(connection)
     finally:

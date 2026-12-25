@@ -2,7 +2,7 @@
 
 Status: as-built CLI how-to
 
-Last verified: 2026-07-16
+Last verified: 2026-12-25
 
 ## Outcome
 
@@ -64,6 +64,11 @@ uv run --project backend --frozen ci-coordinator-audit-replay \
 Payloads can contain operational evidence that should not enter tickets or
 unrestricted logs.
 
+A plan payload names the policy epoch, the plan and the hashes of its inputs. It does
+not contain the changed files, the dependency graph or the reason of an omission, so
+this command cannot explain why a check was omitted. See the
+[retained facts](../architecture/modules/audit-replay.md#1-owned-invariant).
+
 ## Interpret the Exit Status
 
 | Status | Meaning                                  | Action                                                  |
@@ -78,12 +83,29 @@ precedes projection. Persisted-record invariant failures, including malformed
 rows in either read pass, return exit `4` with the redacted stderr code
 `persisted_audit_invalid`. The same result is returned when the second pass does
 not find the records that the first pass verified. Configuration and
-unavailable-storage failures retain exit `2`. For a non-empty valid result, the
-CLI writes the second verified pass to an owner-private temporary file and
-publishes it in fixed-size chunks only after the complete JSON document closes.
-This keeps memory bounded by one replay page plus one output chunk. Temporary
-storage is proportional to the selected output, so capacity qualification must
-include its largest authorized replay.
+unavailable-storage failures retain exit `2`.
+
+A replay takes as long as its ledger needs. The first transaction freezes the
+newest record, and each pass then reads up to it through successive transactions
+of a few seconds. No transaction limit applies to a whole pass, and a waiting
+migration can proceed between two transactions. If the database still ends an
+operation at a limit, exit `2` has its own stderr code instead of
+`configuration_or_storage_failure`:
+
+| Code                                         | Meaning                                         | Action                                            |
+|----------------------------------------------|-------------------------------------------------|---------------------------------------------------|
+| `database_compatibility_transaction_timeout` | One short transaction outlived its limit.       | Look for a stalled database or host, then repeat. |
+| `database_compatibility_fence_timeout`       | A migration or access change held the database. | Repeat after it finishes.                         |
+| `database_query_cancelled`                   | The database cancelled one statement.           | Look for a slow database, then repeat.            |
+
+None of these codes is evidence about the ledger. A repeated replay starts from
+the first record again.
+
+For a non-empty valid result, the CLI writes the second verified pass to an
+owner-private temporary file and publishes it in fixed-size chunks only after
+the complete JSON document closes. This keeps memory bounded by one replay page
+plus one output chunk. Temporary storage is proportional to the selected output,
+so capacity qualification must include its largest authorized replay.
 
 Treat output as a receipt only when the process exits `0`, the complete stdout
 parses as one JSON value, and its terminal fields are `ok=true` and

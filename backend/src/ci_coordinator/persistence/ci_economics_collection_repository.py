@@ -55,7 +55,6 @@ from ci_coordinator.persistence.schema import (
     ci_job_measurement_reports,
     ci_workflow_attempt_collections,
     ci_workflow_attempt_snapshots,
-    reconciliation_results,
     reconciliation_subjects,
 )
 from ci_coordinator.persistence.shadow_reconciliation_state_profile import (
@@ -93,11 +92,6 @@ class _PostgresCiEconomicsCollectionRepository:
         _require_limit(limit, 100, "collection registration")
         database_now = func.statement_timestamp()
         window = text(f"INTERVAL '{self._policy.collection_window_seconds} seconds'")
-        terminal_result_exists = exists(
-            select(reconciliation_results.c.subject_id).where(
-                reconciliation_results.c.subject_id == reconciliation_subjects.c.subject_id
-            )
-        )
         state_exists = exists(
             select(ci_workflow_attempt_collections.c.subject_id).where(
                 ci_workflow_attempt_collections.c.subject_id == reconciliation_subjects.c.subject_id
@@ -111,10 +105,10 @@ class _PostgresCiEconomicsCollectionRepository:
                         database_now.label("database_now"),
                     )
                     .where(
-                        terminal_result_exists,
+                        reconciliation_subjects.c.result_revision.is_not(None),
                         ~state_exists,
                         reconciliation_subjects.c.created_at <= database_now,
-                        reconciliation_subjects.c.created_at + window > database_now,
+                        reconciliation_subjects.c.created_at > database_now - window,
                     )
                     .order_by(
                         reconciliation_subjects.c.created_at,

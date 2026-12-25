@@ -69,7 +69,7 @@ positive JSON-safe integer `installationId` and `repositoryId`, and nonempty
 | --- | --- | --- |
 | `force_full_ci` | `subjectId` (1--512 UTF-8 bytes), `expiresAt` (ISO-8601 text with timezone) | `override` role or break-glass; expiry must be future for a new command |
 | `disable_omission` | None; omit `subjectId`, `overrideId`, `expiresAt` | `override` role or break-glass; repository-wide, no expiry |
-| `enable_omission` | `overrideId`, matching `^override_[0-9a-f]{32}$` | Both `activate` and `override`; exact latest retained disable, no expiry; never break-glass |
+| `enable_omission` | `overrideId`, matching `^override_[0-9a-f]{32}$` | Both `activate` and `override`; exact operator disable in force, no expiry; never break-glass |
 
 Expiry text uses `YYYY-MM-DDTHH:MM:SS`, optional fractional seconds (1--6
 digits), and `Z` or a `+HH:MM`/`-HH:MM` offset. Numeric timestamps and

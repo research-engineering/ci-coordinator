@@ -162,6 +162,7 @@ async def store_history_statistics(
                         "started_at",
                         "completed_at",
                         "job_canonical",
+                        "cancelled_before_runner",
                     )
                 },
             ),

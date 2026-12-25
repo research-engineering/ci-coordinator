@@ -632,7 +632,9 @@ def test_runtime_metrics_project_bounded_operational_signals() -> None:
     )
     assert samples[("ci_coordinator_config_activation_cas_conflicts_total", ())] == 1
     assert samples[("ci_coordinator_shadow_unsafe_omissions_total", ())] == 1
-    assert samples[("ci_coordinator_shadow_replay_mismatches_total", ())] == 1
+    assert (
+        samples[("ci_coordinator_shadow_comparisons_total", (("result", "replay_mismatch"),))] == 1
+    )
     assert (
         samples[("ci_coordinator_shadow_comparisons_total", (("result", "unattributed_failure"),))]
         == 1

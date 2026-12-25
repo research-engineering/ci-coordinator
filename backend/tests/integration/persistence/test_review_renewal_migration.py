@@ -28,7 +28,10 @@ from ci_coordinator.persistence.errors import (
     DatabaseCapabilityUnavailable,
     DatabaseCompatibilityError,
 )
-from ci_coordinator.persistence.migration_protocol import apply_forward_declaration
+from ci_coordinator.persistence.migration_protocol import (
+    _latest_declaration,
+    apply_forward_declaration,
+)
 from ci_coordinator.persistence.migration_result_attestation import attest_resulting_capabilities
 from ci_coordinator.persistence.proposal_review_unit_of_work import PostgresProposalReviewUnitOfWork
 from ci_coordinator.persistence.schema import (
@@ -286,6 +289,8 @@ def test_cutoff_rolls_back_on_failure_then_preserves_history_and_rejects_old_pen
             finally:
                 await runtime.dispose()
 
+        command.upgrade(config, "head")
+        _provision_runtime_principal(unmigrated_database_url)
         asyncio.run(after_cutoff())
         with engine.connect() as connection:
             current_pending = _rows(connection, repository_attestation_transactions)
@@ -442,8 +447,8 @@ def test_reapplied_revisions_validate_without_repeating_their_changes(
     "missing",
     [
         "config-epoch-lifecycle/v2",
-        "proposal-review-registration/v2",
-        "audit-ledger/v1",
+        "proposal-review-registration/v3",
+        "audit-ledger/v2",
         "control-plane-identity-state/v1",
         "database-compatibility-protocol/v1",
     ],
@@ -453,22 +458,25 @@ def test_each_current_review_requirement_is_independently_required(
 ) -> None:
     command.upgrade(alembic_config(unmigrated_database_url), "head")
     _provision_runtime_principal(unmigrated_database_url)
-    _, _, current = migration.renewal_declarations()
     profile = load_bundled_profile()
-    contracted = build_declaration(
-        profile,
-        generation=18,
-        revision_id="20991231_9981",
-        parent_revision_id=current.revision_id,
-        transition_kind="contract",
-        capabilities=tuple(item for item in current.capabilities if item.capability_id != missing),
-    )
     engine = create_engine(unmigrated_database_url)
     try:
         with engine.begin() as connection:
             connection.execute(
                 text("SELECT pg_advisory_xact_lock(:class_id, :object_id)"),
                 {"class_id": profile.fence_class_id, "object_id": profile.fence_object_id},
+            )
+            current = _latest_declaration(connection, profile)
+            assert current is not None
+            retained = tuple(item for item in current.capabilities if item.capability_id != missing)
+            assert len(retained) == len(current.capabilities) - 1
+            contracted = build_declaration(
+                profile,
+                generation=current.generation + 1,
+                revision_id="20991231_9981",
+                parent_revision_id=current.revision_id,
+                transition_kind="contract",
+                capabilities=retained,
             )
             apply_forward_declaration(
                 connection,

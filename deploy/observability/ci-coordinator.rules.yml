@@ -11,15 +11,6 @@ groups:
         annotations:
           summary: Unsafe CI omission evidence was observed
           runbook: docs/how-to/operate-production-observability.md
-      - alert: CIReplayMismatchObserved
-        expr: sum(increase(ci_coordinator_shadow_replay_mismatches_total[5m])) > 0
-        keep_firing_for: 15m
-        labels:
-          service: ci-coordinator
-          severity: critical
-        annotations:
-          summary: CI shadow replay evidence diverged
-          runbook: docs/how-to/operate-production-observability.md
       - alert: CIAuditLedgerIntegrityFailure
         expr: |
           sum by (job, instance, reason) (increase(ci_coordinator_database_readiness_results_total{reason=~"audit_chain_invalid|audit_head_invalid"}[5m])) > 0

@@ -4,7 +4,7 @@ import pytest
 from alembic import command
 from ci_economics.purpose_configuration_factories import purpose_query
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, make_url
 
 from ci_coordinator.ci_economics.ports import CiEconomicsStoreUnavailable
 from ci_coordinator.persistence import migration_result_attestation
@@ -12,12 +12,16 @@ from ci_coordinator.persistence.analytics_purpose_schema_contract import (
     analytics_purpose_schema_matches,
 )
 from ci_coordinator.persistence.analytics_purpose_store import TransactionalPurposeSettingsStore
-from ci_coordinator.persistence.ci_history_unit_of_work import PostgresPurposeUnitOfWork
+from ci_coordinator.persistence.ci_history_unit_of_work import (
+    PostgresHistoryUnitOfWork,
+    PostgresPurposeUnitOfWork,
+)
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.errors import DatabaseCapabilityUnavailable
 from ci_coordinator.persistence.schema_capabilities import ANALYTICS_PURPOSE_SETTINGS
 
-from .conftest import alembic_config
+from .conftest import RUNTIME_PASSWORD, RUNTIME_ROLE, _provision_runtime_principal, alembic_config
+from .test_runtime_composition import _declare_successor
 
 pytestmark = pytest.mark.persistence
 
@@ -98,6 +102,40 @@ def test_forward_0013_is_atomic_preserves_0012_and_requires_new_capability(
             command.downgrade(config, "20260913_0012")
     finally:
         engine.dispose()
+
+
+def test_only_a_missing_purpose_capability_refuses_a_purpose_transaction(
+    unmigrated_database_url: str,
+) -> None:
+    command.upgrade(alembic_config(unmigrated_database_url), "head")
+    _provision_runtime_principal(unmigrated_database_url)
+    runtime_url = (
+        make_url(unmigrated_database_url)
+        .set(username=RUNTIME_ROLE, password=RUNTIME_PASSWORD)
+        .render_as_string(hide_password=False)
+    )
+
+    async def open_transaction(unit_of_work: type[PostgresHistoryUnitOfWork]) -> None:
+        engine = create_postgres_engine(runtime_url)
+        try:
+            async with unit_of_work(engine):
+                pass
+        finally:
+            await engine.dispose()
+
+    asyncio.run(open_transaction(PostgresPurposeUnitOfWork))
+    _declare_successor(
+        unmigrated_database_url,
+        "20991231_9999",
+        removed=(ANALYTICS_PURPOSE_SETTINGS.declaration(),),
+    )
+    # The history transaction has every other requirement in common and is still admitted.
+    asyncio.run(open_transaction(PostgresHistoryUnitOfWork))
+    with pytest.raises(
+        DatabaseCapabilityUnavailable,
+        match="current database declaration does not provide every required capability",
+    ):
+        asyncio.run(open_transaction(PostgresPurposeUnitOfWork))
 
 
 @pytest.mark.parametrize(

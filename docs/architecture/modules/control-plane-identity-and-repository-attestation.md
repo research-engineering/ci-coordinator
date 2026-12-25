@@ -49,7 +49,9 @@ break   = break-glass:v1:<deployment-owned-id>
 ```
 
 Display names, email addresses, usernames, token text, and request fields are
-never actor authority.
+never actor authority. The retained reviewer login is only the coordinate of the permission
+recheck. It may be a personal login or the login of a managed enterprise account, which ends
+with an underscore and the short code of the enterprise, for example `mona-cat_octo`.
 
 The exact runtime roles are `read`, `configure`, `activate`, `override`, and
 `audit`. A principal carries role evidence; the operation owner selects the

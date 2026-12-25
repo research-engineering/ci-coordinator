@@ -8,12 +8,17 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from tempfile import TemporaryFile
+from time import monotonic
 from types import MappingProxyType, TracebackType
 from typing import Final, Protocol, Self, TextIO
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from ci_coordinator.audit_replay import AuditReplayRepository
+from ci_coordinator.audit_replay import (
+    AuditEventRecord,
+    AuditLedgerSnapshot,
+    AuditReplayRepository,
+)
 from ci_coordinator.audit_replay.paged_replay import (
     AuditReplayScan,
     AuditReplaySnapshotChanged,
@@ -32,6 +37,7 @@ from ci_coordinator.audit_replay.replay import (
 )
 from ci_coordinator.audit_replay.subjects import is_audit_subject_type
 from ci_coordinator.kernel import canonical_json
+from ci_coordinator.persistence.compatibility_profile import load_bundled_profile
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.errors import PersistenceInvariantViolation
 from ci_coordinator.persistence.unit_of_work import PostgresUnitOfWork
@@ -40,6 +46,13 @@ from ci_coordinator.runtime_settings import admit_python_runtime
 
 _AUDIT_EVENT_ID_PATTERN = re.compile(r"audit_[0-9a-f]{32}")
 _FAILURE_CODE = "configuration_or_storage_failure"
+_DATABASE_FAILURE_CODES: Final[Mapping[object, str]] = MappingProxyType(
+    {
+        "25P04": "database_compatibility_transaction_timeout",
+        "55P03": "database_compatibility_fence_timeout",
+        "57014": "database_query_cancelled",
+    }
+)
 _OUTPUT_COPY_CHARS: Final = 65_536
 _EMPTY_ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType({})
 
@@ -75,6 +88,65 @@ class ReplayCommand:
     replay_filter: AuditReplayFilter
     include_payload: bool
     database_dsn: str = field(repr=False)
+
+
+class _RenewedTransactions:
+    """Read one replay pass through successive short transactions.
+
+    The frozen head bounds every page and stored events never change, so the pass needs no
+    transaction that spans the ledger. Each new transaction admits the schema again.
+    """
+
+    def __init__(self, open_unit_of_work: Callable[[], ReplayUnitOfWork]) -> None:
+        profile = load_bundled_profile()
+        # An open transaction also holds the fence that a migration waits for. A third of the
+        # shorter limit leaves room for a slow page.
+        limit_ms = min(
+            profile.participant_timeouts.transaction_timeout_ms,
+            profile.migration_timeouts.lock_timeout_ms,
+        )
+        self._renewal_seconds = limit_ms / 1_000 / 3
+        self._open_unit_of_work = open_unit_of_work
+        self._unit_of_work: ReplayUnitOfWork | None = None
+        self._opened_at = 0.0
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        unit_of_work, self._unit_of_work = self._unit_of_work, None
+        if unit_of_work is not None:
+            await unit_of_work.__aexit__(exc_type, exc_value, traceback)
+
+    async def snapshot(self) -> AuditLedgerSnapshot:
+        return await (await self._audit_events()).snapshot()
+
+    async def load_page(
+        self,
+        *,
+        after_sequence: int,
+        through_sequence: int,
+        limit: int,
+    ) -> tuple[AuditEventRecord, ...]:
+        return await (await self._audit_events()).load_page(
+            after_sequence=after_sequence,
+            through_sequence=through_sequence,
+            limit=limit,
+        )
+
+    async def _audit_events(self) -> AuditReplayRepository:
+        if self._unit_of_work is not None:
+            if monotonic() - self._opened_at < self._renewal_seconds:
+                return self._unit_of_work.audit_events
+            await self.__aexit__(None, None, None)
+        self._opened_at = monotonic()
+        self._unit_of_work = await self._open_unit_of_work().__aenter__()
+        return self._unit_of_work.audit_events
 
 
 def parse_replay_command(
@@ -138,19 +210,16 @@ async def execute_replay(
 ) -> int:
     engine = engine_factory(command.database_dsn)
     try:
-        async with unit_of_work_factory(engine) as unit_of_work:
-            scan = await scan_audit_replay(
-                unit_of_work.audit_events,
-                command.replay_filter,
-            )
+        async with _RenewedTransactions(lambda: unit_of_work_factory(engine)) as repository:
+            scan = await scan_audit_replay(repository, command.replay_filter)
         if scan.report.status != "valid" or scan.matched_event_count == 0:
             _write_json(stdout, audit_replay_report_to_mapping(scan.report))
             return _exit_code(scan.report.status)
         with TemporaryFile(mode="w+", encoding="utf-8", newline="\n") as staged:
-            async with unit_of_work_factory(engine) as unit_of_work:
+            async with _RenewedTransactions(lambda: unit_of_work_factory(engine)) as repository:
                 await _write_streamed_report(
                     staged,
-                    repository=unit_of_work.audit_events,
+                    repository=repository,
                     command=command,
                     scan=scan,
                 )
@@ -186,8 +255,8 @@ async def run_replay(
     except (AuditReplaySnapshotChanged, PersistenceInvariantViolation):
         _write_json(stderr, {"code": "persisted_audit_invalid"})
         return 4
-    except Exception:
-        _write_json(stderr, {"code": _FAILURE_CODE})
+    except Exception as error:
+        _write_json(stderr, {"code": _failure_code(error)})
         return 2
 
 
@@ -221,6 +290,17 @@ def _publish_staged_report(staged: TextIO, output: TextOutput) -> None:
     staged.seek(0)
     while chunk := staged.read(_OUTPUT_COPY_CHARS):
         output.write(chunk)
+
+
+def _failure_code(error: Exception) -> str:
+    """Name a database limit, which says nothing about the ledger or the configuration."""
+    cause: BaseException | None = error
+    while cause is not None:
+        code = _DATABASE_FAILURE_CODES.get(getattr(cause, "sqlstate", None))
+        if code is not None:
+            return code
+        cause = cause.__cause__
+    return _FAILURE_CODE
 
 
 def _exit_code(status: str) -> int:

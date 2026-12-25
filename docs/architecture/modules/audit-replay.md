@@ -6,8 +6,22 @@ Date: 2026-07-16
 
 ## 1. Owned Invariant
 
-Every durable decision is recorded in an append-only ledger and can be replayed
-from immutable evidence without live GitHub access.
+Every durable decision is recorded in an append-only ledger, and its record can be
+replayed, in the sense of [section 3](#3-replay-semantics), without live GitHub
+access.
+
+Replay does not recompute the decision. For a registered plan the database retains:
+
+- the policy epoch with its complete catalog, the commits and the provider run;
+- the expected jobs and the omitted obligations by name. A shadow plan names only the
+  omissions that its run can measure;
+- hashes of the request, diff, graph, policy, catalog and complete verified plan, and
+  the planner and verifier versions.
+
+It does not retain the changed files, the dependency graph, the omission proofs or the
+reason of a selected or omitted obligation. The database therefore shows that a check
+was omitted but not why, and the plan cannot be recomputed from it. The hashes only
+decide whether a separately kept copy of the diff or graph is the one that was used.
 
 ## 2. Public API And Ownership
 
@@ -41,17 +55,20 @@ PostgreSQL unit of work. It serializes append through the ledger-head row, store
 the exact prepared payload bytes, and commits the event with its owning state
 transition when the event class is pair-owned. `replay_cli` freezes one exact
 head, verifies bounded pages through that head, and then performs a second
-bounded pass that streams the already verified epoch. It never materializes the
-production ledger as one tuple. The audit domain therefore imports neither
-SQLAlchemy nor GitHub adapters.
+bounded pass that streams the already verified epoch. A pass spans successive
+short transactions, as section 4 explains, and never materializes the production
+ledger as one tuple. The audit domain therefore imports neither SQLAlchemy nor
+GitHub adapters.
 
 ## 3. Replay Semantics
 
 Replay means complete-ledger integrity verification followed by an evidence
 projection for the selected filter. Subject filtering cannot hide corruption in
-another part of the chain. Recomputing a plan or another domain projection from
-the retained evidence belongs to an explicitly versioned subject-specific replay
-handler, not to generic ledger verification.
+another part of the chain. Recomputing a plan or another domain projection belongs
+to an explicitly versioned subject-specific replay handler, not to generic ledger
+verification. No such handler exists for a plan. It first needs the diff and the
+graph to be retained by content identity, which is open work under
+[CI-045](../../../ROADMAP.md).
 
 ## 4. Ledger Rule
 
@@ -106,6 +123,19 @@ while k < N:
 
 PeakRetainedRecords <= P
 ConcurrentAppend(sequence > N) does not change ReplayEpoch(N)
+```
+
+A pass does not need one transaction. Under READ COMMITTED every page read has its
+own database snapshot anyway, records up to the frozen head are immutable, and
+the pass carries that head and the last verified record itself. The CLI therefore
+replaces its transaction after a third of the shorter of two limits in the
+[database compatibility profile](../cross-cutting/database-compatibility.md): the
+participant transaction limit, and the time that a migration waits for the
+compatibility fence that the transaction holds. Every new transaction admits the
+audit schema again.
+
+```text
+TransactionDuration <= RenewalInterval + one page, independent of N
 ```
 
 The CLI verifies the complete epoch before emitting an affirmative report. Its
@@ -298,6 +328,7 @@ UnsupportedEventVersion => replay failed or migration required
 MissingTerminalEventWithoutTrustedCommitment => not detectable by local chain verification
 SnapshotHeadMismatch => replay failed
 MissingOrChangedPageDuringOutputPass => replay failed; no valid completion
+DatabaseLimitReached => no result about the ledger; its own failure code
 ```
 
 ## 7. Proof Obligations
@@ -306,6 +337,7 @@ MissingOrChangedPageDuringOutputPass => replay failed; no valid completion
 |-----------------------------------------------------------|-------------------------------------------------------------------------------------------------------|
 | Chain corruption is detected before filtering.            | Subject replay passes after unrelated event mutation.                                                 |
 | Production replay memory is page-bounded.                 | Repository or CLI retains all `N` events before verification or output.                               |
+| Replay duration is not bounded by one transaction.        | A valid ledger that takes longer than the transaction limit ends with a storage failure.              |
 | Replay epoch is stable under append.                      | An event with sequence greater than the frozen head changes the report.                               |
 | Output cannot bypass complete verification.               | A positive report is emitted before the first pass reaches and matches the frozen head.               |
 | Sequence and link evidence detect non-terminal deletion.  | A retained successor accepts a missing predecessor.                                                   |
@@ -320,7 +352,7 @@ MissingOrChangedPageDuringOutputPass => replay failed; no valid completion
 | Caller mutation cannot change admitted identity.          | A store rereads an accessor or proxy property after construction.                                     |
 | Paired subject state and audit evidence commit together.  | A persistence failure exposes either member of the pair.                                              |
 | Pair-owned event classes have one append authority.       | Generic append retains `dynamic-ci-plan.issued` or `dynamic-ci-plan.verified`.                        |
-| Decision inputs are sufficient.                           | Plan cannot be rebuilt from ledger.                                                                   |
+| Decision inputs are identified exactly.                   | Another diff, graph, policy or verified plan has the same retained planning evidence.                 |
 
 ## 8. Implementation Mapping
 

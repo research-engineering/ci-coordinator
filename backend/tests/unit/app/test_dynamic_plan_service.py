@@ -34,6 +34,7 @@ from ci_coordinator.app import (
     DynamicPlanService,
     ExecutionPlanningResult,
     PlanningOverrideDecision,
+    dynamic_plan_service,
 )
 from ci_coordinator.app.reconciliation_registration import DurableReconciliationRegistrar
 from ci_coordinator.config_control import RepositoryScope
@@ -67,10 +68,12 @@ from ci_coordinator.plan_issuance import (
 from ci_coordinator.planning_core import DeterministicPlan, OmittedObligation, PlanFallback, plan
 from ci_coordinator.planning_core.planner import _finalize_plan
 from ci_coordinator.production_admission import (
+    AuthorizedProductionAdmission,
     ProductionAdmissionGrant,
     ProductionAdmissionRejection,
     ProductionCandidateSubject,
     ProductionIssuanceGuard,
+    ProductionPlanSubject,
 )
 from ci_coordinator.production_admission.request_authority import PreparedProductionAuthority
 from ci_coordinator.reconciliation import (
@@ -358,7 +361,7 @@ def test_enforcing_plan_passes_exact_closed_execution_projection_to_issuer() -> 
             _Overrides(),
             "operator_override",
         ),
-        (None, _NoOverrides(), "dynamic_enforcement_disabled"),
+        (None, _NoOverrides(), "production_authority_unavailable"),
     ],
 )
 def test_signed_full_ci_names_the_rejection_of_the_production_receipt(
@@ -394,6 +397,82 @@ def test_signed_full_ci_names_the_rejection_of_the_production_receipt(
             (("reason", "authority_not_admitted"), ("stage", "authority")),
         )
     ] == (0 if reason == "operator_override" else 1)
+
+
+@pytest.mark.parametrize(
+    ("withheld_by", "reason"),
+    [
+        ("no-active-policy", "verified_plan_unavailable"),
+        ("no-candidate", "verified_plan_unavailable"),
+        ("planner", "unknown_changed_path"),
+        ("authority-lookup", "production_authority_unavailable"),
+        ("execution", "selected_execution_unavailable"),
+        ("authorization", "production_authority_unavailable"),
+        ("invalid-signals", "selected_execution_unavailable"),
+        ("registration", "reconciliation_registration_unavailable"),
+        ("last-authorization", "production_authority_unavailable"),
+        ("disabled-enforcement", "dynamic_enforcement_disabled"),
+    ],
+)
+def test_signed_full_ci_names_the_step_that_withheld_the_selected_execution(
+    withheld_by: str, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    verified = _verified_plan()
+    projected = make_execution_projection(verified, free_slots=2, now=NOW)
+    authority = _authority(verified)
+    authorize = PreparedProductionAuthority.authorize
+    authorizations: list[object] = []
+
+    def stop_authorizing(
+        prepared: PreparedProductionAuthority, subject: ProductionPlanSubject
+    ) -> AuthorizedProductionAdmission | None:
+        authorizations.append(subject)
+        admitted = 0 if withheld_by == "authorization" else 1
+        return authorize(prepared, subject) if len(authorizations) <= admitted else None
+
+    if withheld_by in {"authorization", "last-authorization"}:
+        monkeypatch.setattr(PreparedProductionAuthority, "authorize", stop_authorizing)
+    if withheld_by == "invalid-signals":
+        monkeypatch.setattr(dynamic_plan_service, "_selected_provider_signals", lambda *_: None)
+    candidate = None if withheld_by == "no-candidate" else verified
+    if withheld_by == "planner":
+        planning_input = make_input(DiffFileChangeInput(path="src/new.py", status="added"))
+        full_ci = plan(planning_input, make_policy())
+        assert isinstance(full_ci, DeterministicPlan)
+        candidate = verify(planning_input, make_policy(), full_ci)
+    metrics = RuntimeMetrics()
+    service = DynamicPlanService(
+        active_epochs=_ActiveEpochs(
+            None if withheld_by == "no-active-policy" else cast(ActiveConfigEpochSnapshot, object())
+        ),
+        candidates=_Candidates(candidate),
+        issuer=_issuer(),
+        reconciliation=_Reconciliation(withheld_by != "registration"),
+        overrides=_NoOverrides(),
+        capacity=_Capacity(None if withheld_by == "execution" else _planning(projected)),
+        enforcement_authority=(
+            None
+            if withheld_by == "disabled-enforcement"
+            else _RecordingAuthority()
+            if withheld_by == "authority-lookup"
+            else authority
+        ),
+        runtime_metrics=metrics,
+    )
+
+    result = asyncio.run(service.request_dynamic_plan(DynamicPlanCommand(_request(), _identity())))
+
+    assert isinstance(result, Issued)
+    payload = result.record.envelope.payload
+    assert payload.execution == FullCiExecution("full-ci", reason)
+    assert payload.fallback_reason == reason
+    metrics.full_ci_fallback(reason)
+    assert (
+        prometheus_samples(metrics)[
+            ("ci_coordinator_full_ci_fallbacks_total", (("reason", reason),))
+        ]
+        == 1
+    )
 
 
 def test_execution_adapter_uses_the_caller_workflow_sha_not_the_called_workflow_sha() -> None:

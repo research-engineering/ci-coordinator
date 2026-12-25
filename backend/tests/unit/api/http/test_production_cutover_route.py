@@ -287,6 +287,7 @@ def test_declared_oversized_body_is_rejected_before_use_case(
         (ProductionAdministrationError("unavailable"), 503),
         (ProductionCutoverRejected("revision_changed"), 409),
         (ProductionCutoverRejected("drain_incomplete"), 409),
+        (ProductionCutoverRejected("shadow_evidence_blocked"), 409),
         (ProductionCutoverRejected("capacity_exhausted"), 503),
         (ProductionCutoverApplied(_STATE, duplicate=True), 200),
     ),
