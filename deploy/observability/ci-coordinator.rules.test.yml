@@ -555,8 +555,6 @@ tests:
         values: '0 1+0x25'
       - series: 'ci_coordinator_shadow_unsafe_omissions_total{job="ci-coordinator",instance="healthy"}'
         values: '0+0x26'
-      - series: 'ci_coordinator_shadow_replay_mismatches_total'
-        values: '0+0x26'
     alert_rule_test:
       - eval_time: 1m
         alertname: CIUnsafeOmissionObserved
@@ -571,38 +569,6 @@ tests:
         alertname: CIUnsafeOmissionObserved
         exp_alerts: *unsafe_alert
       - eval_time: 21m
-        alertname: CIUnsafeOmissionObserved
-        exp_alerts: []
-      - eval_time: 5m
-        alertname: CIReplayMismatchObserved
-        exp_alerts: []
-
-  - name: replay mismatch alone fires and then clears after window and hold
-    interval: 1m
-    input_series:
-      - series: 'ci_coordinator_shadow_replay_mismatches_total{instance="failed"}'
-        values: '0 1+0x25'
-      - series: 'ci_coordinator_shadow_replay_mismatches_total{instance="healthy"}'
-        values: '0+0x26'
-      - series: 'ci_coordinator_shadow_unsafe_omissions_total'
-        values: '0+0x26'
-    alert_rule_test:
-      - eval_time: 1m
-        alertname: CIReplayMismatchObserved
-        exp_alerts: &replay_alert
-          - exp_labels:
-              service: ci-coordinator
-              severity: critical
-            exp_annotations:
-              summary: CI shadow replay evidence diverged
-              runbook: docs/how-to/operate-production-observability.md
-      - eval_time: 19m
-        alertname: CIReplayMismatchObserved
-        exp_alerts: *replay_alert
-      - eval_time: 21m
-        alertname: CIReplayMismatchObserved
-        exp_alerts: []
-      - eval_time: 5m
         alertname: CIUnsafeOmissionObserved
         exp_alerts: []
 
@@ -657,20 +623,12 @@ tests:
     input_series:
       - series: ci_coordinator_shadow_unsafe_omissions_total
         values: '7+0x5 0+0x20'
-      - series: ci_coordinator_shadow_replay_mismatches_total
-        values: '9+0x5 0+0x20'
     alert_rule_test:
       - eval_time: 5m
         alertname: CIUnsafeOmissionObserved
         exp_alerts: []
       - eval_time: 10m
         alertname: CIUnsafeOmissionObserved
-        exp_alerts: []
-      - eval_time: 5m
-        alertname: CIReplayMismatchObserved
-        exp_alerts: []
-      - eval_time: 10m
-        alertname: CIReplayMismatchObserved
         exp_alerts: []
 
   - name: missing safety gauges and counters do not fabricate incidents
@@ -678,9 +636,6 @@ tests:
     alert_rule_test:
       - eval_time: 10m
         alertname: CIUnsafeOmissionObserved
-        exp_alerts: []
-      - eval_time: 10m
-        alertname: CIReplayMismatchObserved
         exp_alerts: []
       - eval_time: 10m
         alertname: CIAuditLedgerIntegrityFailure

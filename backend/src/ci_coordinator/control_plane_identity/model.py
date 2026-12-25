@@ -6,7 +6,7 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Final, Literal
+from typing import Final, Literal, TypeGuard
 from urllib.parse import urlsplit
 
 from ci_coordinator.config_control import RepositoryScope
@@ -46,7 +46,10 @@ _ACTOR_ID = re.compile(
     r"|break-glass:v1:[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?"
 )
 _GIT_REVISION = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-_GITHUB_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
+# A managed enterprise account ends with an underscore and its enterprise short code.
+_GITHUB_LOGIN = re.compile(
+    r"(?=.{1,39}\Z)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:_[A-Za-z0-9]{3,8})?"
+)
 _PROPOSAL_MANIFEST_ID = re.compile(r"proposal:[0-9a-f]{32}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _MAX_SESSION_SECONDS: Final = 900
@@ -162,7 +165,7 @@ class GitHubReviewerEvidence:
 
     def __post_init__(self) -> None:
         _positive_safe_integer(self.user_id, "GitHub reviewer id")
-        if type(self.login) is not str or _GITHUB_LOGIN.fullmatch(self.login) is None:
+        if not is_github_login(self.login):
             raise ValueError("GitHub reviewer login is not canonical")
         if self.permission not in {"admin", "maintain"}:
             raise ValueError("GitHub reviewer permission is not admitted")
@@ -536,6 +539,11 @@ class ControlPlaneActorAuthority:
 
     def is_break_glass(self, actor: object) -> bool:
         return is_break_glass_actor_id(actor)
+
+
+def is_github_login(value: object) -> TypeGuard[str]:
+    """Return whether a value is the canonical login of a personal or managed GitHub account."""
+    return type(value) is str and _GITHUB_LOGIN.fullmatch(value) is not None
 
 
 def is_canonical_oidc_issuer(value: object) -> bool:

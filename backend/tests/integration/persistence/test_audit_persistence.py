@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from dataclasses import replace
+from io import StringIO
 from typing import Any, cast
 
 import pytest
 from alembic import command
 from sqlalchemy import event, insert, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from ci_coordinator import replay_cli
 from ci_coordinator.audit_replay import (
     AuditAppendAppended,
     AuditAppendConflict,
@@ -26,7 +30,12 @@ from ci_coordinator.persistence import (
 )
 from ci_coordinator.persistence import audit_codec as audit_codec_module
 from ci_coordinator.persistence import audit_repository as audit_repository_module
+from ci_coordinator.persistence import unit_of_work as unit_of_work_module
 from ci_coordinator.persistence.audit_codec import prepared_record_to_row
+from ci_coordinator.persistence.compatibility_profile import (
+    CompatibilityTimeouts,
+    load_bundled_profile,
+)
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.errors import DatabaseCapabilityUnavailable, StoreUnavailable
 from ci_coordinator.persistence.schema import audit_events
@@ -481,6 +490,77 @@ def test_readiness_rejects_wrong_shaped_constraint(
             await migration_engine.dispose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("page_seconds", "expected_exit_code"),
+    ((0.3, 0), (2.5, 2)),
+    ids=("long-ledger", "stalled-page"),
+)
+def test_replay_duration_is_not_bounded_by_one_transaction(
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    page_seconds: float,
+    expected_exit_code: int,
+) -> None:
+    async def seed() -> tuple[AuditEventRecord, ...]:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            async with PostgresUnitOfWork(engine) as unit_of_work:
+                results = [
+                    await unit_of_work.audit_events.append(
+                        prepare_audit_event(_event_input(f"replay-{index}", payload=index))
+                    )
+                    for index in range(128)
+                ]
+                await unit_of_work.commit()
+        finally:
+            await engine.dispose()
+        return tuple(result.record for result in results if type(result) is AuditAppendAppended)
+
+    records = asyncio.run(seed())
+    assert len(records) == 128
+    profile = replace(
+        load_bundled_profile(), participant_timeouts=CompatibilityTimeouts(500, 1_000, 2_000)
+    )
+    load_records = audit_repository_module.load_audit_records_after
+
+    async def load_slowly(
+        connection: AsyncConnection, sequence: int, *, through_sequence: int, limit: int
+    ) -> tuple[AuditEventRecord, ...]:
+        await asyncio.sleep(page_seconds)
+        return await load_records(
+            connection, sequence, through_sequence=through_sequence, limit=limit
+        )
+
+    for module in (unit_of_work_module, replay_cli):
+        monkeypatch.setattr(module, "load_bundled_profile", lambda: profile)
+    monkeypatch.setattr(audit_repository_module, "load_audit_records_after", load_slowly)
+    stdout, stderr = StringIO(), StringIO()
+
+    exit_code = asyncio.run(
+        replay_cli.run_replay(
+            ("--database-dsn", runtime_postgres_database_url, "--all"),
+            stdout=stdout,
+            stderr=stderr,
+        )
+    )
+
+    assert exit_code == expected_exit_code, stderr.getvalue()
+    if expected_exit_code == 0:
+        report = json.loads(stdout.getvalue())
+        assert report["ledger"] == {
+            "lastEventHash": records[-1].event_hash,
+            "totalEvents": 128,
+            "valid": True,
+        }
+        assert [item["eventHash"] for item in report["events"]] == [
+            record.event_hash for record in records
+        ]
+        assert stderr.getvalue() == ""
+    else:
+        assert stdout.getvalue() == ""
+        assert stderr.getvalue() == '{"code":"database_compatibility_transaction_timeout"}\n'
 
 
 def test_digest_collision_fails_as_integrity_violation(

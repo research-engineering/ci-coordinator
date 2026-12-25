@@ -481,12 +481,16 @@ flowchart TD
   B --> C["Verify hash chain before filtering"]
   C --> D{"Chain valid?"}
   D -- "no" --> E["Replay failed"]
-  D -- "yes" --> F["Rebuild subject inputs"]
-  F --> G["Recompute plan or projection"]
-  G --> H{"Expected output matches?"}
+  D -- "yes" --> F["Select the subject events"]
+  F --> G["Verify the selected events again"]
+  G --> H{"Same events as before?"}
   H -- "yes" --> I["Replay passed"]
-  H -- "no" --> J["Replay mismatch"]
+  H -- "no" --> E
 ```
 
 Hash-chain verification must happen before subject filtering. Otherwise a
 corrupted event outside the filtered view could be hidden from replay.
+
+Replay does not recompute a plan: the ledger identifies the planning inputs by hash
+and does not contain them. [Audit Replay](modules/audit-replay.md#1-owned-invariant)
+lists what is retained.

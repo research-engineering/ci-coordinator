@@ -278,6 +278,7 @@ def _admit_installed_semantics() -> None:
         "python.replay.console",
         "python.database-access.console",
         "python.runtime.module",
+        "python.shadow-evidence.console",
         "python.target-artifacts.console",
     }:
         raise RuntimeError("installed runtime-settings inventory did not admit its contract")

@@ -48,7 +48,9 @@ not proof that absent product predicates already hold.
 Intended delta: add five warning predicates over existing metrics, append
 sensitive named fixtures, and document target drilldown. Preserve every
 predecessor scenario and all eleven existing rule expressions, intervals,
-labels, pending periods, holds and annotations byte-for-byte.
+labels, pending periods, holds and annotations byte-for-byte. This section describes
+the delivery of the history warnings; `CIReplayMismatchObserved` was removed later,
+because no live comparison could raise its counter.
 
 Protected observations: planning, issuance, reconciliation, access decisions,
 SQL state, provider calls, scheduling, scrape topology, metric cardinality and

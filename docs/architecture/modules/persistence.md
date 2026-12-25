@@ -92,14 +92,20 @@ created_at, deadline_at, next_attempt_at
 attempt_count, max_attempts
 backoff_seconds, max_backoff_seconds
 claim_generation, lease_token, lease_acquired_at, lease_expires_at
-revision
+revision, result_revision
 ```
 
-The first-release baseline migration creates this final shape directly; there
-is no historical compatibility revision. Domain constructors, the canonical
-row codec, the machine-readable shadow-reconciliation profile, DDL constraints,
-schema attestation, and runtime-principal attestation describe the same fields
-and bounds. Readiness rejects any drift in type, nullability, constraint,
+`result_revision` marks a finished subject. It is null until a terminal result
+exists for the current revision, and then it names that revision. A CHECK rejects
+a mark that differs from `revision` or that stands beside a lease. A foreign key,
+checked at commit, rejects a mark without its result. Revision `20261225_0019`
+added the column to the shape of the first release and marked the retained
+subjects. A lease that was still stored on a finished subject ended there: no
+holder could use it, but it blocked production activation.
+
+Domain constructors, the canonical row codec, the machine-readable
+shadow-reconciliation profile, DDL constraints, schema attestation, and
+runtime-principal attestation describe the same fields and bounds. Readiness rejects any drift in type, nullability, constraint,
 index, ownership, or column privilege.
 
 Every retained observation must name the subject digest, exact
@@ -110,15 +116,15 @@ before constructing a snapshot. Therefore storage corruption cannot revive
 cross-run or cross-attempt selection semantics.
 
 The runtime principal may select and insert every reconciliation subject field,
-but may update only the mutable convergence and revision columns. It cannot
-rewrite subject identity, contract bytes, creation/deadline bounds, or attempt
-and backoff maxima.
+but may update only the mutable convergence, revision, and result-mark columns.
+It cannot rewrite subject identity, contract bytes, creation/deadline bounds, or
+attempt and backoff maxima.
 
 Claim acquisition is a two-part database proof in one transaction:
 
 ```text
 Eligible(s, now)
-  iff no result exists for CurrentRevision(s)
+  iff result_revision(s) is null
       and next_attempt_at <= now
       and (lease_token is null or lease_expires_at <= now)
 
@@ -127,13 +133,19 @@ select first Eligible by (next_attempt_at, subject_id)
 then CAS claim_generation and write attempt/generation/token/expiry
 ```
 
-The due index is exactly `(next_attempt_at, subject_id)`. The row lock excludes
-simultaneous acquisition; the retained lease excludes later acquisition while
-active; token and generation fence every post-poll mutation. Provider I/O is
-outside the transaction. Observation persistence atomically inserts every new
-observation of one poll and advances revision by their number. Terminal
-persistence atomically inserts the result, clears the lease, appends the audit
-event, and records any derived shadow evidence. A conflict in any member rolls
+The due index is exactly `(next_attempt_at, subject_id)` over rows whose
+`result_revision` is null, so the cost of a claim follows the unfinished subjects and
+not the retained history. The mark is a column of the locked row on purpose. Under
+`READ COMMITTED`, PostgreSQL evaluates the predicate again on the newest version of the
+row that it locks, and nothing else. A result that only another table shows would stay
+invisible to a claim whose statement started before the result was committed.
+
+The row lock excludes simultaneous acquisition; the retained lease excludes later
+acquisition while active; token and generation fence every post-poll mutation.
+Provider I/O is outside the transaction. Observation persistence atomically inserts
+every new observation of one poll and advances revision by their number. Terminal
+persistence atomically inserts the result, clears the lease, sets the mark, appends the
+audit event, and records any derived shadow evidence. A conflict in any member rolls
 back the complete effect.
 The lease bound is measured from `lease_acquired_at`; measuring it from the
 subject deadline would make terminal claims impossible after a sufficiently
@@ -168,7 +180,7 @@ RegisteredAuthority(authorityId, expiry, scope, subject, epoch, registry)
 and DatabaseClock < expiry
 and ActiveEpoch(scope) = epoch
 and not ActiveSubjectForceFullCI(scope, reconciliationSubject)
-and LatestOmissionControl(scope) != disable_omission
+and every retained disable_omission(scope) has its later exact enable_omission
 ```
 
 The selected envelope then stores the non-null authority foreign key. FullCI
@@ -208,6 +220,13 @@ The converse is intentionally false. Length CHECKs cannot validate UTF-8,
 canonical JSON, hashes, or event semantics; the bounded read codec owns those
 checks.
 
+Every read of operator overrides first proves that no `operator_override_applied` event
+lacks its state row, because a lost row must not silently end a forced FullCI. The
+partial index `ix_audit_events_operator_override` holds only these events, so the proof
+costs one index entry for each override and does not grow with webhooks or plans. The
+query states the event type as a `bytea` literal: PostgreSQL does not match the index
+against a `convert_to()` call.
+
 ### 3.4 Proposal review registration
 
 `workflow_proposal_reviews` is an immutable query relation for one affirmative,
@@ -222,6 +241,11 @@ repository-scope transaction lock used by activation, it rechecks the complete
 active pointer, registers the exact target epoch, appends the pair-owned audit
 event, and inserts the review row. The adapter commits all three effects or
 none. It never writes `active_config_epochs`.
+
+The reviewer login has two admitted forms: a personal login, and the login of a
+managed enterprise account, which ends with an underscore and a short code of 3 to 8
+letters or digits. The CHECK of the relation and `is_github_login` state the same
+grammar. The numeric GitHub id, not the login, is the authority.
 
 The runtime principal has only `SELECT` and `INSERT` on the review relation.
 The migration attestor verifies static columns, constraints, foreign keys,
@@ -459,7 +483,9 @@ compatibility hop for a product state that PA-6 excludes. The first product
 release, built from `91f0254`, freezes revisions `20260716_0001` through
 `20260926_0017`; all later schema changes are forward revisions.
 `test_released_migrations.py` pins the declaration hash of each released
-revision and the catalog those revisions create.
+revision and the catalog those revisions create. `20261225_0018` and `20261225_0019`
+are the first later revisions. The first retires the capability versions whose objects
+change; the second changes the objects and declares their successors.
 
 Every runtime mutation executes through a task-owned PostgreSQL UnitOfWork:
 

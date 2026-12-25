@@ -131,6 +131,14 @@ database authority, replay validation or the existing resource bounds.
 | Config epochs | immutable hashes, schema/profile IDs, active revision                                 | source bytes and compiled policy document          |
 | Audit events  | scoped event identity, payload, chain hashes                                          | unscoped events and events from other repositories |
 
+Overrides are listed by audit sequence, latest first, because replicas can stamp
+commands with different clocks. The active state follows the
+[operator controls](operator-controls.md#2-command-algebra): a `disable_omission`
+is active until its own exact `enable_omission` is retained, a `force_full_ci` is
+active until its expiry, and an `enable_omission` is a release event that is never
+active. Planning reads the same release relation, so a released disable does not
+look like a protection that is still on.
+
 An empty section means no matching retained fact in the snapshot. It does not
 mean that the provider has no corresponding external state.
 

@@ -95,6 +95,10 @@ class ProductionCutoverStore(ProductionAuthorityReader, Protocol):
 
     async def begin(self, command: ProductionCutoverCommand) -> ProductionCutoverResult: ...
 
+    async def check_drain(self, command: ProductionCutoverCommand) -> None:
+        """Check retained results before the observation window; only `activate` decides."""
+        ...
+
     async def activate(
         self,
         command: ProductionCutoverCommand,

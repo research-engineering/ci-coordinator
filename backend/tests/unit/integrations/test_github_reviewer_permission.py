@@ -17,7 +17,10 @@ from ci_coordinator.proposal_review import GitHubReviewerRejected, GitHubReviewe
 from ._github_app_transport_support import _factory, _private_key, _token_response
 
 
-def test_recheck_uses_installation_authority_and_preserves_exact_reviewer_identity() -> None:
+@pytest.mark.parametrize("login", ["maintainer", "mona-cat_octo", "octo_admin"])
+def test_recheck_uses_installation_authority_and_preserves_exact_reviewer_identity(
+    login: str,
+) -> None:
     paths: list[str] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -34,7 +37,7 @@ def test_recheck_uses_installation_authority_and_preserves_exact_reviewer_identi
             {
                 "permission": "write",
                 "role_name": "maintain",
-                "user": {"id": 17, "login": "maintainer"},
+                "user": {"id": 17, "login": login},
             }
         )
 
@@ -44,17 +47,17 @@ def test_recheck_uses_installation_authority_and_preserves_exact_reviewer_identi
             GitHubReviewerPermissionReaderAdapter(factory).recheck(
                 scope=RepositoryScope(1, 2),
                 reviewer_user_id=17,
-                reviewer_login="maintainer",
+                reviewer_login=login,
             )
         )
     finally:
         asyncio.run(factory.aclose())
 
-    assert result == GitHubReviewerEvidence(17, "maintainer", "maintain")
+    assert result == GitHubReviewerEvidence(17, login, "maintain")
     assert paths == [
         "/app/installations/1/access_tokens",
         "/repositories/2",
-        "/repos/example/repo/collaborators/maintainer/permission",
+        f"/repos/example/repo/collaborators/{login}/permission",
     ]
 
 

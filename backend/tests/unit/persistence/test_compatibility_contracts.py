@@ -19,13 +19,14 @@ from ci_coordinator.persistence.compatibility_profile import load_bundled_profil
 from ci_coordinator.persistence.review_renewal_migration import renewal_declarations
 from ci_coordinator.persistence.schema_capabilities import (
     AUDIT_LEDGER,
+    AUDIT_LEDGER_V2,
     CONFIG_EPOCH_LIFECYCLE_V2,
     CONTROL_PLANE_IDENTITY_STATE,
     DATABASE_COMPATIBILITY_PROTOCOL,
     PRODUCTION_GENERATION_CUTOVER,
     PROPOSAL_REVIEW_REGISTRATION,
-    PROPOSAL_REVIEW_REGISTRATION_V2,
-    SHADOW_RECONCILIATION_STATE_V2,
+    PROPOSAL_REVIEW_REGISTRATION_V3,
+    SHADOW_RECONCILIATION_STATE_V3,
     CapabilityDefinition,
     capability_descriptor_hash,
     definitions_for,
@@ -180,8 +181,8 @@ def test_shadow_reconciliation_unit_of_work_requires_its_exact_capability_set() 
         profile,
         (
             DATABASE_COMPATIBILITY_PROTOCOL.declaration(),
-            AUDIT_LEDGER.declaration(),
-            SHADOW_RECONCILIATION_STATE_V2.declaration(),
+            AUDIT_LEDGER_V2.declaration(),
+            SHADOW_RECONCILIATION_STATE_V3.declaration(),
             PRODUCTION_GENERATION_CUTOVER.declaration(),
         ),
     )
@@ -194,9 +195,9 @@ def test_proposal_review_unit_of_work_requires_the_atomic_dependency_closure() -
         profile,
         (
             DATABASE_COMPATIBILITY_PROTOCOL.declaration(),
-            AUDIT_LEDGER.declaration(),
+            AUDIT_LEDGER_V2.declaration(),
             CONFIG_EPOCH_LIFECYCLE_V2.declaration(),
-            PROPOSAL_REVIEW_REGISTRATION_V2.declaration(),
+            PROPOSAL_REVIEW_REGISTRATION_V3.declaration(),
             CONTROL_PLANE_IDENTITY_STATE.declaration(),
         ),
     )

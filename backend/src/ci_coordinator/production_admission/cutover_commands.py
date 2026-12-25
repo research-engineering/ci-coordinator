@@ -100,6 +100,7 @@ class ProductionCutoverRejected:
         "drain_incomplete",
         "current_evidence_invalid",
         "override_conflict",
+        "shadow_evidence_blocked",
     ]
 
 

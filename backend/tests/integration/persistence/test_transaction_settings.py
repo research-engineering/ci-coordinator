@@ -52,6 +52,7 @@ _FOREIGN_SETTINGS = {
     "TimeZone": "America/New_York",
     "DateStyle": "SQL, DMY",
     "IntervalStyle": "sql_standard",
+    "bytea_output": "escape",
     "quote_all_identifiers": "on",
     "standard_conforming_strings": "off",
 }
@@ -59,6 +60,7 @@ _FIXED_SETTINGS = {
     "TimeZone": "UTC",
     "DateStyle": "ISO, MDY",
     "IntervalStyle": "postgres",
+    "bytea_output": "hex",
     "quote_all_identifiers": "off",
     "standard_conforming_strings": "on",
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Set
 from typing import Final
 
 from sqlalchemy import text
@@ -388,10 +389,13 @@ async def shadow_reconciliation_state_schema_matches_contract(
 
 
 def shadow_reconciliation_state_schema_matches_contract_sync(connection: Connection) -> bool:
-    return _shadow_predecessor_projection_matches(connection, successor=False)
+    return _shadow_predecessor_projection_matches(connection)
 
 
-def _shadow_predecessor_projection_matches(connection: Connection, *, successor: bool) -> bool:
+def _shadow_predecessor_projection_matches(
+    connection: Connection, *, successor_facts: Set[tuple[str, str]] = frozenset()
+) -> bool:
+    """Compare the first contract without the facts that a successor compares itself."""
     columns = tuple(
         connection.execute(
             text(
@@ -498,38 +502,14 @@ def _shadow_predecessor_projection_matches(connection: Connection, *, successor:
         ),
         {"schema": APPLICATION_SCHEMA, "relations": list(_RELATIONS)},
     )
-    if successor:
-        column_facts = tuple(
-            row
-            for row in column_facts
-            if not (
-                row[0] == "reconciliation_subjects"
-                and row[1]
-                in {"execution_origin", "production_generation", "production_authority_id"}
-            )
-        )
-        constraint_facts = tuple(
-            row
-            for row in constraint_facts
-            if not (
-                row[0] == "reconciliation_subjects"
-                and row[1]
-                in {
-                    "ck_reconciliation_subjects_production_origin",
-                    "fk_reconciliation_subjects_production_generation",
-                }
-            )
-        )
-        index_facts = tuple(
-            row
-            for row in index_facts
-            if (row[0], row[1])
-            != ("reconciliation_subjects", "ix_reconciliation_subjects_production_drain")
-        )
+
+    def owned(row: ColumnFact | ConstraintFact | IndexFact) -> bool:
+        return (row[0], row[1]) not in successor_facts
+
     return (
-        column_facts == _EXPECTED_COLUMNS
-        and constraint_facts == _EXPECTED_CONSTRAINTS
-        and index_facts == _EXPECTED_INDEXES
+        tuple(filter(owned, column_facts)) == _EXPECTED_COLUMNS
+        and tuple(filter(owned, constraint_facts)) == _EXPECTED_CONSTRAINTS
+        and tuple(filter(owned, index_facts)) == tuple(filter(owned, _EXPECTED_INDEXES))
         and table_facts == _EXPECTED_TABLES
         and unexpected_objects == 0
     )

@@ -396,6 +396,9 @@ def test_skipped_jobs_supply_no_duration_or_queue_sample(
     (
         pytest.param("skipped-reversed", None, 3, 3, 0, id="reversed-skipped-job"),
         pytest.param("carried-over", None, 3, 3, 0, id="job-carried-over-by-a-rerun"),
+        pytest.param("never-assigned", None, 3, 3, 0, id="cancelled-before-a-runner"),
+        pytest.param("cancelled-running", None, 4, 4, 0, id="cancelled-on-a-runner"),
+        pytest.param("unassigned-failure", None, 4, 4, 0, id="failed-without-a-runner-identity"),
         pytest.param("zero-length", None, 4, 4, 0, id="executed-zero-length-job"),
         pytest.param("reversed", "incomplete_daily_coverage", 4, 3, 1, id="executed-reversed-job"),
         pytest.param("unfinished", "incomplete_daily_coverage", 4, 3, 0, id="unknown-completion"),
@@ -416,6 +419,13 @@ def test_only_jobs_executed_in_their_attempt_are_selected(
         second = {
             "skipped-reversed": _skipped_job(at, job_id=2, seconds=-1),
             "carried-over": _job(at - timedelta(hours=1), 60, job_id=2, created_at=at),
+            "never-assigned": _job(
+                at, 3600, job_id=2, conclusion="cancelled", runner_id=None, runner_group_id=None
+            ),
+            "cancelled-running": _job(at, 60, job_id=2, conclusion="cancelled"),
+            "unassigned-failure": _job(
+                at, 60, job_id=2, conclusion="failure", runner_id=None, runner_group_id=None
+            ),
             "zero-length": _job(at, 0, job_id=2),
             "reversed": _job(at, -3, job_id=2),
             "unfinished": _job(at, 60, job_id=2, completed_at=None),

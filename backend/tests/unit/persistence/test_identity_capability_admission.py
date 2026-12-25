@@ -38,7 +38,7 @@ from ci_coordinator.persistence.compatibility_repository import CurrentCompatibi
 from ci_coordinator.persistence.errors import DatabaseCapabilityUnavailable
 from ci_coordinator.persistence.schema_capabilities import (
     ADMINISTRATOR_ACTIVITY,
-    AUDIT_LEDGER,
+    AUDIT_LEDGER_V2,
     CONTROL_PLANE_IDENTITY_STATE,
     control_plane_identity_state_requirements,
     proposal_review_registration_requirements,
@@ -118,12 +118,14 @@ def admitted_connection(monkeypatch: pytest.MonkeyPatch) -> _Connection:
     for name in (
         "activity_schema_matches_contract",
         "schema_matches_contract",
+        "audit_ledger_v2_schema_matches_contract",
         "audit_ledger_bridge_constraints_are_validated",
         "audit_ledger_seed_is_valid",
         "compatibility_protocol_schema_matches_contract",
         "config_epoch_lifecycle_schema_matches_contract",
         "proposal_review_registration_schema_matches_contract",
         "proposal_review_renewal_schema_matches_contract",
+        "proposal_review_v3_schema_matches_contract",
         "repository_attestation_schema_matches_contract",
         "public_access_is_restricted",
         "application_enforcement_is_active",
@@ -179,7 +181,7 @@ def test_identity_fact_mismatch_rejects_after_existing_common_guards(
         asyncio.run(_admit(connection, proposal_review_registration_requirements))
     assert connection.events[-2:] == ["runtime_principal_is_restricted", "identity"]
     assert connection.events.count("identity") == 1
-    assert connection.events.count("proposal_review_renewal_schema_matches_contract") == 1
+    assert connection.events.count("proposal_review_v3_schema_matches_contract") == 1
 
 
 def test_unrequired_identity_does_not_add_catalog_work(admitted_connection: _Connection) -> None:
@@ -192,7 +194,7 @@ def test_unrequired_identity_does_not_add_catalog_work(admitted_connection: _Con
 
     asyncio.run(_admit(admitted_connection, without_identity))
     assert "identity" not in admitted_connection.events
-    assert admitted_connection.events.count("proposal_review_renewal_schema_matches_contract") == 1
+    assert admitted_connection.events.count("proposal_review_v3_schema_matches_contract") == 1
 
 
 @pytest.mark.parametrize("business", [False, True])
@@ -205,7 +207,7 @@ def test_identity_wrapper_uses_one_attestor_after_the_same_fence(
         profile = load_bundled_profile()
         required = control_plane_identity_state_requirements(profile)
         if business:
-            required = tuple(sorted({*required, AUDIT_LEDGER.declaration()}))
+            required = tuple(sorted({*required, AUDIT_LEDGER_V2.declaration()}))
         async with control_plane_session_repository._identity_transaction(
             cast(AsyncEngine, _Engine(connection)), profile, required
         ) as actual:
@@ -285,7 +287,7 @@ def test_declared_capability_without_an_attestation_is_rejected(
     admitted_connection: _Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connection = admitted_connection
-    unattested = replace(AUDIT_LEDGER, capability_id="unattested-state/v1")
+    unattested = replace(AUDIT_LEDGER_V2, capability_id="unattested-state/v1")
     monkeypatch.setitem(
         schema_capabilities._CAPABILITY_DEFINITIONS, unattested.capability_id, unattested
     )

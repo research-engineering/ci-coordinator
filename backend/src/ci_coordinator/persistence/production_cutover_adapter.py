@@ -2,8 +2,12 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Literal
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.persistence.canonical_row import CanonicalRowCodecError
 from ci_coordinator.persistence.errors import PersistenceError
+from ci_coordinator.persistence.production_cutover_drain import CheckedDrain
 from ci_coordinator.persistence.production_cutover_unit_of_work import (
     PostgresProductionCutoverUnitOfWork,
 )
@@ -28,13 +32,14 @@ class TransactionalProductionCutoverStore:
 
     def __init__(self, unit_of_work: Callable[[], PostgresProductionCutoverUnitOfWork]) -> None:
         self._unit_of_work = unit_of_work
+        self._checked_drain: CheckedDrain = {}
 
     @asynccontextmanager
     async def _transaction(self) -> AsyncIterator[PostgresProductionCutoverUnitOfWork]:
         try:
             async with self._unit_of_work() as transaction:
                 yield transaction
-        except PersistenceError as error:
+        except (CanonicalRowCodecError, PersistenceError, SQLAlchemyError) as error:
             raise ProductionCutoverUnavailable from error
 
     async def resolve(self, command: ProductionCutoverCommand) -> ProductionCutoverResult | None:
@@ -79,6 +84,10 @@ class TransactionalProductionCutoverStore:
                 await transaction.rollback()
             return result
 
+    async def check_drain(self, command: ProductionCutoverCommand) -> None:
+        async with self._transaction() as transaction:
+            await transaction.cutover.check_drain(command, self._checked_drain)
+
     async def activate(
         self,
         command: ProductionCutoverCommand,
@@ -89,7 +98,11 @@ class TransactionalProductionCutoverStore:
     ) -> ProductionCutoverResult:
         async with self._transaction() as transaction:
             result = await transaction.cutover.activate(
-                command, grant=grant, current=current, drain=drain
+                command,
+                grant=grant,
+                current=current,
+                drain=drain,
+                checked=self._checked_drain,
             )
             if isinstance(result, ProductionCutoverApplied):
                 await transaction.commit()

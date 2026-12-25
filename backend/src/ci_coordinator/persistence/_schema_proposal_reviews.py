@@ -104,7 +104,8 @@ workflow_proposal_reviews = Table(
         "AND octet_length(session_handle_digest) = 32 "
         "AND initiating_actor ~ '^keycloak-human:v1:[0-9a-f]{64}$' "
         f"AND reviewer_user_id BETWEEN 1 AND {_safe_integer_max} "
-        "AND reviewer_login ~ '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$' "
+        "AND reviewer_login ~ "
+        "'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:_[A-Za-z0-9]{3,8})?$' "
         "AND reviewer_permission ~ '^(admin|maintain)$'",
         name="ck_workflow_proposal_reviews_attestation_identity",
     ),

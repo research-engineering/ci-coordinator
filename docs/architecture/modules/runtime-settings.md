@@ -316,7 +316,8 @@ facts.
 
 `runtime-caller-inventory.v1.json` lists positive runtime-authority callers. A
 runtime-authority entry point starts the coordinator service, runs its health
-process, or invokes operational replay. Build, test, lint, conformance, and
+process, or invokes operational replay or the evaluation of retained shadow
+evidence with the service database credential. Build, test, lint, conformance, and
 provider-CI commands are not runtime authority merely because they execute.
 
 The companion `runtime-entrypoint-disposition.v1.json` closes the finite source
@@ -327,7 +328,7 @@ direct caller or source group has a disposition of `runtime_authority`,
 `non_runtime`, or `unknown`.
 The complete current caller set is owned by the
 [runtime caller inventory](../../specs/ci-coordinator-runtime/runtime-caller-inventory.v1.json),
-including the runtime, replay, database-access and target-artifact entry
+including the runtime, replay, shadow-evidence, database-access and target-artifact entry
 points and container callers. Its non-runtime
 workflow group contains sorted member identities and a SHA-256 fingerprint of
 its complete canonical content. Thus a new member, changed command, changed

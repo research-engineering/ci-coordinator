@@ -11,9 +11,12 @@ from ci_coordinator.persistence._schema_ci_history_archive import (
 )
 from ci_coordinator.persistence._schema_ci_history_control import ci_history_gaps
 from ci_coordinator.persistence.ci_history_state_store import (
+    history_database_time,
     load_history_dataset,
     load_history_scan,
 )
+from ci_coordinator.persistence.ci_history_statistics_store import store_history_statistics
+from ci_coordinator.persistence.ci_history_unit_of_work import PostgresHistoryUnitOfWork
 from ci_coordinator.persistence.connection import create_postgres_engine
 
 from ._history_support import history_command, history_page, history_store
@@ -90,6 +93,46 @@ def test_partial_import_refines_without_resetting_clocks_or_double_charging(
                         }
                     )
                     assert isinstance(await adapter.configure_history(rescan), HistoryConfigured)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_a_runner_identity_learned_later_ends_the_mark_of_a_job_cancelled_before_a_runner(
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        command = history_command()
+        assigned = archived_job(1).model_copy(update={"conclusion": "cancelled"})
+        unassigned = assigned.model_copy(update={"runner_id": None, "runner_group_id": None})
+        try:
+            assert isinstance(
+                await history_store(engine).configure_history(command), HistoryConfigured
+            )
+            for job, expected, marked in (
+                (unassigned, "recorded", True),
+                (assigned, "refined", False),
+                (assigned, "replayed", False),
+            ):
+                async with PostgresHistoryUnitOfWork(engine) as transaction:
+                    connection = transaction.history_connection
+                    dataset = await load_history_dataset(connection, command.scope)
+                    assert dataset is not None
+                    _dataset, outcome = await store_history_statistics(
+                        connection,
+                        dataset,
+                        archived_statistics(jobs=(job,)),
+                        now=await history_database_time(connection),
+                    )
+                    await transaction.commit()
+                assert outcome == expected
+                async with engine.connect() as connection:
+                    stored = await connection.scalar(
+                        select(ci_history_jobs.c.cancelled_before_runner)
+                    )
+                assert stored is marked
         finally:
             await engine.dispose()
 

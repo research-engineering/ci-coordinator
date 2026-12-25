@@ -66,6 +66,7 @@ from ci_coordinator.runtime.policy_admission import ProcessPolicyAdmission
 
 from ._audit_replay_support import load_test_audit_records
 from ._config_epoch_support import config_epoch_draft
+from ._temporal_lock_support import wait_for_blocked_operation
 
 pytestmark = pytest.mark.persistence
 
@@ -680,6 +681,63 @@ def test_concurrent_expected_revision_has_at_most_one_success(
             assert snapshot.active.revision == 2
         finally:
             await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_first_activations_yield_one_success_and_one_revision_conflict(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        first = _draft("json")
+        second = _draft("yaml-1.2")
+        admin = create_postgres_engine(postgres_database_url)
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        waiting = None
+        try:
+            async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
+                for draft in (first, second):
+                    assert isinstance(
+                        await unit_of_work.config_epochs.register(draft),
+                        ConfigEpochRegistrationCreated,
+                    )
+                await unit_of_work.commit()
+
+            async def activate_second() -> object:
+                async with PostgresConfigEpochUnitOfWork(engine) as unit_of_work:
+                    result = await unit_of_work.config_epochs.activate(
+                        prepare_config_epoch_activation(
+                            _command(second.scope, second.epoch_id, None, "first-right")
+                        )
+                    )
+                    await unit_of_work.rollback()
+                    return result
+
+            # No pointer row exists yet, so only the scope lock can order the two activations.
+            async with PostgresConfigEpochUnitOfWork(engine) as winner:
+                applied = await winner.config_epochs.activate(
+                    prepare_config_epoch_activation(
+                        _command(first.scope, first.epoch_id, None, "first-left")
+                    )
+                )
+                assert isinstance(applied, ConfigEpochActivationApplied)
+                assert winner._connection is not None
+                holder = await winner._connection.scalar(text("SELECT pg_backend_pid()"))
+                assert type(holder) is int
+                waiting = asyncio.create_task(activate_second())
+                await wait_for_blocked_operation(admin, holder, waiting)
+                await winner.commit()
+            async with asyncio.timeout(5):
+                assert await waiting == ConfigEpochActivationRevisionConflict(
+                    active=applied.record.active
+                )
+        finally:
+            if waiting is not None and not waiting.done():
+                waiting.cancel()
+                await asyncio.gather(waiting, return_exceptions=True)
+            await engine.dispose()
+            await admin.dispose()
 
     asyncio.run(scenario())
 

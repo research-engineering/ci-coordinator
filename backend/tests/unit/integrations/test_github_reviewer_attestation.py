@@ -114,6 +114,7 @@ def test_authorization_url_binds_exact_client_redirect_state_and_pkce_context() 
     }
 
 
+@pytest.mark.parametrize("login", ["maintainer", "mona-cat_octo", "octo_admin"])
 @pytest.mark.parametrize(
     ("permissions", "expected_permission"),
     [
@@ -125,13 +126,14 @@ def test_authorization_url_binds_exact_client_redirect_state_and_pkce_context() 
 def test_exchange_resolves_exact_reviewer_and_manager_permission(
     permissions: dict[str, bool],
     expected_permission: ReviewerPermission,
+    login: str,
 ) -> None:
     result, paths, authorizations, oauth_body = _exchange(
-        user_payload={"id": 17, "login": "maintainer"},
+        user_payload={"id": 17, "login": login},
         repository_payload={"id": 2, "permissions": permissions},
     )
 
-    assert result == GitHubReviewerEvidence(17, "maintainer", expected_permission)
+    assert result == GitHubReviewerEvidence(17, login, expected_permission)
     assert paths == ("/user", "/repositories/2")
     assert authorizations == ("Bearer reviewer-token", "Bearer reviewer-token")
     assert parse_qs(oauth_body.decode("ascii"), strict_parsing=True) == {

@@ -104,6 +104,7 @@ def _encode_job(job: ArchivedJobStatistics, key: Mapping[str, object]) -> dict[s
         "started_at": job.started_at,
         "completed_at": job.completed_at,
         "job_canonical": encode_archive_job(job),
+        "cancelled_before_runner": job.cancelled_before_runner,
     }
 
 

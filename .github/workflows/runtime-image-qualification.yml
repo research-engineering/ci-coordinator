@@ -226,7 +226,7 @@ jobs:
           bounded migration-current 90 docker exec \
             -e "CI_COORDINATOR_MIGRATION_DATABASE_DSN=${dsn/postgresql:/postgresql+psycopg:}" \
             runtime-candidate alembic current > "${root}/migration.txt"
-          grep -Fx '20260926_0017 (head)' "${root}/migration.txt"
+          grep -Fx '20261225_0019 (head)' "${root}/migration.txt"
           container_id="$(docker inspect runtime-candidate --format '{{.Id}}')"
           bounded shutdown-signal 5 docker kill --signal TERM "${container_id}"
           bounded shutdown-wait 15 docker wait "${container_id}"

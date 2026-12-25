@@ -288,6 +288,21 @@ _EXPECTED_INDEXES: Final[tuple[IndexFact, ...]] = (
     ),
 )
 
+_OPERATOR_OVERRIDE_INDEX: Final[IndexFact] = (
+    "audit_events",
+    "ix_audit_events_operator_override",
+    False,
+    False,
+    True,
+    True,
+    True,
+    (
+        "CREATE INDEX ix_audit_events_operator_override ON ci_coordinator.audit_events "
+        "USING btree (audit_event_id) WHERE (event_type = "
+        "'\\x6f70657261746f725f6f766572726964655f6170706c696564'::bytea)"
+    ),
+)
+
 _EXPECTED_TABLES: Final[tuple[TableFact, ...]] = (
     ("audit_events", "r", "p", False, False),
     ("audit_ledger_head", "r", "p", False, False),
@@ -306,7 +321,19 @@ async def schema_matches_contract(connection: AsyncConnection) -> bool:
     return await connection.run_sync(schema_matches_contract_sync)
 
 
+async def audit_ledger_v2_schema_matches_contract(connection: AsyncConnection) -> bool:
+    return await connection.run_sync(audit_ledger_v2_schema_matches_contract_sync)
+
+
 def schema_matches_contract_sync(connection: Connection) -> bool:
+    return _schema_matches(connection, _EXPECTED_INDEXES)
+
+
+def audit_ledger_v2_schema_matches_contract_sync(connection: Connection) -> bool:
+    return _schema_matches(connection, (_OPERATOR_OVERRIDE_INDEX, *_EXPECTED_INDEXES))
+
+
+def _schema_matches(connection: Connection, expected_indexes: tuple[IndexFact, ...]) -> bool:
     columns = connection.execute(
         text(
             "SELECT relation.relname, attribute.attname, "
@@ -441,7 +468,7 @@ def schema_matches_contract_sync(connection: Connection) -> bool:
     return (
         column_facts == _EXPECTED_COLUMNS
         and constraint_facts == _EXPECTED_CONSTRAINTS
-        and index_facts == _EXPECTED_INDEXES
+        and index_facts == expected_indexes
         and table_facts == _EXPECTED_TABLES
         and storage_facts == _EXPECTED_STORAGE
         and toast_fact.scalar_one_or_none() == "t"

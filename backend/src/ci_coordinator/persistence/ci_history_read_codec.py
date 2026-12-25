@@ -138,6 +138,7 @@ def read_history_job(row: Mapping[str, object]) -> ArchivedJobStatistics:
             "started_at": job.started_at,
             "completed_at": job.completed_at,
             "job_canonical": encode_archive_job(job),
+            "cancelled_before_runner": job.cancelled_before_runner,
         },
     )
     return job

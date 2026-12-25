@@ -218,8 +218,10 @@ signal ambiguity are explicit failure findings.
 
 ## 5. Replica Ownership and Transactions
 
-The database selects one due unresolved subject using
-`FOR UPDATE OF reconciliation_subjects SKIP LOCKED`. In the same short
+The database selects one due unfinished subject using
+`FOR UPDATE OF reconciliation_subjects SKIP LOCKED`. The subject row itself carries the
+mark of its terminal result, so a claim that started before another replica finished the
+subject does not acquire it; it takes the next due subject instead. In the same short
 transaction, acquisition advances generation and stores a derived lease token
 and expiry under CAS. External provider I/O begins only after this transaction
 commits; no database lock is held across network I/O.

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Final
+
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
@@ -11,17 +13,24 @@ from sqlalchemy import (
     String,
     Table,
     UniqueConstraint,
+    literal_column,
 )
 
 from ci_coordinator.audit_replay.persistence_bytes import (
     MAX_AUDIT_PAYLOAD_CANONICAL_BYTES_V1,
     MAX_AUDIT_TEXT_UTF8_BYTES_V1,
 )
+from ci_coordinator.operator_controls import OPERATOR_OVERRIDE_APPLIED_AUDIT_EVENT_TYPE
 from ci_coordinator.persistence._schema_core import (
     APPLICATION_SCHEMA,
     _safe_integer_max,
     _subject_type_literals,
     metadata,
+)
+
+# Only a literal of the column type matches the partial index; convert_to() is not immutable.
+OPERATOR_OVERRIDE_APPLIED_EVENT_TYPE_SQL: Final = literal_column(
+    f"'\\x{OPERATOR_OVERRIDE_APPLIED_AUDIT_EVENT_TYPE.encode().hex()}'::bytea", LargeBinary
 )
 
 audit_events = Table(
@@ -124,6 +133,12 @@ Index(
     audit_events.c.installation_id,
     audit_events.c.repository_id,
     audit_events.c.sequence,
+)
+
+Index(
+    "ix_audit_events_operator_override",
+    audit_events.c.audit_event_id,
+    postgresql_where=audit_events.c.event_type == OPERATOR_OVERRIDE_APPLIED_EVENT_TYPE_SQL,
 )
 
 audit_ledger_head = Table(

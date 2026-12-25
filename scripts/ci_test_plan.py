@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import heapq
-import stat
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Final, Literal, Self
@@ -207,13 +206,9 @@ def build_plan(
 
 
 def artifact_bytes(path: Path) -> bytes:
-    status = path.lstat()
-    if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_ARTIFACT_BYTES:
-        raise ValueError("CI artifact must be a bounded regular file")
-    content = path.read_bytes()
-    if len(content) > MAX_ARTIFACT_BYTES:
-        raise ValueError("CI artifact exceeds its bound")
-    return content
+    from scripts.repository_paths import read_bounded_regular_file
+
+    return read_bounded_regular_file(path, "CI artifact", maximum_bytes=MAX_ARTIFACT_BYTES)
 
 
 def write_artifact(path: Path, value: Artifact) -> None:

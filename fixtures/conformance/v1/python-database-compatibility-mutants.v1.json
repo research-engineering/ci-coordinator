@@ -313,7 +313,7 @@
       "requirementIds": ["REQ-CI-CORE-015"],
       "file": "backend/src/ci_coordinator/persistence/compatibility_admission.py",
       "operator": "skip-audit-schema-attestation",
-      "original": "if requires(\"audit-ledger/v1\") and not await schema_matches_contract(connection):",
+      "original": "if requires(\"audit-ledger/v2\") and not await audit_ledger_v2_schema_matches_contract(\n        connection\n    ):",
       "replacement": "if False:",
       "witnessId": "database-compatibility.skip-audit-schema-attestation",
       "command": [
@@ -722,7 +722,7 @@
       "original": "self._profile, (*self._required_capabilities, ANALYTICS_PURPOSE_SETTINGS.declaration())",
       "replacement": "self._profile, self._required_capabilities",
       "witnessId": "database-compatibility.omit-purpose-capability-requirement",
-      "command": ["backend/.venv/bin/python", "-m", "pytest", "backend/tests/integration/persistence/test_analytics_purpose_migration.py", "-q", "-k", "forward_0013_is_atomic_preserves_0012_and_requires_new_capability"],
+      "command": ["backend/.venv/bin/python", "-m", "pytest", "backend/tests/integration/persistence/test_analytics_purpose_migration.py", "-q", "-k", "only_a_missing_purpose_capability_refuses_a_purpose_transaction"],
       "environment": { "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": "backend/src" }
     },
     {

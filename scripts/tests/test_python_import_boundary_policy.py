@@ -63,6 +63,10 @@ CONTEXT_PATHS = (
         "/repo/backend/src/ci_coordinator/replay_cli/__init__.py",
     ),
     (
+        "python.import-boundary.shadow-evidence-cli",
+        "/repo/backend/src/ci_coordinator/shadow_evidence_cli/__init__.py",
+    ),
+    (
         "python.import-boundary.database-access-cli",
         "/repo/backend/src/ci_coordinator/database_access_cli/__init__.py",
     ),
@@ -824,6 +828,21 @@ def test_replay_cli_allows_its_persistence_and_environment_dependencies() -> Non
 
     assert violating_rule_ids(replay_path, "ci_coordinator.persistence.connection") == ()
     assert violating_rule_ids(replay_path, "ci_coordinator.runtime.environment") == ()
+
+
+def test_shadow_evidence_cli_reads_evidence_without_application_authority() -> None:
+    evidence_path = "/repo/backend/src/ci_coordinator/shadow_evidence_cli/__init__.py"
+
+    for allowed in (
+        "ci_coordinator.persistence.runtime_adapters",
+        "ci_coordinator.runtime.environment",
+        "ci_coordinator.shadow_mode",
+    ):
+        assert violating_rule_ids(evidence_path, allowed) == ()
+    for forbidden in ("ci_coordinator.app", "ci_coordinator.production_admission", "httpx"):
+        assert "python.import-boundary.shadow-evidence-cli" in violating_rule_ids(
+            evidence_path, forbidden
+        )
 
 
 def test_database_access_cli_allows_only_its_deployment_dependencies() -> None:
@@ -1735,6 +1754,7 @@ def test_rule_catalog_preserves_source_order() -> None:
         "python.import-boundary.workbench-read-models",
         "python.import-boundary.runtime-settings",
         "python.import-boundary.replay-cli",
+        "python.import-boundary.shadow-evidence-cli",
         "python.import-boundary.database-access-cli",
         "python.import-boundary.runtime-composition",
     )

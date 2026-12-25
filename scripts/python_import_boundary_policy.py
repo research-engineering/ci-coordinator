@@ -1470,6 +1470,27 @@ IMPORT_RULES = (
         rule_id="python.import-boundary.replay-cli",
     ),
     ImportRule(
+        applies=_path_contains("/ci_coordinator/shadow_evidence_cli/"),
+        allowed_first_party_prefixes=(
+            "ci_coordinator.kernel",
+            "ci_coordinator.persistence",
+            "ci_coordinator.runtime.environment",
+            "ci_coordinator.runtime_settings",
+            "ci_coordinator.shadow_evidence_cli",
+            "ci_coordinator.shadow_mode",
+        ),
+        forbidden=(
+            *_DYNAMIC_LOADING_AUTHORITIES,
+            "dotenv",
+            "fastapi",
+            "httpx",
+            "httpx2",
+            "os",
+            "requests",
+        ),
+        rule_id="python.import-boundary.shadow-evidence-cli",
+    ),
+    ImportRule(
         applies=_path_contains("/ci_coordinator/database_access_cli/"),
         allowed_first_party_prefixes=(
             "ci_coordinator.database_access_cli",

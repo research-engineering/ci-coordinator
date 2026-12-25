@@ -17,7 +17,7 @@ SafetyViolationCount must equal 0
 Availability and latency may consume a bounded error budget
 ```
 
-Therefore an unsafe omission or replay mismatch is never averaged into a
+Therefore an unsafe omission or a damaged audit ledger is never averaged into a
 monthly budget.
 
 ## 2. Plan Availability
@@ -89,7 +89,6 @@ belong to availability and are excluded from latency to avoid double counting.
 The following counters must never increase:
 
 - `ci_coordinator_shadow_unsafe_omissions_total`;
-- `ci_coordinator_shadow_replay_mismatches_total`;
 - `ci_coordinator_database_readiness_results_total` with the reason
   `audit_chain_invalid` or `audit_head_invalid`.
 
@@ -102,6 +101,19 @@ have executed does not change it. When a red run cannot be attributed to a job, 
 comparison is counted as
 `ci_coordinator_shadow_comparisons_total{result="unattributed_failure"}`. That
 outcome also blocks the rollout profile, but it does not prove an unsafe omission.
+
+There is no counter of shadow replay mismatches: a live comparison
+[cannot disagree with its own plan](../architecture/modules/shadow-mode.md#5-failure-behavior),
+so a zero would prove nothing. For the same reason
+`ci_coordinator_shadow_comparisons_total` has no zero series for the results
+`replay_mismatch` and `unknown`.
+
+A retained record that contradicts a new comparison fails one reconciliation round for
+each lease of its subject. `ci_coordinator_reconciliation_rounds_total{result="failed"}`
+increases and the replica is not ready until its next round. No alert reports a single
+contradiction: `CIReconciliationUnhealthy` fires only after five minutes without a
+healthy round, and the rounds between two leases succeed. The pilot guide says how to
+[read a failed round](../how-to/run-shadow-pilot.md#5-observe-through-metrics-and-durable-read-models).
 
 ## 5. Operational Alerts
 
@@ -116,7 +128,6 @@ does. The minimum-volume guards prevent division by tiny samples.
 | `CIPlanLatencyFastBurn`           | 14.4x latency budget burn over 5m and 1h, at least 20 successes | Page              |
 | `CIProductionAdmissionExpiring`   | One instance holds a receipt with less than 24h left, for 5m    | Investigate       |
 | `CIUnsafeOmissionObserved`        | Any unsafe omission in 5m                                       | Safety escalation |
-| `CIReplayMismatchObserved`        | Any replay mismatch in 5m                                       | Safety escalation |
 | `CIAuditLedgerIntegrityFailure`   | Any failed audit-ledger verification in 5m                      | Safety escalation |
 | `CIReconciliationTerminalFailure` | Terminal background state                                       | Page              |
 | `CICoordinatorNotReady`           | One instance remains not ready for 5m                           | Investigate       |

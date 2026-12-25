@@ -183,9 +183,11 @@ _FALLBACK_REASONS: Final = _PLANNER_FALLBACK_REASONS | frozenset(
         "production_admission_mismatch",
         "production_admission_not_yet_valid",
         "production_admission_signature_invalid",
+        "production_authority_unavailable",
         "production_revalidation_failed",
         "override_state_unavailable",
         "planner_rejected",
+        "reconciliation_registration_unavailable",
         "selected_execution_unavailable",
         "verified_plan_fallback",
         "verified_plan_request_mismatch",
@@ -485,11 +487,6 @@ class RuntimeMetrics:
             "Observed unsafe candidate omissions.",
             registry=prometheus,
         )
-        self._replay_mismatches = Counter(
-            "ci_coordinator_shadow_replay_mismatches_total",
-            "Observed shadow replay mismatches.",
-            registry=prometheus,
-        )
         self._runner_snapshots = Counter(
             "ci_coordinator_runner_snapshots_total",
             "Runner capacity snapshots by freshness state.",
@@ -738,8 +735,6 @@ class RuntimeMetrics:
         self._safe_increment(self._shadow_comparisons, category)
         if category == "unsafe":
             self._safe_increment(self._unsafe_omissions)
-        elif category == "replay_mismatch":
-            self._safe_increment(self._replay_mismatches)
 
     def runner_snapshot(self, state: str) -> None:
         self._safe_increment(
@@ -1019,10 +1014,8 @@ class RuntimeMetrics:
         _initialize(self._webhook_refusals, (*sorted(_WEBHOOK_REFUSAL_REASONS), "other"))
         for result in sorted(_CONFIG_ACTIVATION_RESULTS):
             self._safe_initialize(self._config_activations, result)
-        _initialize(
-            self._shadow_comparisons,
-            ("other", "replay_mismatch", "safe", "unattributed_failure", "unknown", "unsafe"),
-        )
+        # No projection can raise replay_mismatch or unknown, so their zero would prove nothing.
+        _initialize(self._shadow_comparisons, ("other", "safe", "unattributed_failure", "unsafe"))
         _initialize(self._runner_snapshots, ("fresh", "missing", "other", "stale"))
         _initialize(self._database_readiness_results, (*DATABASE_READINESS_REASONS, "other"))
         _initialize(self._reconciliation_rounds, ("failed", "succeeded"))

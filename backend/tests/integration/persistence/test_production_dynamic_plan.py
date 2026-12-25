@@ -77,6 +77,9 @@ def test_actual_dynamic_service_issues_selected_only_under_current_active_author
             payload = result.record.envelope.payload
             assert isinstance(payload.execution, SelectedExecution if selected else FullCiExecution)
             assert (payload.verified_plan_id is not None) == selected
+            assert payload.fallback_reason == (
+                None if selected else "production_authority_unavailable"
+            )
             async with db.runtime.connect() as connection:
                 persisted = (
                     (await connection.execute(select(issued_plan_envelopes))).mappings().one()

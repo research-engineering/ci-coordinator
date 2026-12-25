@@ -13,6 +13,7 @@ from ci_coordinator.control_plane_identity import (
     ControlPlaneRole,
     ControlPlaneSessionRecord,
     DisplayMetadata,
+    GitHubReviewerEvidence,
     GitHubReviewerPrincipal,
     IdentityRejected,
     KeycloakHumanPrincipal,
@@ -24,6 +25,7 @@ from ci_coordinator.control_plane_identity import (
     derive_workload_actor_id,
     is_administrator_actor_id,
     is_break_glass_actor_id,
+    is_github_login,
 )
 
 _ISSUER = "https://auth.example.test/realms/coordinator"
@@ -141,7 +143,7 @@ def test_session_record_is_token_free_and_actor_bound() -> None:
     [
         ("user_id", True),
         ("user_id", 0),
-        ("login", "bad_login"),
+        ("login", "not/canonical"),
         ("permission", "write"),
     ],
 )
@@ -160,6 +162,49 @@ def test_reviewer_principal_rejects_type_and_authority_confusion(
 
     with pytest.raises((TypeError, ValueError)):
         GitHubReviewerPrincipal(**arguments)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "login",
+    [
+        "m",
+        "mona-cat",
+        "a" * 39,
+        "mona-cat_octo",
+        "octo_admin",
+        "m_abc",
+        "a" * 30 + "_" + "b" * 8,
+    ],
+)
+def test_reviewer_login_admits_personal_and_managed_accounts(login: str) -> None:
+    assert is_github_login(login)
+    assert GitHubReviewerEvidence(17, login, "maintain").login == login
+
+
+@pytest.mark.parametrize(
+    "login",
+    [
+        "",
+        "not/canonical",
+        "-mona",
+        "mona-",
+        "a" * 40,
+        "_octo",
+        "mona_",
+        "mona-_octo",
+        "mona_oc",
+        "mona_octocorps",
+        "mona_oc-to",
+        "mona_cat_octo",
+        "a" * 31 + "_" + "b" * 8,
+        "mona-cat_octo\n",
+        17,
+    ],
+)
+def test_reviewer_login_rejects_every_other_form(login: object) -> None:
+    assert not is_github_login(login)
+    with pytest.raises(ValueError, match="login is not canonical"):
+        GitHubReviewerEvidence(17, login, "maintain")  # type: ignore[arg-type]
 
 
 def test_reviewer_step_up_binds_exact_session_scope_revision_and_proposal() -> None:

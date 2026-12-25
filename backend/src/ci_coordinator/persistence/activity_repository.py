@@ -40,7 +40,7 @@ from ci_coordinator.persistence.compatibility_profile import load_bundled_profil
 from ci_coordinator.persistence.control_plane_session_repository import _identity_transaction
 from ci_coordinator.persistence.errors import PersistenceError
 from ci_coordinator.persistence.schema_capabilities import (
-    AUDIT_LEDGER,
+    AUDIT_LEDGER_V2,
     control_plane_identity_state_requirements,
 )
 
@@ -63,7 +63,7 @@ class PostgresActivityStore:
         try:
             required = self._required
             if query.source == "business":
-                required = tuple(sorted({*required, AUDIT_LEDGER.declaration()}))
+                required = tuple(sorted({*required, AUDIT_LEDGER_V2.declaration()}))
             async with (
                 asyncio.timeout(3),
                 _identity_transaction(self._engine, self._profile, required) as connection,

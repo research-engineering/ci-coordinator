@@ -12,7 +12,7 @@ from ci_coordinator.persistence.errors import DatabaseCapabilityUnavailable
 from ci_coordinator.persistence.principal_attestation import runtime_principal_is_restricted
 from ci_coordinator.persistence.schema_attestation import public_access_is_restricted
 from ci_coordinator.persistence.shadow_reconciliation_principal_attestation import (
-    shadow_reconciliation_v2_runtime_principal_is_restricted,
+    shadow_reconciliation_v3_runtime_principal_is_restricted,
 )
 
 from ._audit_replay_support import load_test_audit_records
@@ -35,7 +35,7 @@ def test_only_the_direct_capability_runtime_principal_is_admitted(
                 assert await public_access_is_restricted(connection)
             async with runtime_engine.connect() as connection:
                 assert await runtime_principal_is_restricted(connection, profile)
-                assert await shadow_reconciliation_v2_runtime_principal_is_restricted(connection)
+                assert await shadow_reconciliation_v3_runtime_principal_is_restricted(connection)
                 await connection.rollback()
                 ddl_transaction = await connection.begin()
                 try:
@@ -285,7 +285,7 @@ def test_shadow_reconciliation_principal_rejects_extra_column_authority(
                 await connection.execute(text(grant))
             try:
                 async with runtime_engine.connect() as connection:
-                    assert not await shadow_reconciliation_v2_runtime_principal_is_restricted(
+                    assert not await shadow_reconciliation_v3_runtime_principal_is_restricted(
                         connection
                     )
             finally:

@@ -282,6 +282,10 @@ class ProductionAdmissionGrant:
         return self.__receipt.expires_at
 
     @property
+    def rollout_profile_id(self) -> str:
+        return self.__receipt.rollout_profile_id
+
+    @property
     def registration(self) -> ProductionAdmissionRegistration:
         return self.__registration
 

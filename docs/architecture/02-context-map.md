@@ -64,6 +64,7 @@ ci_coordinator/
   runner_capacity/             # post-selection scheduling optimization
   runtime/                     # composition and process lifecycle
   runtime_settings/            # process-setting admission
+  shadow_evidence_cli/         # offline shadow evidence query adapter
   shadow_mode/                 # candidate-versus-baseline evidence
   target_artifacts/            # offline target-contract compiler
   target_authority_evidence/   # replayable dormant evidence and offline publication
@@ -252,6 +253,7 @@ Not every package is a DDD bounded context. `Kind` states why a boundary exists;
 | `consumer_contract_lab`                                                     | offline verifier adapter                    | Verify a consumer against one immutable coordinator source image without runtime authority.                                                                     | MS-10, MS-12            |
 | `database_access_cli`                                                       | operations adapter                          | Install and attest bounded database access without becoming runtime policy.                                                                                     | MS-8, MS-10, MS-11      |
 | `replay_cli`                                                                | offline query adapter                       | Stream admitted replay results without acquiring ledger authority.                                                                                              | MS-8, MS-10             |
+| `shadow_evidence_cli`                                                       | offline query adapter                       | Evaluate the retained shadow evidence of one repository without changing it.                                                                                    | MS-8, MS-10             |
 | TypeScript operator UI                                                      | presentation adapter                        | Admit and display scoped evidence and request governed commands.                                                                                                | MS-7, MS-10, MS-11      |
 
 ## 6. Why Planning And Capacity Are Separate Today

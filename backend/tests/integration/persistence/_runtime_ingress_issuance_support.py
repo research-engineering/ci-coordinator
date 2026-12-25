@@ -268,6 +268,8 @@ async def _initialize_selected_state(
     draft: ValidatedEpochDraft,
     guard: ProductionIssuanceGuard,
     registration: ProductionAdmissionRegistration,
+    *,
+    register_subject: bool = True,
 ) -> None:
     async with admin_engine.begin() as connection:
         await _insert_epoch(connection, draft)
@@ -282,7 +284,9 @@ async def _initialize_selected_state(
     async with PostgresIngressIssuanceUnitOfWork(runtime_engine) as unit_of_work:
         await unit_of_work.production_admissions.register(registration)
         await unit_of_work.commit()
-    await initialize_selected_generation(admin_engine, runtime_engine, guard)
+    await initialize_selected_generation(
+        admin_engine, runtime_engine, guard, register_subject=register_subject
+    )
 
 
 async def _save_selected(

@@ -97,7 +97,7 @@ def main() -> int:
         head = {
             "migration_head_failure": "20991231_9999 (head)",
             "stale_migration_head": "20260915_0015 (head)",
-        }.get(scenario, "20260926_0017 (head)")
+        }.get(scenario, "20261225_0019 (head)")
         sys.stdout.write(f"{head}\n")
         return 0
 

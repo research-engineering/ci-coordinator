@@ -41,8 +41,10 @@ _MIGRATION_REVISIONS = (
     "20260915_0015_total_collection_state.py",
     "20260926_0016_retire_pending_review_authority.py",
     "20260926_0017_explicit_review_renewal.py",
+    "20261225_0018_retire_unbounded_lookup_state.py",
+    "20261225_0019_bounded_lookups_and_managed_logins.py",
 )
-_MIGRATION_HEAD = "20260926_0017 (head)"
+_MIGRATION_HEAD = "20261225_0019 (head)"
 _RUNTIME_BUILD_TOOLS_CHECK = (
     "import importlib.metadata,shutil; "
     "forbidden={'setuptools','debugpy','pytest','ruff','mypy','agentic-proofkit'}; "

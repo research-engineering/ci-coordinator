@@ -20,6 +20,7 @@ from ci_coordinator.shadow_mode.rollout_evidence import (
     SurfaceEvidenceAssessment,
     SurfaceEvidenceRequirement,
     evaluate_rollout_evidence,
+    parse_rollout_evidence_profile,
 )
 from ci_coordinator.shadow_mode.unsafe_omission import (
     SafeObservation,
@@ -66,5 +67,6 @@ __all__ = [
     "compare_full_ci",
     "derive_metrics",
     "evaluate_rollout_evidence",
+    "parse_rollout_evidence_profile",
     "record_and_compare",
 ]

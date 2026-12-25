@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -10,7 +11,8 @@ from sqlalchemy import func, insert, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ci_coordinator.audit_replay import AuditAppendAppended, AuditAppendDuplicate
-from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_control import RepositoryScope, ValidatedEpochDraft
+from ci_coordinator.config_control.planning_projection import project_dynamic_ci_planning
 from ci_coordinator.kernel import hash_object
 from ci_coordinator.operator_controls.override import (
     ActiveOverride,
@@ -37,7 +39,11 @@ from ci_coordinator.persistence.production_cutover_audit import (
     prepare_cutover_audit,
     replay_cutover_audit,
 )
-from ci_coordinator.persistence.production_cutover_drain import production_local_drain_complete
+from ci_coordinator.persistence.production_cutover_drain import (
+    CheckedDrain,
+    check_drained_runs,
+    production_local_drain_complete,
+)
 from ci_coordinator.persistence.production_cutover_state import (
     load_production_scope_state,
     production_database_now,
@@ -50,6 +56,7 @@ from ci_coordinator.persistence.production_evidence_repository import (
 )
 from ci_coordinator.persistence.repository_scope_lock import lock_repository_scope
 from ci_coordinator.persistence.schema import production_scope_states
+from ci_coordinator.persistence.shadow_evidence_repository import retained_shadow_evidence_blocks
 from ci_coordinator.persistence.shadow_reconciliation_state_profile import (
     ShadowReconciliationStateProfile,
 )
@@ -70,6 +77,9 @@ from ci_coordinator.production_admission.cutover_drain import AdmittedProduction
 from ci_coordinator.production_admission.cutover_state import ProductionScopeState
 from ci_coordinator.production_admission.ports import RetainedProductionAuthority
 from ci_coordinator.production_admission.relation_admission import StagedProductionEvidence
+
+# The operation identity that `_override` derives from the audit key of a cutover command.
+_CUTOVER_LATCH_OPERATION = re.compile(r"production-cutover:[0-9a-f]{64}:override")
 
 
 class PostgresProductionCutoverRepository:
@@ -126,15 +136,28 @@ class PostgresProductionCutoverRepository:
         async with self._mutation():
             return await self._begin(command)
 
+    async def check_drain(self, command: ProductionCutoverCommand, checked: CheckedDrain) -> None:
+        self._ensure_active()
+        state = _require_staged_revision(await self.inspect(command.scope), command)
+        if isinstance(state, ProductionScopeState) and state.latch_override_id is not None:
+            await check_drained_runs(
+                self._connection,
+                scope=command.scope,
+                generation=state.generation,
+                profile=self._reconciliation_profile,
+                checked=checked,
+            )
+
     async def activate(
         self,
         command: ProductionCutoverCommand,
         grant: ProductionAdmissionGrant,
         drain: AdmittedProductionDrain,
         current: CurrentActivationEvidence,
+        checked: CheckedDrain,
     ) -> ProductionCutoverResult:
         async with self._mutation():
-            return await self._activate(command, grant, drain, current)
+            return await self._activate(command, grant, drain, current, checked)
 
     @asynccontextmanager
     async def _mutation(self) -> AsyncIterator[None]:
@@ -179,10 +202,13 @@ class PostgresProductionCutoverRepository:
         generation = 0 if state is None else state.generation
         if evidence.relation.generation != generation + 1:
             return ProductionCutoverRejected("generation_changed")
-        if not await self._policy_current(
+        policy = await self._current_policy(
             command.scope, evidence.scope_grant.subject.config_epoch_id
-        ):
+        )
+        if policy is None:
             return ProductionCutoverRejected("config_changed")
+        if await self._shadow_evidence_blocks(policy, grant):
+            return ProductionCutoverRejected("shadow_evidence_blocked")
         if await production_database_now(self._connection) >= grant.not_after:
             return ProductionCutoverRejected("authority_expired")
         if not await retain_production_evidence(self._connection, evidence):
@@ -219,12 +245,10 @@ class PostgresProductionCutoverRepository:
         active = await self._overrides.resolve_active(scope=command.scope, subject_id=None, now=at)
         if isinstance(active, OverrideLookupUnavailable):
             return ProductionCutoverRejected("override_conflict")
-        disable = active.disable_dynamic
+        disable = await self._override(command, "disable_omission", None, at)
         if disable is None:
-            disable = await self._override(command, "disable_omission", None, at)
-            if disable is None:
-                self._rollback()
-                return ProductionCutoverRejected("override_conflict")
+            self._rollback()
+            return ProductionCutoverRejected("override_conflict")
         after = replace(
             state,
             revision=state.revision + 1,
@@ -240,6 +264,7 @@ class PostgresProductionCutoverRepository:
         grant: ProductionAdmissionGrant,
         drain: AdmittedProductionDrain,
         current: CurrentActivationEvidence,
+        checked: CheckedDrain,
     ) -> ProductionCutoverResult:
         self._ensure_active()
         if (
@@ -267,17 +292,25 @@ class PostgresProductionCutoverRepository:
             return ProductionCutoverRejected("drain_incomplete")
         if not await staged_activation_matches(self._connection, grant.authority_id, current):
             return ProductionCutoverRejected("current_evidence_invalid")
-        if not await self._policy_current(
+        policy = await self._current_policy(
             command.scope, current.scope_grant.subject.config_epoch_id
-        ):
+        )
+        if policy is None:
             return ProductionCutoverRejected("config_changed")
+        if await self._shadow_evidence_blocks(policy, grant):
+            return ProductionCutoverRejected("shadow_evidence_blocked")
         active = await self._overrides.resolve_active(scope=command.scope, subject_id=None, now=at)
         if isinstance(active, OverrideLookupUnavailable):
             return ProductionCutoverRejected("override_conflict")
-        if (
-            active.disable_dynamic is None
-            or active.disable_dynamic.override_id != state.latch_override_id
-        ):
+        latch = next(
+            (
+                item
+                for item in await self._overrides.load_disables_in_force(command.scope)
+                if item.override_id == state.latch_override_id
+            ),
+            None,
+        )
+        if latch is None:
             return ProductionCutoverRejected("override_conflict")
         not_after = min(
             grant.not_after,
@@ -287,9 +320,11 @@ class PostgresProductionCutoverRepository:
         if not await production_local_drain_complete(
             self._connection,
             scope=command.scope,
+            generation=state.generation,
             database_now=at,
             profile=self._reconciliation_profile,
             not_after=not_after,
+            checked=checked,
         ):
             return ProductionCutoverRejected("drain_incomplete")
         at = await production_database_now(self._connection)
@@ -313,10 +348,12 @@ class PostgresProductionCutoverRepository:
         if not await self._save_state(command, after, not_after=not_after):
             self._rollback()
             return ProductionCutoverRejected("authority_expired")
-        enable = await self._override(command, "enable_omission", state.latch_override_id, at)
-        if enable is None:
-            self._rollback()
-            return ProductionCutoverRejected("override_conflict")
+        # An earlier release adopted the disable of an operator as the latch. It stays in force.
+        if _CUTOVER_LATCH_OPERATION.fullmatch(latch.command.operation_id) is not None:
+            enable = await self._override(command, "enable_omission", latch.override_id, at)
+            if enable is None:
+                self._rollback()
+                return ProductionCutoverRejected("override_conflict")
         await self._record(command, after, at)
         completed_at = await production_database_now(self._connection)
         if completed_at >= not_after:
@@ -329,9 +366,31 @@ class PostgresProductionCutoverRepository:
             return ProductionCutoverRejected("current_evidence_invalid")
         return ProductionCutoverApplied(after)
 
-    async def _policy_current(self, scope: RepositoryScope, epoch_id: str) -> bool:
+    async def _current_policy(
+        self, scope: RepositoryScope, epoch_id: str
+    ) -> ValidatedEpochDraft | None:
         snapshot = await self._epochs.load_active(scope)
-        return snapshot is not None and snapshot.active.epoch_id == epoch_id
+        return (
+            snapshot.draft
+            if snapshot is not None and snapshot.active.epoch_id == epoch_id
+            else None
+        )
+
+    async def _shadow_evidence_blocks(
+        self, policy: ValidatedEpochDraft, grant: ProductionAdmissionGrant
+    ) -> bool:
+        """The receipt attests no unsafe omission; the retained records must not deny it."""
+        planning = project_dynamic_ci_planning(policy)
+        return planning is not None and await retained_shadow_evidence_blocks(
+            self._connection,
+            profile_id=grant.rollout_profile_id,
+            repository_id=policy.scope.repository_id,
+            surfaces=tuple(
+                obligation.obligation_id
+                for obligation in planning.validation_catalog.obligations
+                if obligation.omit_allowed
+            ),
+        )
 
     async def _replay(self, command: ProductionCutoverCommand) -> ProductionCutoverResult | None:
         event = await self._audit._find_pair_owned(
@@ -436,7 +495,9 @@ class PostgresProductionCutoverRepository:
             at,
         )
         outcome = await self._overrides.apply(
-            override, _prepare_applied_event(override, OverrideAuditEvent.applied(override))
+            override,
+            _prepare_applied_event(override, OverrideAuditEvent.applied(override)),
+            cutover_latch=True,
         )
         return (
             outcome.override if isinstance(outcome, OverrideApplied | OverrideDuplicate) else None

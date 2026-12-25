@@ -102,6 +102,58 @@ runtime role, the old and new exact grant sets cannot both hold at once. A
 zero-downtime mixed-version rollout requires separate versioned runtime roles;
 it must not be simulated by accepting privilege supersets.
 
+### Upgrade From Head `20260926_0017`
+
+This upgrade needs a stop of the service. Revisions `20261225_0018` and `20261225_0019`
+retire database capabilities that every earlier image requires, add one column each to the
+reconciliation subjects and to the archived jobs, and change the runtime object allowlist.
+An earlier image is never ready on the migrated database.
+
+Check the size before you plan the stop. A statement may take 120 seconds and the whole
+transaction 180 seconds; no setting raises these limits. Two row counts decide most of the
+time, and you can read them while the service runs:
+
+```sql
+SELECT count(*) AS finished_subjects
+FROM ci_coordinator.reconciliation_subjects AS subject
+JOIN ci_coordinator.reconciliation_results AS result
+  ON result.subject_id = subject.subject_id AND result.revision = subject.revision;
+SELECT count(*) AS archived_jobs FROM ci_coordinator.ci_history_jobs;
+```
+
+A reconciliation subject exists only for a plan request under an active policy with a
+`dynamicCi` section. No supported command activates such a policy
+[yet](run-shadow-pilot.md), so the first count is normally zero.
+
+These times come from a busy laptop. They show the scale and are not a promise for your
+database:
+
+| Work                                                                                                      | Result                                          |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| mark 270,000 finished subjects                                                                            | 33 to 48 seconds                                |
+| mark 71,000 of 1,000,000 archived jobs                                                                    | 14 to 20 seconds                                |
+| whole upgrade: 300,000 subjects, 400,000 shadow records, 500,000 audit events and 1,000,000 archived jobs | 53 to 75 seconds                                |
+| mark 1,170,000 finished subjects                                                                          | statement limit reached, everything rolled back |
+
+If a count is in the hundreds of thousands, first rehearse `upgrade head` on a restored copy
+of the database, on comparable hardware. Do not start the upgrade while the rehearsal
+reaches a limit: the attempt would change nothing and cost the whole stop.
+
+1. Stop every replica and prevent automatic restart.
+2. Back up the database as in [Step 10](#10-back-up-and-restore-the-database), only after the
+   last replica stopped. There is no downgrade: a return to an earlier image needs this
+   backup. Whatever a replica commits after the backup, including a `disable_omission`, is
+   missing from it.
+3. Run `upgrade head` with the new image digest. Both revisions run in one transaction. It
+   marks the finished reconciliation subjects and the jobs that were cancelled before they
+   got a runner, and it builds four partial indexes. Its duration follows the number of
+   retained subjects, shadow records, audit events, and archived jobs. Any error rolls the
+   whole upgrade back, also a statement or a transaction that reaches its limit. The
+   database then stays at `20260926_0017`, and the earlier image can start again.
+4. Install the runtime object ACL as in Step 3 below, with the same new digest. Without it the
+   new image rejects every database operation of the runtime role.
+5. Start the new image.
+
 ## 3. Install The Runtime Object ACL
 
 The PostgreSQL platform owner creates a dedicated login and its password
@@ -585,14 +637,11 @@ downgrade retained production data or rewrite an applied migration. If
 compatibility is not proved, keep the current artifact in non-enforcing mode
 and perform a forward repair.
 
-The capability profile does not describe stored reconciliation contracts. An image
-without the `ci-reconciliation-candidate-evidence/v2` layout cannot read a FullCI run
-that a newer image registered. Until the newer image records a terminal result for the
-run, about seven hours after registration at the latest, the older image fails its
-startup or its readiness. After that it serves, but the workbench of the repository
-and the automatic CI-economics collection still fail on the run. If the newer image
-registered any FullCI run, keep it and perform a forward repair. Such a run is
-registered only when the active policy has a `dynamicCi` section.
+The capability `runtime-shadow-reconciliation-state/v3` also covers the layouts of stored
+reconciliation contracts and shadow records. An image that requires `/v2` could not read
+the records that a newer image writes, so it finds its capability retired and does not open
+the reconciliation state. After database head `20261225_0019`, a return to such an image
+needs the restore of the backup that was taken between the stop and the upgrade.
 
 For immediate CI safety, apply a repository `disable_omission` latch or restart
 the current compatible artifact with `CI_COORDINATOR_RUNTIME_MODE=non_enforcing`.
@@ -601,6 +650,10 @@ latch requires an audited exact-target `enable_omission` command plus
 still-valid production admission.
 
 ## 10. Back Up And Restore The Database
+
+Before an upgrade without a downgrade, stop every replica first and take the backup
+after that. Commits between the backup and the stop would otherwise be missing from the
+only way back.
 
 Both a physical backup and a logical dump can be restored. For a logical
 restore, use PostgreSQL 18 client tools and create the migration principal and

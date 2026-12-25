@@ -71,7 +71,7 @@
     },
     {
       "callerId": null,
-      "currentTarget": "sha256:8f89d1ec735b68fb23a48aa3446ad446757d787e26f64a744f7db98d8b52adf2",
+      "currentTarget": "sha256:56e7d98396ccd3c15aba05b728458218bb1c57ce033395f645fbf91b91daca1f",
       "disposition": "non_runtime",
       "kind": "deployment",
       "memberIds": [
@@ -94,7 +94,7 @@
     },
     {
       "callerId": null,
-      "currentTarget": "sha256:369a27450f08a53c4ffbc08267169a39d658a08e0dda3495052bfad40a70e824",
+      "currentTarget": "sha256:ac15d16d8e30cb649b5df110b43dda780c25e39335aa576bd9bc13ee43d369bb",
       "disposition": "non_runtime",
       "kind": "generated_entrypoint",
       "memberIds": [
@@ -165,6 +165,17 @@
       "sourceId": "python.runtime.module"
     },
     {
+      "callerId": "python.shadow-evidence.console",
+      "currentTarget": "ci-coordinator-shadow-evidence = ci_coordinator.shadow_evidence_cli:main",
+      "disposition": "runtime_authority",
+      "kind": "python_console_script",
+      "memberIds": [
+        "ci-coordinator-shadow-evidence"
+      ],
+      "path": "backend/pyproject.toml",
+      "sourceId": "python.shadow-evidence.console"
+    },
+    {
       "callerId": "python.target-artifacts.console",
       "currentTarget": "ci-coordinator-target-artifacts = ci_coordinator.target_artifacts.cli:main",
       "disposition": "runtime_authority",
@@ -188,7 +199,7 @@
     },
     {
       "callerId": null,
-      "currentTarget": "sha256:df2a6a74686bb7fec70f07509432d95de1881277817899597e58812173e9492a",
+      "currentTarget": "sha256:870b5b86492c323128a2e2d22afbb7249386500ac1dc1f860d99ff747717c0b0",
       "disposition": "non_runtime",
       "kind": "workflow",
       "memberIds": [

@@ -8,7 +8,10 @@ from sqlalchemy import Select, and_, func, select
 from sqlalchemy.sql.elements import UnaryExpression
 
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.persistence.operator_override_schema import operator_overrides
+from ci_coordinator.persistence.operator_override_schema import (
+    omission_release_exists,
+    operator_overrides,
+)
 from ci_coordinator.persistence.schema import (
     active_config_epochs,
     audit_events,
@@ -73,7 +76,6 @@ def reconciliation_runs_statement(
     return _bounded_ranked(
         select(
             reconciliation_subjects,
-            result_at_revision.c.revision.label("result_revision"),
             result_at_revision.c.result_canonical_json,
             result_at_revision.c.semantic_hash.label("result_semantic_hash"),
         )
@@ -81,7 +83,7 @@ def reconciliation_runs_statement(
             result_at_revision,
             and_(
                 result_at_revision.c.subject_id == reconciliation_subjects.c.subject_id,
-                result_at_revision.c.revision == reconciliation_subjects.c.revision,
+                result_at_revision.c.revision == reconciliation_subjects.c.result_revision,
             ),
         )
         .where(
@@ -94,13 +96,20 @@ def reconciliation_runs_statement(
 
 
 def overrides_statement(scope: RepositoryScope, limit: int) -> Select[tuple[object, ...]]:
+    # The ledger orders the commands; replicas can stamp them with different clocks.
     return _bounded_ranked(
-        select(operator_overrides).where(
+        select(
+            operator_overrides,
+            audit_events.c.sequence.label("audit_sequence"),
+            omission_release_exists().label("released"),
+        )
+        .join(audit_events, audit_events.c.audit_event_id == operator_overrides.c.audit_event_id)
+        .where(
             operator_overrides.c.installation_id == scope.installation_id,
             operator_overrides.c.repository_id == scope.repository_id,
         ),
         limit,
-        ("applied_at", "override_id"),
+        ("audit_sequence",),
     )
 
 

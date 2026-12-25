@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -58,6 +58,7 @@ from ci_coordinator.persistence.errors import (
     StoreUnavailable,
 )
 from ci_coordinator.persistence.operator_override_attestation import (
+    ORPHANED_OVERRIDE_AUDIT_EXISTS,
     operator_override_runtime_principal_is_restricted,
     operator_override_state_schema_matches_contract,
     operator_override_state_schema_matches_contract_sync,
@@ -69,11 +70,14 @@ from ci_coordinator.persistence.operator_override_codec import (
     _prepare_rejection_event,
     decode_operator_override_row,
 )
-from ci_coordinator.persistence.operator_override_schema import operator_overrides
+from ci_coordinator.persistence.operator_override_schema import (
+    omission_release_exists,
+    operator_overrides,
+)
 from ci_coordinator.persistence.repository_scope_lock import lock_repository_scope
 from ci_coordinator.persistence.schema import audit_events, production_scope_states
 from ci_coordinator.persistence.schema_capabilities import (
-    AUDIT_LEDGER,
+    AUDIT_LEDGER_V2,
     DATABASE_COMPATIBILITY_PROTOCOL,
     OPERATOR_OVERRIDE_STATE,
     PRODUCTION_GENERATION_CUTOVER,
@@ -143,7 +147,10 @@ class PostgresOperatorOverrideRepository:
         self,
         override: ActiveOverride,
         prepared_audit: PreparedAuditEvent,
+        *,
+        cutover_latch: bool = False,
     ) -> OverrideStoreResult:
+        """Retain one command; only a production cutover installs its own latch."""
         self._ensure_active()
         if type(override) is not ActiveOverride or type(prepared_audit) is not PreparedAuditEvent:
             self._mark_rollback_required()
@@ -161,7 +168,7 @@ class PostgresOperatorOverrideRepository:
                 if existing.override.command == override.command:
                     return OverrideDuplicate(existing.override)
                 return OverrideConflict()
-            if not await self._transition_is_admitted(override):
+            if not await self._transition_is_admitted(override, cutover_latch=cutover_latch):
                 return OverrideConflict()
             audit_result = await self._audit_events._append_pair_owned(
                 prepared_audit,
@@ -233,6 +240,7 @@ class PostgresOperatorOverrideRepository:
                     disable = control.override
                 elif control.override.command.kind == "enable_omission":
                     await self._assert_valid_enable_transition(scope, control)
+                    disable = next(iter(await self.load_disables_in_force(scope)), None)
                 else:
                     raise PersistenceInvariantViolation("stored omission control kind is invalid")
                 if control.override.applied_at > now:
@@ -248,6 +256,24 @@ class PostgresOperatorOverrideRepository:
             self._mark_rollback_required()
             raise StoreUnavailable("operator override resolution failed") from error
 
+    async def load_disables_in_force(self, scope: RepositoryScope) -> tuple[ActiveOverride, ...]:
+        """Return every disable without its exact release, latest first."""
+        self._ensure_active()
+        rows = await self._connection.execute(
+            select(operator_overrides)
+            .join(
+                audit_events, audit_events.c.audit_event_id == operator_overrides.c.audit_event_id
+            )
+            .where(
+                operator_overrides.c.installation_id == scope.installation_id,
+                operator_overrides.c.repository_id == scope.repository_id,
+                operator_overrides.c.kind == "disable_omission",
+                ~omission_release_exists(),
+            )
+            .order_by(audit_events.c.sequence.desc())
+        )
+        return tuple(decode_operator_override_row(dict(row)).override for row in rows.mappings())
+
     async def _lock_operation(self, command: OverrideCommand) -> None:
         await self._connection.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(CAST(:operation_key AS text), 0))"),
@@ -259,28 +285,39 @@ class PostgresOperatorOverrideRepository:
             },
         )
 
-    async def _transition_is_admitted(self, override: ActiveOverride) -> bool:
-        kind = override.command.kind
-        if kind == "force_full_ci":
+    async def _transition_is_admitted(
+        self, override: ActiveOverride, *, cutover_latch: bool
+    ) -> bool:
+        command = override.command
+        if command.kind == "force_full_ci":
             return True
-        latest = await self._load_latest_omission_control(override.command.scope)
-        if latest is not None and override.applied_at < latest.override.applied_at:
-            return False
-        if kind == "disable_omission":
-            return latest is None or latest.override.command.kind == "enable_omission"
-        cutover_latch = await self._connection.scalar(
+        held_latch = await self._connection.scalar(
             select(production_scope_states.c.latch_override_id).where(
-                production_scope_states.c.installation_id == override.command.scope.installation_id,
-                production_scope_states.c.repository_id == override.command.scope.repository_id,
+                production_scope_states.c.installation_id == command.scope.installation_id,
+                production_scope_states.c.repository_id == command.scope.repository_id,
             )
         )
-        if cutover_latch is not None:
-            return False
+        disables = await self.load_disables_in_force(command.scope)
+        if command.kind == "disable_omission":
+            # The ledger orders the controls. A clock never decides against more validation.
+            # Activation releases the latch of its cutover, so that latch and the disable of an
+            # operator never stand in for each other.
+            return cutover_latch or all(item.override_id == held_latch for item in disables)
         return (
-            latest is not None
-            and latest.override.command.kind == "disable_omission"
-            and latest.override.override_id == override.command.subject_id
+            command.subject_id != held_latch
+            and any(item.override_id == command.subject_id for item in disables)
+            and await self._follows_every_omission_control(override)
         )
+
+    async def _follows_every_omission_control(self, override: ActiveOverride) -> bool:
+        latest_applied_at = await self._connection.scalar(
+            select(func.max(operator_overrides.c.applied_at)).where(
+                operator_overrides.c.installation_id == override.command.scope.installation_id,
+                operator_overrides.c.repository_id == override.command.scope.repository_id,
+                operator_overrides.c.kind.in_(("disable_omission", "enable_omission")),
+            )
+        )
+        return latest_applied_at is None or override.applied_at >= latest_applied_at
 
     async def _load_active_force(
         self,
@@ -505,7 +542,7 @@ def operator_override_state_requirements(
     return required_capabilities(
         profile,
         (
-            AUDIT_LEDGER.declaration(),
+            AUDIT_LEDGER_V2.declaration(),
             DATABASE_COMPATIBILITY_PROTOCOL.declaration(),
             OPERATOR_OVERRIDE_STATE.declaration(),
             PRODUCTION_GENERATION_CUTOVER.declaration(),
@@ -524,16 +561,7 @@ async def admit_operator_override_state(
         connection,
         {item.capability_id for item in set(required) - set(audit_ledger_requirements(profile))},
     )
-    orphaned_audit = await connection.scalar(
-        text(
-            "SELECT EXISTS (SELECT 1 FROM ci_coordinator.audit_events AS event "
-            "LEFT JOIN ci_coordinator.operator_overrides AS override_state "
-            "ON override_state.audit_event_id = event.audit_event_id "
-            "WHERE event.event_type = convert_to('operator_override_applied', 'UTF8') "
-            "AND override_state.audit_event_id IS NULL)"
-        )
-    )
-    if orphaned_audit is not False:
+    if await connection.scalar(ORPHANED_OVERRIDE_AUDIT_EXISTS) is not False:
         raise DatabaseCapabilityUnavailable(
             "operator override audit and state projection are inconsistent"
         )

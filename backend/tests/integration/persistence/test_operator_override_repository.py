@@ -5,6 +5,7 @@ import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Literal, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import event, select, text, update
@@ -31,6 +32,7 @@ from ci_coordinator.operator_controls.use_cases import (
     OverrideConflict,
     OverrideDuplicate,
     OverrideRejected,
+    OverrideStoreResult,
     OverrideUnavailable,
     apply_override,
 )
@@ -39,6 +41,7 @@ from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.errors import PersistenceInvariantViolation, StoreUnavailable
 from ci_coordinator.persistence.operator_override_repository import (
     DurableOperatorOverrideStore,
+    PostgresOperatorOverrideRepository,
     PostgresOperatorOverrideUnitOfWork,
     operator_override_runtime_principal_is_restricted,
     operator_override_state_schema_matches_contract,
@@ -673,6 +676,105 @@ def test_second_omission_disable_conflicts_while_the_first_is_latched(
             assert active.disable_dynamic_override == first
             assert await _row_count(postgres_database_url, "operator_overrides") == 1
             assert await _row_count(postgres_database_url, "audit_events") == 1
+        finally:
+            await engine.dispose()
+            await _clear_override_state(postgres_database_url)
+
+    asyncio.run(scenario())
+
+
+def test_a_disable_dated_before_the_latest_release_still_stops_omission(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+) -> None:
+    async def scenario() -> None:
+        await _grant_runtime_columns(postgres_database_url, runtime_postgres_database_url)
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        store = DurableOperatorOverrideStore(lambda: PostgresOperatorOverrideUnitOfWork(engine))
+
+        async def apply(
+            operation_id: str, seconds: float, released: ActiveOverride | None = None
+        ) -> tuple[ActiveOverride, OverrideStoreResult]:
+            override = _override(
+                kind="disable_omission" if released is None else "enable_omission",
+                subject_id=None if released is None else released.override_id,
+                operation_id=operation_id,
+                applied_at=_NOW + timedelta(seconds=seconds),
+            )
+            return override, await store.apply(override, OverrideAuditEvent.applied(override))
+
+        async def resolve(seconds: float) -> object:
+            return await store.resolve_active(
+                scope=_SCOPE, subject_id="run-7", now=_NOW + timedelta(seconds=seconds)
+            )
+
+        try:
+            first, outcome = await apply("disable-first", 0)
+            assert outcome == OverrideApplied(first)
+            release, outcome = await apply("release-first", 3, first)
+            assert outcome == OverrideApplied(release)
+
+            second, outcome = await apply("disable-late-clock", 1)
+            assert outcome == OverrideApplied(second)
+            assert await resolve(4) == ActiveOverrideRecords(disable_dynamic=second)
+            assert await resolve(0.5) == OverrideLookupUnavailable()
+
+            # A release may not precede any retained control, so a reader whose clock is
+            # behind one of them never sees omission enabled.
+            for operation_id, seconds in (("before-disable", 0.5), ("before-release", 2)):
+                _, outcome = await apply(operation_id, seconds, second)
+                assert outcome == OverrideConflict()
+                assert await resolve(4) == ActiveOverrideRecords(disable_dynamic=second)
+            final, outcome = await apply("release-second", 3, second)
+            assert outcome == OverrideApplied(final)
+            assert await resolve(2.5) == OverrideLookupUnavailable()
+            assert await resolve(4) == ActiveOverrideRecords()
+            assert await _row_count(postgres_database_url, "operator_overrides") == 4
+            assert await _row_count(postgres_database_url, "audit_events") == 4
+        finally:
+            await engine.dispose()
+            await _clear_override_state(postgres_database_url)
+
+    asyncio.run(scenario())
+
+
+def test_a_release_that_precedes_its_disable_never_ends_it(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        await _grant_runtime_columns(postgres_database_url, runtime_postgres_database_url)
+        engine = create_postgres_engine(runtime_postgres_database_url)
+        store = DurableOperatorOverrideStore(lambda: PostgresOperatorOverrideUnitOfWork(engine))
+        disabled = _override(
+            kind="disable_omission", subject_id=None, operation_id="disable-after-its-release"
+        )
+        other = _override(
+            kind="disable_omission", subject_id=None, operation_id="disable-with-exact-release"
+        )
+        releases = [
+            _override(
+                kind="enable_omission",
+                subject_id=target.override_id,
+                operation_id=f"release-{target.command.operation_id}",
+            )
+            for target in (disabled, other)
+        ]
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    PostgresOperatorOverrideRepository,
+                    "_transition_is_admitted",
+                    AsyncMock(return_value=True),
+                )
+                for override in (releases[0], disabled, other, releases[1]):
+                    assert await store.apply(
+                        override, OverrideAuditEvent.applied(override)
+                    ) == OverrideApplied(override)
+            assert await store.resolve_active(
+                scope=_SCOPE, subject_id=None, now=_NOW
+            ) == ActiveOverrideRecords(disable_dynamic=disabled)
         finally:
             await engine.dispose()
             await _clear_override_state(postgres_database_url)

@@ -72,6 +72,29 @@ Repository-local tests cannot prove this external predicate. The configured
 production-admission signer attests it; the runtime authenticates and confines
 that assertion but does not make it true.
 
+The runtime can still refute the shadow conjuncts from its own records:
+
+```text
+LocallyRefuted(receipt, scope) iff there is a retained shadow record e with
+  e.profileId = receipt.rolloutProfileId
+  and Subject(e.event).repositoryId = scope.repositoryId
+  and e.surface is omittable in ActivePolicy(scope)
+  and e.classification != safe
+
+StageAdmitted(receipt, scope)      => not LocallyRefuted(receipt, scope)
+ActivationAdmitted(receipt, scope) => not LocallyRefuted(receipt, scope)
+```
+
+The repository is the numeric identity of the reconciliation subject, so neither a new
+name nor a new installation hides a record. Both commands reject a refuted receipt with
+`shadow_evidence_blocked`. The check runs under the scope lock, so it reads only the
+partial index `ix_shadow_evidence_blocking`, which holds no safe record: its cost does not
+follow the retained history. Begin never evaluates this predicate, because revoking
+authority must not depend on evidence. An absent record refutes nothing and proves
+nothing: only the signer attests that the window is sufficient. A record that is
+retained after activation does not revoke it; the unsafe-omission alert and the
+omission-disable control cover that case.
+
 These evidence classes originated in the v1 contract. The current runtime
 accepts the v2 envelope and additionally requires the target-authority
 relation and generation fence owned by `REQ-CI-RUNTIME-030`. Presence of the
@@ -179,10 +202,11 @@ v1 envelope bytes are not accepted as a v2 receipt.
 Every evidence attestation binds the exact `admissionSubjectDigest`, has an
 observation time and positive sample count, and carries its own content digest.
 Shadow evidence additionally has a positive observation duration and exactly
-zero unsafe omissions. The envelope has no member for unattributed FullCI failures,
-and the runtime cannot check them. The issuer therefore must not attest a shadow
-window that contains one for an admitted surface. Scope grants are unique and
-canonically ordered.
+zero unsafe omissions. The envelope has no member for unattributed FullCI failures.
+The issuer must not attest a shadow window that contains one for an admitted surface.
+The [read-only evidence command](../../how-to/run-shadow-pilot.md#6-evaluate-the-evidence-of-one-repository)
+shows the retained records of one repository to the issuer. Scope grants are unique
+and canonically ordered.
 
 Workflow identity is admitted by exactly one of four non-interchangeable
 namespaces:
@@ -326,7 +350,7 @@ SelectedIssuanceAllowed(guard, dbNow) iff
   and dbNow < guard.signedPlanExpiresAt
   and CanonicallyDecodedActiveConfigEpoch(guard.scope) = guard.configEpochId
   and not ActiveForceFullCI(guard.reconciliationSubjectId, dbNow)
-  and LatestRepositoryOmissionControl(guard.scope) != disable_omission
+  and not RepositoryDisableOmissionInForce(guard.scope)
 ```
 
 Only after this predicate succeeds may the transaction insert the selected
@@ -381,6 +405,8 @@ LatchedDisableOmission(scope) => FullCI(scope)
 repository-level latch with no expiry. Re-enabling omission requires a separate
 audited `enable_omission` command that names the exact retained disable override;
 an arbitrary clear, elapsed time, restart, or receipt renewal cannot release it.
+Activation of a cutover releases only the latch that the cutover installed. A
+disable of an operator, sent before or during the cutover, stays in force.
 
 ## 8. Failure Semantics
 

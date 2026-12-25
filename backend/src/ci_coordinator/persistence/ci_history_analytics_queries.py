@@ -273,6 +273,7 @@ def analytics_job_aggregates(
             raw_jobs.c.created_at,
             raw_jobs.c.started_at,
             raw_jobs.c.completed_at,
+            raw_jobs.c.cancelled_before_runner,
             attempts.c.workflow_id,
         )
         .select_from(attempts.join(raw_jobs, _job_join(attempts)))
@@ -280,10 +281,12 @@ def analytics_job_aggregates(
         .subquery("bounded_analytics_jobs")
     )
     created, started, completed = jobs.c.created_at, jobs.c.started_at, jobs.c.completed_at
-    # A skipped job never ran, and a partial rerun repeats earlier jobs with their old times,
-    # so they complete before the new attempt creates them. Unknown times stay selected.
+    # A skipped job and a job cancelled before it got a runner never ran. A partial rerun repeats
+    # earlier jobs with their old times, so they complete before the new attempt creates them.
+    # Unknown times stay selected.
     executed = and_(
         jobs.c.conclusion != "skipped",
+        not_(jobs.c.cancelled_before_runner),
         or_(created.is_(None), completed.is_(None), created <= completed),
     )
     inconsistent = or_(

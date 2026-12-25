@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 
 from ci_coordinator.config_control import RepositoryScope
-from ci_coordinator.control_plane_identity import GitHubReviewerEvidence, ReviewerPermission
+from ci_coordinator.control_plane_identity import (
+    GitHubReviewerEvidence,
+    ReviewerPermission,
+    is_github_login,
+)
 from ci_coordinator.integrations.github._client import GitHubProtocolClient
 from ci_coordinator.integrations.github._response_decoding import (
     json_object_or_none,
@@ -25,7 +28,6 @@ from ci_coordinator.integrations.github.contracts import GitHubOutcome
 from ci_coordinator.proposal_review import GitHubReviewerRejected, GitHubReviewerUnavailable
 
 _BUILT_IN_ROLES = frozenset({"admin", "maintain", "none", "read", "triage", "write"})
-_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 
 
 class _ReviewerPermissionClient(GitHubProtocolClient):
@@ -62,8 +64,7 @@ class GitHubReviewerPermissionReaderAdapter:
         if (
             type(reviewer_user_id) is not int
             or reviewer_user_id < 1
-            or type(reviewer_login) is not str
-            or _LOGIN.fullmatch(reviewer_login) is None
+            or not is_github_login(reviewer_login)
         ):
             raise GitHubReviewerRejected("GitHub reviewer identity is invalid")
         client = _ReviewerPermissionClient(

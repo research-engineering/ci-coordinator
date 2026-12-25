@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Final
 
-from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from ci_coordinator.persistence.activity_schema_attestation import (
@@ -14,7 +13,10 @@ from ci_coordinator.persistence.activity_schema_attestation import (
 from ci_coordinator.persistence.analytics_purpose_schema_contract import (
     analytics_purpose_schema_matches,
 )
-from ci_coordinator.persistence.audit_schema_attestation import schema_matches_contract_sync
+from ci_coordinator.persistence.audit_schema_attestation import (
+    audit_ledger_v2_schema_matches_contract_sync,
+    schema_matches_contract_sync,
+)
 from ci_coordinator.persistence.ci_economics_schema_attestation import (
     ci_economics_schema_mismatch_details_sync,
 )
@@ -26,7 +28,10 @@ from ci_coordinator.persistence.ci_economics_v2_schema_contract import V2_CATALO
 from ci_coordinator.persistence.ci_economics_v3_schema_contract import V3_CATALOG
 from ci_coordinator.persistence.ci_economics_v4_schema_contract import V4_CATALOG
 from ci_coordinator.persistence.ci_history_schema_attestation import history_default_is_valid_sync
-from ci_coordinator.persistence.ci_history_schema_contract import HISTORY_CATALOG
+from ci_coordinator.persistence.ci_history_schema_contract import (
+    HISTORY_CATALOG,
+    HISTORY_V2_CATALOG,
+)
 from ci_coordinator.persistence.ci_observation_schema_contract import OBSERVATION_CATALOG
 from ci_coordinator.persistence.compatibility_contracts import RevisionDeclaration
 from ci_coordinator.persistence.compatibility_protocol_attestation import (
@@ -58,16 +63,19 @@ from ci_coordinator.persistence.governance_baseline_schema_attestation import (
     governance_baseline_schema_matches_contract_sync,
 )
 from ci_coordinator.persistence.operator_override_attestation import (
+    ORPHANED_OVERRIDE_AUDIT_EXISTS,
     operator_override_state_schema_matches_contract_sync,
 )
 from ci_coordinator.persistence.production_cutover_schema_attestation import (
     production_cutover_schema_mismatch_details_sync,
     runtime_ingress_issuance_v2_schema_matches_contract_sync,
     shadow_reconciliation_v2_schema_matches_contract_sync,
+    shadow_reconciliation_v3_schema_matches_contract_sync,
 )
 from ci_coordinator.persistence.proposal_review_schema_attestation import (
     proposal_review_registration_schema_matches_contract_sync,
     proposal_review_renewal_schema_matches_contract_sync,
+    proposal_review_v3_schema_matches_contract_sync,
 )
 from ci_coordinator.persistence.repository_attestation_schema_attestation import (
     repository_attestation_schema_mismatches_sync,
@@ -84,27 +92,21 @@ from ci_coordinator.persistence.shadow_reconciliation_state_schema_attestation i
 type CapabilityAttestor = Callable[[Connection], bool]
 
 
-def _audit_ledger_matches(connection: Connection) -> bool:
+def _audit_ledger_matches(
+    connection: Connection, schema: CapabilityAttestor = schema_matches_contract_sync
+) -> bool:
     return (
-        schema_matches_contract_sync(connection)
+        schema(connection)
         and audit_ledger_bridge_constraints_are_validated_sync(connection)
         and audit_ledger_seed_is_valid_sync(connection)
     )
 
 
 def _operator_override_matches(connection: Connection) -> bool:
-    if not operator_override_state_schema_matches_contract_sync(connection):
-        return False
-    orphaned_audit = connection.scalar(
-        text(
-            "SELECT EXISTS (SELECT 1 FROM ci_coordinator.audit_events AS event "
-            "LEFT JOIN ci_coordinator.operator_overrides AS override_state "
-            "ON override_state.audit_event_id = event.audit_event_id "
-            "WHERE event.event_type = convert_to('operator_override_applied', 'UTF8') "
-            "AND override_state.audit_event_id IS NULL)"
-        )
+    return (
+        operator_override_state_schema_matches_contract_sync(connection)
+        and connection.scalar(ORPHANED_OVERRIDE_AUDIT_EXISTS) is False
     )
-    return orphaned_audit is False
 
 
 def _proposal_review_matches(connection: Connection) -> bool:
@@ -149,6 +151,9 @@ _CAPABILITY_ATTESTORS: Final[dict[str, CapabilityAttestor]] = {
     "ci-analytics-purpose-settings/v1": analytics_purpose_schema_matches,
     "administrator-activity/v1": activity_schema_matches_contract_sync,
     "audit-ledger/v1": _audit_ledger_matches,
+    "audit-ledger/v2": lambda connection: _audit_ledger_matches(
+        connection, audit_ledger_v2_schema_matches_contract_sync
+    ),
     "config-epoch-lifecycle/v1": config_epoch_lifecycle_schema_matches_contract_sync,
     "config-epoch-lifecycle/v2": config_epoch_lifecycle_schema_matches_contract_sync,
     "config-epoch-registration-operations/v1": (_config_epoch_registration_matches),
@@ -169,6 +174,10 @@ _CAPABILITY_ATTESTORS: Final[dict[str, CapabilityAttestor]] = {
         _ci_economics_matches(connection, HISTORY_CATALOG, "ci-actions-history-archive/v1")
         and history_default_is_valid_sync(connection)
     ),
+    "ci-actions-history-archive/v2": lambda connection: (
+        _ci_economics_matches(connection, HISTORY_V2_CATALOG, "ci-actions-history-archive/v2")
+        and history_default_is_valid_sync(connection)
+    ),
     "control-plane-identity-state/v1": control_plane_identity_schema_matches_contract_sync,
     "database-compatibility-protocol/v1": (compatibility_protocol_schema_matches_contract_sync),
     "governance-baseline-state/v1": governance_baseline_schema_matches_contract_sync,
@@ -176,6 +185,10 @@ _CAPABILITY_ATTESTORS: Final[dict[str, CapabilityAttestor]] = {
     "proposal-review-registration/v1": _proposal_review_matches,
     "proposal-review-registration/v2": lambda connection: (
         proposal_review_renewal_schema_matches_contract_sync(connection)
+        and not repository_attestation_schema_mismatches_sync(connection)
+    ),
+    "proposal-review-registration/v3": lambda connection: (
+        proposal_review_v3_schema_matches_contract_sync(connection)
         and not repository_attestation_schema_mismatches_sync(connection)
     ),
     "runtime-ingress-issuance-state/v1": (
@@ -186,6 +199,7 @@ _CAPABILITY_ATTESTORS: Final[dict[str, CapabilityAttestor]] = {
     ),
     "runtime-ingress-issuance-state/v2": runtime_ingress_issuance_v2_schema_matches_contract_sync,
     "runtime-shadow-reconciliation-state/v2": shadow_reconciliation_v2_schema_matches_contract_sync,
+    "runtime-shadow-reconciliation-state/v3": shadow_reconciliation_v3_schema_matches_contract_sync,
     "production-generation-cutover/v1": _production_cutover_matches,
     "webhook-body-identity/v1": webhook_body_identity_schema_matches_contract_sync,
 }

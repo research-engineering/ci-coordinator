@@ -23,6 +23,7 @@ from ci_coordinator.kernel import hash_object
 from ci_coordinator.planning_core import DeterministicPlan, plan
 from ci_coordinator.reconciliation import (
     OmittedSignalJobs,
+    PlanningEvidenceContext,
     ReconciliationAttemptClaim,
     ReconciliationContract,
     ReconciliationResult,
@@ -32,7 +33,7 @@ from ci_coordinator.reconciliation import (
     SubjectRegistrationConflict,
 )
 from ci_coordinator.reconciliation.observation import SignalObservation
-from ci_coordinator.repo_context import DiffFileChangeInput
+from ci_coordinator.repo_context import DependencyGraphNode, DiffFileChangeInput, PlanningInput
 from ci_coordinator.validation_contract import ValidationCatalog
 from ci_coordinator.verification_core import VerifiedPlan, verify
 
@@ -132,6 +133,35 @@ def test_registration_binds_request_to_exact_provider_signals_and_omissions() ->
     assert contract.planning_evidence.verified_plan_id == verified.execution_plan_id
     assert contract.planning_evidence.planner_version == "planning-core/v2"
     assert contract.planning_evidence.verifier_version == "verification-core/v1"
+
+
+def test_registration_retains_the_identity_of_the_diff_and_graph_a_plan_used() -> None:
+    guide = DiffFileChangeInput(path="docs/guide.md", status="modified")
+    used = make_input(guide)
+    evidence = _registered_planning_evidence(used)
+    other_diff = _registered_planning_evidence(
+        make_input(DiffFileChangeInput(path="docs/guide.md", status="modified", additions=1))
+    )
+    other_graph = _registered_planning_evidence(
+        make_input(
+            guide,
+            graph_nodes=(
+                *used.dependency_graph.nodes,
+                DependencyGraphNode("docs/other.md", (), ("docs",)),
+            ),
+        )
+    )
+
+    assert evidence == _registered_planning_evidence(make_input(guide))
+    assert evidence.diff_hash == hash_object(used.diff.to_identity_mapping())
+    assert evidence.graph_hash == used.dependency_graph.graph_hash
+    assert evidence.diff_hash != other_diff.diff_hash
+    assert (evidence.diff_hash, evidence.policy_hash) == (
+        other_graph.diff_hash,
+        other_graph.policy_hash,
+    )
+    assert evidence.graph_hash != other_graph.graph_hash
+    assert len({item.verified_plan_hash for item in (evidence, other_diff, other_graph)}) == 3
 
 
 @pytest.mark.parametrize(
@@ -293,8 +323,31 @@ def _named_jobs(*job_ids: str) -> tuple[ProviderSignal, ...]:
     )
 
 
+def _registered_planning_evidence(planning_input: PlanningInput) -> PlanningEvidenceContext:
+    persistence = _Persistence()
+    admitted = asyncio.run(
+        DurableReconciliationRegistrar(persistence, ROLLOUT_PROFILE_ID).register(
+            _command(NOW),
+            _verified(planning_input),
+            full_ci=False,
+            provider_signals=PROVIDER_SIGNALS,
+        )
+    )
+    assert admitted is True
+    evidence = persistence.calls[0][1].planning_evidence
+    assert evidence is not None
+    return evidence
+
+
 def _verified_plan(catalog: ValidationCatalog | None = None) -> VerifiedPlan:
-    planning_input = make_input(DiffFileChangeInput(path="docs/guide.md", status="modified"))
+    return _verified(
+        make_input(DiffFileChangeInput(path="docs/guide.md", status="modified")), catalog
+    )
+
+
+def _verified(
+    planning_input: PlanningInput, catalog: ValidationCatalog | None = None
+) -> VerifiedPlan:
     policy = make_policy(catalog=catalog)
     candidate = plan(planning_input, policy)
     assert isinstance(candidate, DeterministicPlan)

@@ -428,6 +428,27 @@ def test_bounded_json_artifact_does_not_follow_symlinks(tmp_path: Path) -> None:
         artifact_bytes(link)
 
 
+def test_artifact_replaced_after_its_admission_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    artifact = tmp_path / "artifact"
+    artifact.write_bytes(b"{}")
+    assert artifact_bytes(artifact) == b"{}"
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"[]")
+    observe = Path.lstat
+
+    def replace_after_observation(path: Path) -> os.stat_result:
+        status = observe(path)
+        if path == artifact and replacement.exists():
+            replacement.replace(artifact)
+        return status
+
+    monkeypatch.setattr(Path, "lstat", replace_after_observation)
+    with pytest.raises(ValueError, match="CI artifact changed before it was read"):
+        artifact_bytes(artifact)
+
+
 @pytest.mark.parametrize(
     "argv",
     [

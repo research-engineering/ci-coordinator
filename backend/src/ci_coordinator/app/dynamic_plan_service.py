@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Protocol
+from typing import Final, Protocol
 
 from ci_coordinator.app.capacity_planning import ExecutionPlanningResult
 from ci_coordinator.app.dynamic_plan import DynamicPlanCommand
@@ -51,6 +51,8 @@ from ci_coordinator.production_admission.request_authority import (
 from ci_coordinator.reconciliation import OmittedSignalJobs
 from ci_coordinator.runner_capacity import TrustedExecutionProjection
 from ci_coordinator.verification_core import VerifiedPlan
+
+_AUTHORITY_UNAVAILABLE: Final = "production_authority_unavailable"
 
 
 class ActiveConfigEpochResolver(Protocol):
@@ -173,6 +175,7 @@ class DynamicPlanService:
             else None
         )
         execution_projection = projected_execution if authorization is not None else None
+        registered = True
         if (
             verified_plan is not None
             and execution_projection is not None
@@ -188,6 +191,7 @@ class DynamicPlanService:
                     "selected_execution_projection_invalid",
                 )
                 verified_plan = None
+                projected_execution = None
                 execution_projection = None
             elif not await self._register_reconciliation(
                 command,
@@ -196,6 +200,7 @@ class DynamicPlanService:
                 provider_signals=provider_signals,
                 authorization=authorization,
             ):
+                registered = False
                 verified_plan = None
                 execution_projection = None
         elif (
@@ -216,28 +221,27 @@ class DynamicPlanService:
                 observed_omissions=observed_omissions,
                 job_limits=execution_planning.job_limits,
             )
+        production_admission = self._reauthorize(
+            scope,
+            verified_plan,
+            command.identity,
+            execution_projection,
+            authorization,
+            reconciliation_subject_id,
+            prepared_authority,
+        )
         return await self._issuer.issue(
             request,
             command.identity,
             PlanIssuanceContext(
                 verified_plan=verified_plan,
-                production_admission=self._reauthorize(
-                    scope,
-                    verified_plan,
-                    command.identity,
-                    execution_projection,
-                    authorization,
-                    reconciliation_subject_id,
-                    prepared_authority,
-                ),
-                forced_fallback_reason=(
-                    override.reason
-                    if override is not None and override.force_full_ci
-                    else authority.code
-                    if type(authority) is ProductionAdmissionRejection
-                    else "selected_execution_unavailable"
-                    if candidate_admitted and execution_projection is None
-                    else None
+                production_admission=production_admission,
+                forced_fallback_reason=_forced_fallback_reason(
+                    override,
+                    authority,
+                    execution_projected=projected_execution is not None,
+                    registered=registered,
+                    authorized=production_admission is not None,
                 ),
                 execution_projection=execution_projection,
             ),
@@ -314,7 +318,8 @@ class DynamicPlanService:
         scope: RepositoryScope,
         verified_plan: VerifiedPlan | None,
         identity: TrustedActionsRun,
-    ) -> PreparedProductionAuthority | ProductionAdmissionRejection | None:
+    ) -> PreparedProductionAuthority | str | None:
+        """Return the authority, the reason of its refusal, or None when none is needed."""
         if (
             self._enforcement_authority is None
             or verified_plan is None
@@ -331,7 +336,11 @@ class DynamicPlanService:
             admitted = None
         if type(admitted) is not PreparedProductionAuthority:
             self._observe_unavailable("authority", "authority_not_admitted")
-            return admitted if type(admitted) is ProductionAdmissionRejection else None
+            return (
+                admitted.code
+                if type(admitted) is ProductionAdmissionRejection
+                else _AUTHORITY_UNAVAILABLE
+            )
         return admitted
 
     def _authorize(
@@ -437,6 +446,30 @@ class DynamicPlanService:
     ) -> None:
         if self._diagnostics is not None:
             self._diagnostics.unexpected_failure(stage, error)
+
+
+def _forced_fallback_reason(
+    override: PlanningOverrideDecision | None,
+    authority: PreparedProductionAuthority | str | None,
+    *,
+    execution_projected: bool,
+    registered: bool,
+    authorized: bool,
+) -> str | None:
+    """Name the first step that withheld the selected execution.
+
+    None leaves the reason to the issuer: no verified plan, FullCI that the planner chose,
+    or a service without enforcement.
+    """
+    if override is not None and override.force_full_ci:
+        return override.reason
+    if authority is None or isinstance(authority, str):
+        return authority
+    if not execution_projected:
+        return "selected_execution_unavailable"
+    if not registered:
+        return "reconciliation_registration_unavailable"
+    return None if authorized else _AUTHORITY_UNAVAILABLE
 
 
 def _selected_provider_signals(

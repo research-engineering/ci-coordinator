@@ -1,11 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import delete, func, insert, select, text, update
 
+from ci_coordinator.config_control import RepositoryScope
+from ci_coordinator.config_epochs import (
+    ConfigEpochActivationApplied,
+    ConfigEpochActivationCommand,
+    prepare_config_epoch_activation,
+)
 from ci_coordinator.operator_controls import (
     ActiveOverride,
     OverrideApplied,
@@ -15,12 +23,14 @@ from ci_coordinator.operator_controls import (
 from ci_coordinator.operator_controls.override import OverrideKind
 from ci_coordinator.operator_controls.resolution import OverrideLookupUnavailable
 from ci_coordinator.persistence import (
+    PostgresConfigEpochUnitOfWork,
     PostgresIngressIssuanceUnitOfWork,
 )
 from ci_coordinator.persistence.connection import create_postgres_engine
 from ci_coordinator.persistence.operator_override_codec import _prepare_applied_event
 from ci_coordinator.persistence.operator_override_repository import (
     DurableOperatorOverrideStore,
+    PostgresOperatorOverrideRepository,
     PostgresOperatorOverrideUnitOfWork,
 )
 from ci_coordinator.persistence.operator_override_schema import operator_overrides
@@ -32,6 +42,7 @@ from ci_coordinator.persistence.schema import (
 from ci_coordinator.plan_issuance import (
     IssuanceGuardRejected,
     IssuanceStoreUnavailable,
+    IssuedPlanRecord,
     SelectedExecution,
 )
 from ci_coordinator.production_admission.current_evidence import (
@@ -168,6 +179,93 @@ def test_selected_issuance_is_linearized_with_the_active_config_epoch(
         finally:
             await runtime_engine.dispose()
             await admin_engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("completion", ["commit", "rollback"])
+def test_selected_issuance_waits_for_an_uncommitted_config_rollback(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    completion: str,
+) -> None:
+    async def scenario() -> None:
+        admin = create_postgres_engine(postgres_database_url)
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        save = None
+        try:
+            earlier, active = _config_draft("develop"), _config_draft("main")
+            record, guard, registration = await _selected_record_and_guard(
+                await database_time(admin), active
+            )
+            async with PostgresConfigEpochUnitOfWork(runtime) as unit_of_work:
+                for revision, draft in enumerate((earlier, active)):
+                    await unit_of_work.config_epochs.register(draft)
+                    activated = await unit_of_work.config_epochs.activate(
+                        prepare_config_epoch_activation(
+                            ConfigEpochActivationCommand(
+                                scope=guard.scope,
+                                target_epoch_id=draft.epoch_id,
+                                expected_revision=revision or None,
+                                operation_id=f"activate-{revision}",
+                                actor="operator:123",
+                                occurred_at="2026-07-14T12:00:00.000Z",
+                                proposal_manifest_id="proposal:" + "f" * 32,
+                                authority_evidence_hash="a" * 64,
+                                authority_observed_at="2026-07-14T11:59:59.000Z",
+                            )
+                        )
+                    )
+                    assert isinstance(activated, ConfigEpochActivationApplied)
+                await unit_of_work.commit()
+            async with PostgresIngressIssuanceUnitOfWork(runtime) as authorities:
+                await authorities.production_admissions.register(registration)
+                await authorities.commit()
+            await initialize_selected_generation(admin, runtime, guard)
+
+            async with PostgresConfigEpochUnitOfWork(runtime) as replacement:
+                restored = await replacement.config_epochs.activate(
+                    prepare_config_epoch_activation(
+                        ConfigEpochActivationCommand(
+                            scope=guard.scope,
+                            target_epoch_id=earlier.epoch_id,
+                            expected_revision=2,
+                            operation_id="restore-earlier-policy",
+                            actor="operator:123",
+                            occurred_at="2026-07-14T12:01:00.000Z",
+                            mutation_kind="rollback",
+                            expected_active_epoch_id=active.epoch_id,
+                            coverage_relation="equal",
+                            reason="replace the policy while its selected plan is being saved",
+                        )
+                    )
+                )
+                assert isinstance(restored, ConfigEpochActivationApplied)
+                assert replacement._connection is not None
+                holder = await replacement._connection.scalar(select(func.pg_backend_pid()))
+                assert type(holder) is int
+                save = asyncio.create_task(_save_selected(runtime, record, guard))
+                await wait_for_blocked_operation(admin, holder, save)
+                if completion == "commit":
+                    await replacement.commit()
+                else:
+                    await replacement.rollback()
+            async with asyncio.timeout(5):
+                result = await save
+            async with admin.connect() as observer:
+                stored = await observer.scalar(select(issued_plan_envelopes.c.record_id))
+            if completion == "commit":
+                assert result == IssuanceGuardRejected("config_epoch_changed")
+                assert stored is None
+            else:
+                assert result is None
+                assert stored == record.record_id
+        finally:
+            if save is not None and not save.done():
+                save.cancel()
+                await asyncio.gather(save, return_exceptions=True)
+            await runtime.dispose()
+            await admin.dispose()
 
     asyncio.run(scenario())
 
@@ -324,6 +422,54 @@ def test_future_force_is_observed_after_the_scope_holder_releases(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("fault", ["unregistered-subject", "record-of-another-request"])
+def test_selected_issuance_requires_its_own_registered_subject(
+    postgres_database_url: str,
+    runtime_postgres_database_url: str,
+    fault: str,
+) -> None:
+    async def scenario() -> None:
+        admin = create_postgres_engine(postgres_database_url)
+        runtime = create_postgres_engine(runtime_postgres_database_url)
+        try:
+            draft = _config_draft("main")
+            record, guard, registration = await _selected_record_and_guard(
+                await database_time(admin), draft
+            )
+            await _initialize_selected_state(
+                admin,
+                runtime,
+                draft,
+                guard,
+                registration,
+                register_subject=fault != "unregistered-subject",
+            )
+            attempted = record
+            if fault == "record-of-another-request":
+                payload = record.envelope.payload
+                other = replace(payload.request, head_sha="e" * 40)
+                attempted = IssuedPlanRecord.create(
+                    "plan-issue:another-request",
+                    other,
+                    replace(record.envelope, payload=replace(payload, request=other)),
+                )
+            assert await _save_selected(runtime, attempted, guard) == IssuanceGuardRejected(
+                "production_binding_invalid"
+            )
+            async with admin.connect() as observer:
+                assert (
+                    await observer.scalar(select(func.count()).select_from(issued_plan_envelopes))
+                    == 0
+                )
+            if fault == "record-of-another-request":
+                assert await _save_selected(runtime, record, guard) is None
+        finally:
+            await runtime.dispose()
+            await admin.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_selected_issuance_rejects_a_noncanonical_active_config_row(
     postgres_database_url: str,
     runtime_postgres_database_url: str,
@@ -414,71 +560,115 @@ def test_native_selected_issuance_round_trips_exact_execution_authority(
     asyncio.run(scenario())
 
 
-def test_selected_issuance_rejects_an_enable_without_its_exact_disable_predecessor(
+@pytest.mark.parametrize(
+    ("predecessor", "refusal"),
+    [
+        ("exact", None),
+        ("missing", "stored omission enable target is missing"),
+        ("wrong-scope", "stored omission enable target is missing"),
+        ("non-disable", "stored omission enable transition is invalid"),
+        ("later", "override_active"),
+        ("state-removed", "operator override audit and state projection are inconsistent"),
+    ],
+    ids=("exact", "missing", "wrong-scope", "non-disable", "later", "state-removed"),
+)
+def test_selected_issuance_requires_the_exact_disable_predecessor_of_an_enable(
     postgres_database_url: str,
     runtime_postgres_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    predecessor: str,
+    refusal: str | None,
 ) -> None:
     async def scenario() -> None:
-        now = datetime.now(UTC)
-        draft = _config_draft("main")
-        record, guard, registration = await _selected_record_and_guard(now, draft)
-        admin_engine = create_postgres_engine(postgres_database_url)
-        runtime_engine = create_postgres_engine(runtime_postgres_database_url)
+        admin = create_postgres_engine(postgres_database_url)
+        runtime = create_postgres_engine(runtime_postgres_database_url)
         try:
-            await _initialize_selected_state(
-                admin_engine,
-                runtime_engine,
-                draft,
-                guard,
-                registration,
+            draft = _config_draft("main")
+            record, guard, registration = await _selected_record_and_guard(
+                await database_time(admin), draft
             )
-            controls = DurableOperatorOverrideStore(
-                lambda: PostgresOperatorOverrideUnitOfWork(runtime_engine)
-            )
-            applied_at = await database_time(runtime_engine)
-            disabled = ActiveOverride.create(
-                OverrideCommand(
-                    kind="disable_omission",
-                    scope=guard.scope,
-                    subject_id=None,
-                    operation_id="orphaned-disable",
-                    actor="integration-test",
-                    reason="negative transition witness",
-                    expires_at=None,
-                ),
-                applied_at,
-            )
-            enabled = ActiveOverride.create(
-                OverrideCommand(
-                    kind="enable_omission",
-                    scope=guard.scope,
-                    subject_id=disabled.override_id,
-                    operation_id="enable-with-missing-predecessor",
-                    actor="integration-test",
-                    reason="negative transition witness",
-                    expires_at=None,
-                ),
-                applied_at + timedelta(milliseconds=1),
-            )
-            assert isinstance(
-                await controls.apply(disabled, OverrideAuditEvent.applied(disabled)),
-                OverrideApplied,
-            )
-            assert isinstance(
-                await controls.apply(enabled, OverrideAuditEvent.applied(enabled)),
-                OverrideApplied,
-            )
-            async with admin_engine.begin() as connection:
-                await connection.execute(
-                    delete(operator_overrides).where(
-                        operator_overrides.c.override_id == disabled.override_id
-                    )
+            await _initialize_selected_state(admin, runtime, draft, guard, registration)
+            applied_at = await database_time(admin)
+
+            def control(
+                operation_id: str,
+                kind: OverrideKind = "disable_omission",
+                subject_id: str | None = None,
+                scope: RepositoryScope = guard.scope,
+            ) -> ActiveOverride:
+                expires_at = applied_at + timedelta(hours=1) if kind == "force_full_ci" else None
+                return ActiveOverride.create(
+                    OverrideCommand(
+                        kind,
+                        scope,
+                        subject_id,
+                        operation_id,
+                        "integration-test",
+                        "an enable needs its exact disable predecessor",
+                        expires_at,
+                    ),
+                    applied_at,
                 )
 
-            with pytest.raises(IssuanceStoreUnavailable):
-                await _save_selected(runtime_engine, record, guard)
+            def release(target: ActiveOverride) -> ActiveOverride:
+                return control(
+                    f"release-{target.command.operation_id}", "enable_omission", target.override_id
+                )
+
+            disabled = control("disable")
+            other = control("other-disable")
+            other_scope = RepositoryScope(
+                guard.scope.installation_id, guard.scope.repository_id + 1
+            )
+            foreign = control("foreign-disable", scope=other_scope)
+            forced = control("force-another-subject", "force_full_ci", "another-subject")
+            history = {
+                "exact": (disabled, release(disabled)),
+                "missing": (release(disabled),),
+                "wrong-scope": (foreign, release(foreign)),
+                "non-disable": (forced, release(forced)),
+                "later": (release(disabled), disabled, other, release(other)),
+                "state-removed": (disabled, release(disabled)),
+            }[predecessor]
+            controls = DurableOperatorOverrideStore(
+                lambda: PostgresOperatorOverrideUnitOfWork(runtime)
+            )
+            # The command boundary refuses these histories, so admit them here. Every stored
+            # control keeps its matching audit event, and only the predecessor is wrong.
+            with monkeypatch.context() as patch:
+                if predecessor not in ("exact", "state-removed"):
+                    patch.setattr(
+                        PostgresOperatorOverrideRepository,
+                        "_transition_is_admitted",
+                        AsyncMock(return_value=True),
+                    )
+                for override in history:
+                    assert await controls.apply(
+                        override, OverrideAuditEvent.applied(override)
+                    ) == OverrideApplied(override)
+            if predecessor == "state-removed":
+                async with admin.begin() as connection:
+                    await connection.execute(
+                        delete(operator_overrides).where(
+                            operator_overrides.c.override_id == disabled.override_id
+                        )
+                    )
+
+            if refusal is None:
+                assert await _save_selected(runtime, record, guard) is None
+            elif refusal == "override_active":
+                assert await _save_selected(runtime, record, guard) == IssuanceGuardRejected(
+                    "override_active"
+                )
+            else:
+                with pytest.raises(IssuanceStoreUnavailable) as raised:
+                    await _save_selected(runtime, record, guard)
+                assert str(raised.value.__cause__) == refusal
+            async with admin.connect() as observer:
+                stored = await observer.scalar(select(issued_plan_envelopes.c.record_id))
+            assert stored == (record.record_id if refusal is None else None)
         finally:
-            await runtime_engine.dispose()
-            await admin_engine.dispose()
+            await runtime.dispose()
+            await admin.dispose()
 
     asyncio.run(scenario())

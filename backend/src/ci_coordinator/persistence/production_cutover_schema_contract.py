@@ -167,6 +167,21 @@ EXPIRY_INDEX: Final = (
     "ci_coordinator.issued_plan_envelopes USING btree (installation_id, repository_id, "
     "expires_at) WHERE (production_admission_authority_id IS NOT NULL)",
 )
+RESULT_COLUMNS: Final[tuple[ColumnFact, ...]] = (
+    ("reconciliation_subjects", "result_revision", "bigint", True, None),
+)
+RESULT_CONSTRAINTS: Final = {
+    ("reconciliation_subjects", "ck_reconciliation_subjects_result"): (
+        "c",
+        "CHECK (result_revision IS NULL OR result_revision = revision AND lease_token IS NULL)",
+    ),
+    ("reconciliation_subjects", "fk_reconciliation_subjects_result"): (
+        "f",
+        "FOREIGN KEY (subject_id, result_revision) REFERENCES "
+        "ci_coordinator.reconciliation_results(subject_id, revision) ON DELETE RESTRICT "
+        "DEFERRABLE INITIALLY DEFERRED",
+    ),
+}
 ORIGIN_INDEX: Final = (
     "reconciliation_subjects",
     "ix_reconciliation_subjects_production_drain",
@@ -178,4 +193,33 @@ ORIGIN_INDEX: Final = (
     "CREATE INDEX ix_reconciliation_subjects_production_drain ON "
     "ci_coordinator.reconciliation_subjects USING btree (installation_id, repository_id, "
     "subject_id) WHERE ((execution_origin)::text <> 'full_ci'::text)",
+)
+RESULT_INDEXES: Final = tuple(
+    (
+        "reconciliation_subjects",
+        name,
+        False,
+        False,
+        True,
+        True,
+        True,
+        f"CREATE INDEX {name} ON ci_coordinator.reconciliation_subjects USING btree ({keys}) "
+        f"WHERE (result_revision {predicate})",
+    )
+    for name, keys, predicate in (
+        ("ix_reconciliation_subjects_due", "next_attempt_at, subject_id", "IS NULL"),
+        ("ix_reconciliation_subjects_finished_created", "created_at, subject_id", "IS NOT NULL"),
+    )
+)
+BLOCKING_EVIDENCE_INDEX: Final = (
+    "shadow_evidence",
+    "ix_shadow_evidence_blocking",
+    False,
+    False,
+    True,
+    True,
+    True,
+    "CREATE INDEX ix_shadow_evidence_blocking ON ci_coordinator.shadow_evidence USING btree "
+    "(profile_id) WHERE (POSITION(('\\x22636c617373696669636174696f6e223a227361666522'::bytea) "
+    "IN (record_canonical_json)) = 0)",
 )

@@ -55,11 +55,11 @@ from ci_coordinator.persistence.schema import (
     workflow_proposal_reviews,
 )
 from ci_coordinator.persistence.schema_capabilities import (
-    AUDIT_LEDGER,
+    AUDIT_LEDGER_V2,
     CONFIG_EPOCH_LIFECYCLE_V2,
     CONTROL_PLANE_IDENTITY_STATE,
     DATABASE_COMPATIBILITY_PROTOCOL,
-    PROPOSAL_REVIEW_REGISTRATION_V2,
+    PROPOSAL_REVIEW_REGISTRATION_V3,
 )
 from ci_coordinator.proposal_review import RepositoryAttestationRegistered
 
@@ -82,9 +82,9 @@ _WITHOUT_IDENTITY_REQUIREMENTS = tuple(
     sorted(
         (
             DATABASE_COMPATIBILITY_PROTOCOL.declaration(),
-            AUDIT_LEDGER.declaration(),
+            AUDIT_LEDGER_V2.declaration(),
             CONFIG_EPOCH_LIFECYCLE_V2.declaration(),
-            PROPOSAL_REVIEW_REGISTRATION_V2.declaration(),
+            PROPOSAL_REVIEW_REGISTRATION_V3.declaration(),
         )
     )
 )
