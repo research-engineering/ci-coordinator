@@ -169,8 +169,10 @@ The policy of 24 December 2026 was prepared before a native build. Its
 interpreter and module hashes come from the official amd64
 `python:3.13.18-slim-trixie` layers; the bytecode hash was reproduced with
 CPython 3.13.18 by the same command that reproduces the previously qualified
-3.13.15 value. Its only occurrence was reported by Grype 0.119.0 for the
-interpreter files. The native qualification must confirm all of these values.
+3.13.15 value. The first native qualification, run 51691706256 of 25 December
+2026, observed exactly these hashes and accepted the policy unchanged. Its scan
+with Grype 0.119.0 reported 87 matches: 84 Medium, 2 Low, 1 Negligible and none
+of High or Critical severity.
 
 ## Trust And Effect Boundaries
 
@@ -243,8 +245,13 @@ smoke, TLS/hostname rejection, rollback, migrations, SIGTERM, before/after/final
 repair witnesses, layer reuse and unchanged scanner admission at the exact
 public source. No prior successful subtest qualifies this exported release.
 
-The complete candidate measured 141,565,560 unpacked bytes and 44,422,268 bytes
-as a gzip Docker archive. This is not registry transfer size. Performance
+The previous candidate, on CPython 3.13.15, measured 141,565,560 unpacked bytes
+and 44,422,268 bytes as a gzip Docker archive. The CPython 3.13.18 candidate of
+run 51691706256 measured 51,188,533 bytes as a gzip Docker archive; the growth
+includes precompiled modules. That runner's image store reported 51,399,513
+bytes as the image size, which is close to the compressed archive and therefore
+not comparable with the earlier unpacked value. This is not registry transfer
+size. Performance
 evidence consists of five alternating same-source samples, not service load,
 tail latency, production capacity or a universal no-regression claim.
 

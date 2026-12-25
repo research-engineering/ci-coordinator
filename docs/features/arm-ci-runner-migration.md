@@ -100,6 +100,11 @@ samples. The `stdlib-witness` value is an upper limit: a step that ran it twice,
 besides other work, took less than 20 s. The others were timed with the same
 pinned emulator on a developer host and scaled to the 98-113 s step total.
 
+The first run that recorded every command, 51691706256 of 25 December 2026, took
+9 s, 11 s, 8 s, 1 s and 1 s for the first five rows, and at most 20 s for a
+benchmark sample. One run does not show the slowest case, so the rows keep their
+higher values.
+
 Each qualification run now records the commands of this table, passed or failed,
 in `command-durations.jsonl`, except the benchmark samples. The durations of the
 samples and of the baseline, warm and layer-reuse builds are kept only when
